@@ -211,7 +211,13 @@ void PaintModalNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
 
 void ResetModalInput(Tui* t) {
   ArenaResetSecure(&t->ModalMem);
+  ArenaTrim(&t->ModalMem, (usize)64 << 10);
   LineEdit_Init(&t->ModalEdit, &t->ModalMem);
+  t->Sess.ModalTitle = {};
+  t->Sess.ModalCategory = {};
+  t->Sess.ModalPrompt = {};
+  t->Sess.ModalOptions = nullptr;
+  t->Sess.ModalOptionCount = 0;
   t->ModalInputMode = TextInputMode::Plain;
   t->ModalInputTooLong = false;
   t->ModalTextReady = false;
@@ -228,7 +234,7 @@ static void TakeModalText(Tui* t, Arena* arena, StrView* out) {
 }
 
 void FinishModal(Tui* t, TuiModalResult result) {
-  if (result != TuiModalResult::Confirmed) ResetModalInput(t);
+  if (result != TuiModalResult::Confirmed || !t->ModalTextReady) ResetModalInput(t);
   t->ModalResult = result;
   // Leaving Kind set looked permanently open and disabled session-memory compaction.
   t->ModalKind = TuiModalKind::None;
@@ -376,14 +382,14 @@ bool Tui_BeginSelection(Tui* t, StrView title, const StrView* options, u32 optio
   }
   Ui_CancelPointer(&t->Ui);
   ResetModalInput(t);
-  t->Sess.ModalOptions = ArenaPushArray(&t->SessionMem, StrView, optionCount);
+  t->Sess.ModalOptions = ArenaPushArray(&t->ModalMem, StrView, optionCount);
   for (u32 i = 0; i < optionCount; i++)
-    t->Sess.ModalOptions[i] = StrView_Dup(&t->SessionMem, options[i]);
+    t->Sess.ModalOptions[i] = StrView_Dup(&t->ModalMem, options[i]);
   t->Sess.ModalOptionCount = optionCount;
   t->ModalSelected = initialSelection < optionCount ? initialSelection : optionCount - 1;
   t->ModalFirst = 0;
-  t->Sess.ModalTitle = DupModalLine(&t->SessionMem, title);
-  t->Sess.ModalCategory = StrView_Dup(&t->SessionMem, category);
+  t->Sess.ModalTitle = DupModalLine(&t->ModalMem, title);
+  t->Sess.ModalCategory = StrView_Dup(&t->ModalMem, category);
   t->Sess.ModalPrompt = {};
   t->ModalKind = TuiModalKind::Select;
   t->ModalResult = TuiModalResult::Pending;
@@ -404,9 +410,9 @@ bool Tui_BeginTextEntry(Tui* t, StrView title, StrView prompt, StrView initial,
   ResetModalInput(t);
   t->ModalInputMode = mode;
   LineEdit_InsertText(&t->ModalEdit, initial);
-  t->Sess.ModalTitle = DupModalLine(&t->SessionMem, title);
-  t->Sess.ModalCategory = StrView_Dup(&t->SessionMem, category);
-  t->Sess.ModalPrompt = DupModalLine(&t->SessionMem, prompt);
+  t->Sess.ModalTitle = DupModalLine(&t->ModalMem, title);
+  t->Sess.ModalCategory = StrView_Dup(&t->ModalMem, category);
+  t->Sess.ModalPrompt = DupModalLine(&t->ModalMem, prompt);
   t->Sess.ModalOptions = nullptr;
   t->Sess.ModalOptionCount = 0;
   t->ModalSelected = 0;
@@ -460,9 +466,13 @@ TuiModalResult Tui_ReadText(Tui* t, Arena* arena, StrView title, StrView prompt,
 void Tui_OpenCommandPalette(Tui* t) {
   Mutex_Lock(&t->Lock);
   if (!t->Stop && !t->Quit) {
-    ResetModalInput(t);
-    t->ModalKind = TuiModalKind::None;
-    t->ModalResult = TuiModalResult::None;
+    if (t->ModalResult == TuiModalResult::Pending || t->ModalTextReady) {
+      FinishModal(t, TuiModalResult::Cancelled);
+    } else {
+      ResetModalInput(t);
+      t->ModalKind = TuiModalKind::None;
+      t->ModalResult = TuiModalResult::None;
+    }
     LineEdit_Clear(&t->Edit);
     LineEdit_InsertText(&t->Edit, SVL("/"));
     ResetCommandPalette(t);

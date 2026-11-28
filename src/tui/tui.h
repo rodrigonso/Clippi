@@ -119,7 +119,7 @@ struct TuiSessionStrings {
   StrView ModalTitle;
   StrView ModalCategory;
   StrView ModalPrompt;
-  StrView* ModalOptions;    // array itself is also SessionMem-owned
+  StrView* ModalOptions;    // ModalMem-owned while a modal is active
   u32 ModalOptionCount;
 };
 

@@ -27,7 +27,9 @@ bool ParseU64(StrView s, u64* out) {
   for (u32 i = 0; i < s.Length; i++) {
     char c = s.Data[i];
     if (c < '0' || c > '9') return false;
-    v = v * 10 + (u64)(c - '0');
+    u64 digit = (u64)(c - '0');
+    if (v > (UINT64_MAX - digit) / 10) return false;
+    v = v * 10 + digit;
   }
   *out = v;
   return true;
@@ -139,11 +141,14 @@ void HttpRetryMeta_ParseHeaderLine(HttpRetryMeta* meta, StrView line) {
     }
   } else if (StrView_EqInsensitiveAscii(name, SVL("retry-after-ms"))) {
     u64 ms;
-    if (ParseU64(value, &ms)) meta->RetryAfterMs = (i64)ms;
+    if (ParseU64(value, &ms))
+      meta->RetryAfterMs = ms > (u64)INT64_MAX ? INT64_MAX : (i64)ms;
   } else if (StrView_EqInsensitiveAscii(name, SVL("retry-after"))) {
     if (meta->RetryAfterMs < 0) {  // retry-after-ms already claimed priority
       u64 secs;
-      if (ParseU64(value, &secs)) meta->RetryAfterMs = (i64)(secs * 1000);
+      if (ParseU64(value, &secs))
+        meta->RetryAfterMs =
+            secs > (u64)INT64_MAX / 1000 ? INT64_MAX : (i64)(secs * 1000);
     }
   }
 }
@@ -205,7 +210,17 @@ HttpResult Http_Stream(Arena* arena, const HttpRequest* req, HttpStreamSink sink
     StrBuf_Append(&h, req->Headers[i].Name);
     StrBuf_AppendCStr(&h, ": ");
     StrBuf_Append(&h, req->Headers[i].Value);
-    hdrs = curl_slist_append(hdrs, StrBuf_CStr(&h));
+    struct curl_slist* next = curl_slist_append(hdrs, StrBuf_CStr(&h));
+    if (!next) {
+      if (hdrs) curl_slist_free_all(hdrs);
+      if (req->Isolated)
+        curl_easy_cleanup(curl);
+      else
+        Mutex_Unlock(&g_lock);
+      res.Error = SVL("curl header allocation failed");
+      return res;
+    }
+    hdrs = next;
   }
   if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 
@@ -234,6 +249,12 @@ HttpResult Http_Stream(Arena* arena, const HttpRequest* req, HttpStreamSink sink
   curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeoutMs);
   curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS,
                    timeoutMs < 30000L ? timeoutMs : 30000L);
+  long lowSpeedSecs = timeoutMs / 1000L;
+  if (lowSpeedSecs > 180L) lowSpeedSecs = 180L;
+  if (lowSpeedSecs > 0) {
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, lowSpeedSecs);
+  }
 
   CURLcode rc = curl_easy_perform(curl);
   if (rc == CURLE_OK) {

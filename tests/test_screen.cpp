@@ -81,6 +81,21 @@ void TestScreen() {
             Screen_BackAt(&s, 1, 1).Ch == CELL_CONT,
             Screen_BackAt(&s, 2, 1).Ch == 'X');
 
+  Screen_PutChar(&s, 0, 1, 'A', StyleDefault());
+  CHECK_ALL(Screen_BackAt(&s, 0, 1).Ch == 'A',
+            Screen_BackAt(&s, 1, 1).Ch == 0);
+  Screen_PutText(&s, 0, 1, SVL("\xe4\xbd\xa0"), StyleDefault(), 10);
+  Screen_PutChar(&s, 1, 1, 'B', StyleDefault());
+  CHECK_ALL(Screen_BackAt(&s, 0, 1).Ch == 0,
+            Screen_BackAt(&s, 1, 1).Ch == 'B');
+  Screen_PutText(&s, 0, 1, SVL("\xe4\xbd\xa0\xe5\xa5\xbd"), StyleDefault(), 10);
+  Screen_Fill(&s, 1, 1, 2, 1, StyleDefault());
+  CHECK_ALL(Screen_BackAt(&s, 0, 1).Ch == 0,
+            Screen_BackAt(&s, 1, 1).Ch == 0,
+            Screen_BackAt(&s, 2, 1).Ch == 0,
+            Screen_BackAt(&s, 3, 1).Ch == 0);
+  Screen_PutText(&s, 0, 1, SVL("\xe4\xbd\xa0X"), StyleDefault(), 10);
+
   s.ForceRepaint = false;
   Screen_Resize(&s, 10, 3);
   CHECK_ALL(!s.ForceRepaint,

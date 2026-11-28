@@ -607,14 +607,18 @@ SessionResult PerformCompaction(AgentHarness* harness, DurableId head,
 
   if (SessionResult_IsOk(result)) {
     bool success = turn.ProviderOk && turn.Assistant.Stop != StopReason::Error &&
-                   turn.Assistant.Stop != StopReason::Aborted;
+                   turn.Assistant.Stop != StopReason::Aborted &&
+                   turn.Assistant.Stop != StopReason::Length;
     StrView summaryText =
         success ? ExtractSummaryText(&harness->Work, &turn.Assistant) : StrView{};
     if (!success || summaryText.Length == 0) {
       bool aborted = turn.Assistant.Stop == StopReason::Aborted;
-      error = summaryText.Length == 0 && success
-                  ? SVL("compaction provider returned an empty summary")
-                  : turn.Assistant.ErrorMessage;
+      if (turn.Assistant.Stop == StopReason::Length)
+        error = SVL("compaction summary was truncated at the output token limit");
+      else if (summaryText.Length == 0 && success)
+        error = SVL("compaction provider returned an empty summary");
+      else
+        error = turn.Assistant.ErrorMessage;
       result = SessionResult_Error(
           aborted ? SessionStatus::Cancelled : SessionStatus::ProviderError, error);
     } else {

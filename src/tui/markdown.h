@@ -43,3 +43,7 @@ void Markdown_Render(Arena* a, StrView md, Array<SpanLine>* out, MarkdownOpts op
 // Spans borrow `line` except the " (url)" link suffix, which is allocated in `a`.
 void Markdown_Inline(Arena* a, StrView line, Style base, Array<Span>* out,
                      bool color = true);
+
+// Returns the furthest byte offset >= fromOffset that is a guaranteed top-level
+// block boundary (blank line followed by a complete column-0 non-list line).
+u32 Markdown_FindStableSplit(StrView md, u32 fromOffset);

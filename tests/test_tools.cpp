@@ -1448,6 +1448,19 @@ static void TestEdit(Arena* a) {
       &o3, &e3);
   CHECK(!ok3);
   remove(p3);
+
+  const char* p4 = "clippi_tool_edit_abort.txt";
+  MakeFile(p4, "keep me\n");
+  volatile i32 aborted = 1;
+  ToolResult o4 = {};
+  StrBuf e4 = StrBuf_Make(a, 32);
+  bool ok4 = RunTool(
+      et, a,
+      SV("{\"path\":\"clippi_tool_edit_abort.txt\",\"edits\":[{\"oldText\":\"keep me\",\"newText\":\"gone\"}]}"),
+      &o4, &e4, nullptr, &aborted);
+  CHECK_ALL(!ok4, StrView_Contains(StrBuf_View(&e4), "aborted"),
+            StrView_EqCStr(Slurp(a, p4), "keep me\n"));
+  remove(p4);
 }
 
 // Names over {'_', 'a'} sort oppositely under ls's lower-case folding and NTFS's upper-case order.

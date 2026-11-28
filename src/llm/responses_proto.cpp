@@ -115,6 +115,11 @@ bool SignaturesReplayable(const Message* message, const Model* model) {
 
 void WriteTextItem(StrBuf* out, Arena* arena, const Content* content,
                    u32 messageIndex, u32 blockIndex, bool replayable) {
+  u32 reserve = content->Signature.Length <= (UINT_MAX - 256) / 6
+                    ? content->Signature.Length * 6 + 256
+                    : content->Signature.Length;
+  StrBuf_Ensure(out, reserve);
+  usize mark = arena->Used;
   StrView id = {};
   StrView phase = {};
   if (replayable && content->Signature.Length) {
@@ -126,7 +131,7 @@ void WriteTextItem(StrBuf* out, Arena* arena, const Content* content,
   }
   StrBuf fallbackId = {};
   if (!id.Length || id.Length > 64) {
-    fallbackId = StrBuf_Make(out->Backing, 48);
+    fallbackId = StrBuf_Make(arena, 48);
     StrBuf_AppendCStr(&fallbackId, "msg_clippi_");
     StrBuf_AppendU64(&fallbackId, messageIndex);
     StrBuf_AppendChar(&fallbackId, '_');
@@ -142,6 +147,7 @@ void WriteTextItem(StrBuf* out, Arena* arena, const Content* content,
     StrBuf_AppendCStr(out, ",\"phase\":");
     Json_WriteString(out, phase);
   }
+  ArenaRestore(arena, mark);
   StrBuf_AppendCStr(out, ",\"content\":[{\"type\":\"output_text\",\"text\":");
   Json_WriteString(out, content->Text);
   StrBuf_AppendCStr(out, ",\"annotations\":[]}]}");
@@ -444,9 +450,11 @@ void HandleData(ResponsesParse* state, StrView data) {
   char* end = (char*)(data.Data + data.Length);
   char saved = *end;
   *end = '\0';
-  JsonValue* event = Json_Parse(state->Mem, data);
+  Arena* eventMem = state->EventMem.Base ? &state->EventMem : state->Mem;
+  JsonValue* event = Json_Parse(eventMem, data);
   *end = saved;
   if (Json_IsObject(event)) HandleEvent(state, event);
+  if (state->EventMem.Base) ArenaReset(&state->EventMem);
 }
 
 bool OnParseLine(void* user, StrView line) {
@@ -675,6 +683,7 @@ void ResponsesParse_Init(ResponsesParse* state, Arena* arena, Message* message,
                          StreamSink sink) {
   *state = {};
   state->Mem = arena;
+  state->EventMem = ArenaCreate((usize)64 << 20);
   state->Buffer = StrBuf_Make(arena, 4096);
   state->Msg = message;
   state->Sink = sink;
@@ -690,9 +699,11 @@ void ResponsesParse_Feed(ResponsesParse* state, StrView chunk) {
 void ResponsesParse_Finish(ResponsesParse* state) {
   if (!state || state->Finished) return;
   state->Finished = true;
-  if (!state->Msg) return;
-  for (u32 i = 0; i < state->Slots.Count; i++)
-    CloseSlot(state, &state->Slots.Data[i], nullptr);
+  if (state->Msg) {
+    for (u32 i = 0; i < state->Slots.Count; i++)
+      CloseSlot(state, &state->Slots.Data[i], nullptr);
+  }
+  ArenaRelease(&state->EventMem);
 }
 
 bool Responses_ParseModelsResponse(Arena* arena,

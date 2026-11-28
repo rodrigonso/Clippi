@@ -76,17 +76,45 @@ void AddUsage(SessionInfo* info, const Usage* usage) {
       AddSaturated(info->TotalTokens, NormalizedTokens(usage));
 }
 
-StrView FirstUserText(Arena* arena, const SessionRecord* record) {
+StrView FirstUserText(Arena* arena, const SessionRecord* record, u32 maxBytes) {
   const Message* message = &record->MessageEntry.Value;
-  StrBuf text = StrBuf_Make(arena, 128);
+  StrBuf result = StrBuf_Make(arena, maxBytes + 1);
+  bool pendingSpace = false;
   for (u32 c = 0; c < message->Content.Count; c++) {
     const Content* content = &message->Content.Data[c];
     if (content->Kind != ContentKind::Text || !content->Text.Length) continue;
-    if (text.Length) StrBuf_AppendChar(&text, ' ');
-    StrBuf_Append(&text, content->Text);
+    if (result.Length) pendingSpace = true;
+    StrView text = content->Text;
+    for (u32 i = 0; i < text.Length;) {
+      u8 ch = (u8)text.Data[i];
+      if (ch < 0x80u) {
+        i++;
+        if (Ascii_IsSpace((char)ch)) {
+          if (result.Length) pendingSpace = true;
+          continue;
+        }
+        if (ch < 0x20u || ch == 0x7Fu) continue;
+        u32 needed = (pendingSpace ? 1u : 0u) + 1u;
+        if (result.Length + needed > maxBytes) return StrBuf_View(&result);
+        if (pendingSpace) StrBuf_AppendChar(&result, ' ');
+        pendingSpace = false;
+        StrBuf_AppendChar(&result, (char)ch);
+        continue;
+      }
+      u32 seqLen = Utf8ScalarLength(text.Data + i, text.Length - i);
+      if (!seqLen) {
+        i++;
+        continue;
+      }
+      u32 needed = (pendingSpace ? 1u : 0u) + seqLen;
+      if (result.Length + needed > maxBytes) return StrBuf_View(&result);
+      if (pendingSpace) StrBuf_AppendChar(&result, ' ');
+      pendingSpace = false;
+      StrBuf_Append(&result, StrView{text.Data + i, seqLen});
+      i += seqLen;
+    }
   }
-  if (!text.Length) return {};
-  return SessionMetadata_FlattenDisplayText(arena, StrBuf_View(&text), 0);
+  return StrBuf_View(&result);
 }
 
 }
@@ -174,7 +202,9 @@ SessionResult SessionMetadata_Build(
         const Message* message = &record->MessageEntry.Value;
         if (message->Kind == Role::User) {
           info.UserMessageCount++;
-          if (!firstUserText.Length) firstUserText = FirstUserText(arena, record);
+          if (!firstUserText.Length)
+            firstUserText =
+                FirstUserText(arena, record, SESSION_DISPLAY_TITLE_MAX_BYTES);
         } else if (message->Kind == Role::Assistant) {
           info.AssistantMessageCount++;
           for (u32 c = 0; c < message->Content.Count; c++)

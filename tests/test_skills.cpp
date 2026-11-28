@@ -186,6 +186,15 @@ void TestInvocation(Arena* scratch) {
       SVL("<skill name=\"pdf-tools\" location=\"/skills/pdf-tools/SKILL.md\">\n"
           "References are relative to /skills/pdf-tools.\n\n"
           "Body.\n</skill>\n\non a.pdf")));
+
+  Skill special = {};
+  special.Name = SVL("a\"b&<c>");
+  special.FilePath = SVL("/tmp/\"x\"/SKILL.md");
+  special.BaseDir = SVL("/tmp/\"x\"");
+  StrView escaped = Skills_FormatInvocation(scratch, &special, SVL("Body."), {});
+  CHECK(StrView_StartsWith(
+      escaped,
+      SVL("<skill name=\"a&quot;b&amp;&lt;c&gt;\" location=\"/tmp/&quot;x&quot;/SKILL.md\">")));
 }
 
 void TestDiscovery(Arena* scratch, StrView root) {

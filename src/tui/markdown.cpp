@@ -380,12 +380,19 @@ void Tokenize(InlineCtx* ic, StrView s, Array<MdAtom>* atoms) {
 
 // The rule-of-three refinement is deliberately omitted.
 void ResolveEmphasis(Array<MdAtom>* atoms) {
+  // Lowest index that can still hold an available opener for '*', '_', '~'.
+  u32 openBottom[3] = {0, 0, 0};
+  u32 spanSteps = 0;
+  constexpr u32 MAX_EMPHASIS_SPAN_STEPS = 256000;
+
   for (u32 close = 0; close < atoms->Count; close++) {
     MdAtom* closer = &atoms->Data[close];
     while (closer->Kind == ATOM_DELIM && closer->CanClose && closer->DelimLeft > 0) {
+      u32 chIdx = closer->DelimCh == '*' ? 0u : closer->DelimCh == '_' ? 1u : 2u;
+      u32 floor = openBottom[chIdx];
       u32 openIdx = 0;
       bool found = false;
-      for (u32 back = close; back > 0; back--) {
+      for (u32 back = close; back > floor; back--) {
         MdAtom* candidate = &atoms->Data[back - 1];
         if (candidate->Kind != ATOM_DELIM) continue;
         if (candidate->DelimCh != closer->DelimCh) continue;
@@ -394,7 +401,10 @@ void ResolveEmphasis(Array<MdAtom>* atoms) {
         found = true;
         break;
       }
-      if (!found) break;
+      if (!found) {
+        if (close > openBottom[chIdx]) openBottom[chIdx] = close;
+        break;
+      }
 
       MdAtom* opener = &atoms->Data[openIdx];
       u8 use;
@@ -411,6 +421,9 @@ void ResolveEmphasis(Array<MdAtom>* atoms) {
       }
       if (opener->DelimLeft < use || closer->DelimLeft < use) break;
 
+      u32 spanLen = close - openIdx - 1;
+      if (spanSteps + spanLen > MAX_EMPHASIS_SPAN_STEPS) return;
+      spanSteps += spanLen;
       for (u32 k = openIdx + 1; k < close; k++)
         atoms->Data[k].Attr = (u8)(atoms->Data[k].Attr | attr);
       opener->DelimLeft = (u8)(opener->DelimLeft - use);
@@ -1484,6 +1497,46 @@ StrView NormalizeTabs(Arena* a, StrView md) {
   return StrBuf_View(&out);
 }
 
+}
+
+u32 Markdown_FindStableSplit(StrView md, u32 fromOffset) {
+  if (fromOffset >= md.Length) return fromOffset;
+  bool open = false;
+  FenceInfo fence = {};
+  bool sawNonBlank = false;
+  bool sawBlankAfterContent = false;
+  u32 split = fromOffset;
+
+  u32 i = fromOffset;
+  while (i < md.Length) {
+    u32 lineStart = i;
+    while (i < md.Length && md.Data[i] != '\n') i++;
+    bool hasNewline = i < md.Length;
+    u32 lineEnd = i;
+    if (lineEnd > lineStart && md.Data[lineEnd - 1] == '\r') lineEnd--;
+    StrView line = Slice(md, lineStart, lineEnd);
+
+    if (!open) {
+      if (IsBlank(line)) {
+        if (sawNonBlank) sawBlankAfterContent = true;
+      } else {
+        if (sawBlankAfterContent && hasNewline && LeadingSpaces(line) == 0 &&
+            line.Data[0] != '\t') {
+          ListMarker ignored;
+          if (!ParseListMarker(line, &ignored)) split = lineStart;
+        }
+        sawNonBlank = true;
+        sawBlankAfterContent = false;
+        if (ParseFence(line, &fence)) open = true;
+      }
+    } else {
+      if (IsFenceClose(line, fence)) open = false;
+    }
+
+    if (!hasNewline) break;
+    i++;
+  }
+  return split;
 }
 
 const MarkdownPalette& Markdown_DefaultPalette() { return kDarkPalette; }

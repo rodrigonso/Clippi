@@ -171,8 +171,9 @@ bool AgentCompaction_SelectCutPoint(const SessionRecord* const* branch, u32 bran
     if (!record || record->Kind != SessionRecordKind::Message) continue;
     const Message* message = &record->MessageEntry.Value;
     u32 cost = AgentCompaction_EstimateMessageTokens(message);
-    if (tailTokens + cost > keepRecentTokens) break;
-    tailTokens += cost;
+    u32 nextTokens = AddSaturated(tailTokens, cost);
+    if (nextTokens > keepRecentTokens) break;
+    tailTokens = nextTokens;
     if (message->Kind == Role::User) tailStart = index;
   }
 

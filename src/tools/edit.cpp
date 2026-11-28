@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "base/file_io.h"
+#include "base/thread.h"
 #include "json/json.h"
 #include "tools/diff.h"
 #include "tools/filelock.h"
@@ -339,8 +340,11 @@ bool EditExec(void* ctx, Arena* arena, StrView id, const ToolArgs* args,
               ToolResult* out, StrBuf* err) {
   (void)ctx;
   (void)id;
-  (void)abort;
   (void)updates;
+  if (abort && Atomic_LoadI32(abort)) {
+    StrBuf_AppendCStr(err, "aborted");
+    return false;
+  }
   const JsonValue* j = args->Root;
   StrView path = ToolArgs_GetStr(args, "path");
   Array<EditSpec> edits = Array_Make<EditSpec>(arena, 4);
@@ -370,6 +374,10 @@ bool EditExec(void* ctx, Arena* arena, StrView id, const ToolArgs* args,
   }
   if (readResult != FileIoResult::Success) {
     Edit_AppendPathErr(err, "Could not edit file: ", path, ".");
+    goto done;
+  }
+  if (abort && Atomic_LoadI32(abort)) {
+    StrBuf_AppendCStr(err, "aborted");
     goto done;
   }
 
@@ -443,12 +451,16 @@ bool EditExec(void* ctx, Arena* arena, StrView id, const ToolArgs* args,
 
     StrView writeBytes = crlf ? Edit_RestoreCrlf(&scratch, newLF) : newLF;
     if (hasBom) writeBytes = Edit_PrependBom(&scratch, writeBytes);
+    if (abort && Atomic_LoadI32(abort)) {
+      StrBuf_AppendCStr(err, "aborted");
+      goto done;
+    }
     if (File_WriteAll(&scratch, path, writeBytes) != FileIoResult::Success) {
       Edit_AppendPathErr(err, "Could not edit file: ", path, ".");
       goto done;
     }
 
-    DiffResult d = Diff_Make(&scratch, path, originalLF, newLF, 4);
+    DiffResult d = Diff_Make(&scratch, path, originalLF, newLF, 4, false);
     StrBuf result = StrBuf_Make(arena, d.Display.Length + path.Length + 96);
     StrBuf_AppendCStr(&result, "Successfully replaced ");
     StrBuf_AppendU64(&result, edits.Count);

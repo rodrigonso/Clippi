@@ -2,6 +2,7 @@
 
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <termios.h>
@@ -14,6 +15,25 @@
 static_assert(sizeof(struct termios) <= sizeof(((Term*)nullptr)->SavedTermios),
               "termios storage too small");
 static_assert(alignof(struct termios) <= 8, "termios storage misaligned");
+
+static volatile sig_atomic_t g_sigTermActive = 0;
+static int g_sigTermInFd = STDIN_FILENO;
+static int g_sigTermOutFd = STDOUT_FILENO;
+static struct termios g_sigTermSaved;
+static struct sigaction g_prevSigTerm;
+static struct sigaction g_prevSigHup;
+
+static void HandleTermSignal(int sig) {
+  if (g_sigTermActive) {
+    g_sigTermActive = 0;
+    const char* teardown = Term_TeardownSequence();
+    usize len = 0;
+    while (teardown[len]) len++;
+    (void)write(g_sigTermOutFd, teardown, len);
+    (void)tcsetattr(g_sigTermInFd, TCSAFLUSH, &g_sigTermSaved);
+  }
+  raise(sig);
+}
 
 bool Term_IsInteractive() { return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO); }
 
@@ -82,7 +102,24 @@ bool Term_Enter(Term* t) {
   raw.c_oflag &= ~(tcflag_t)(OPOST);
   raw.c_cc[VMIN] = 1;
   raw.c_cc[VTIME] = 0;
-  tcsetattr(t->InFd, TCSAFLUSH, &raw);
+  if (tcsetattr(t->InFd, TCSAFLUSH, &raw) != 0) {
+    close(t->WakeReadFd);
+    close(t->WakeWriteFd);
+    t->WakeReadFd = -1;
+    t->WakeWriteFd = -1;
+    return false;
+  }
+
+  g_sigTermInFd = t->InFd;
+  g_sigTermOutFd = t->OutFd;
+  g_sigTermSaved = *saved;
+  g_sigTermActive = 1;
+  struct sigaction sa = {};
+  sa.sa_handler = HandleTermSignal;
+  sa.sa_flags = SA_RESETHAND;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGTERM, &sa, &g_prevSigTerm);
+  sigaction(SIGHUP, &sa, &g_prevSigHup);
 
   t->Active = true;
   Term_TrackForRestore(t);
@@ -92,6 +129,9 @@ bool Term_Enter(Term* t) {
 
 void Term_Exit(Term* t) {
   if (!t->Active) return;
+  g_sigTermActive = 0;
+  sigaction(SIGTERM, &g_prevSigTerm, nullptr);
+  sigaction(SIGHUP, &g_prevSigHup, nullptr);
   Term_WriteStr(Term_TeardownSequence());
   tcsetattr(t->InFd, TCSAFLUSH, (struct termios*)t->SavedTermios);
   if (t->WakeReadFd >= 0) close(t->WakeReadFd);

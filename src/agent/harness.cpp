@@ -72,6 +72,7 @@ void MarkWatcherLagged(AgentHarnessWatch* watch) {
   watch->Head = 0;
   watch->DroppedTransient = 0;
   ArenaReset(&watch->Mem);
+  ArenaTrim(&watch->Mem, (usize)256 << 10);
   Cond_Broadcast(&watch->Changed);
 }
 
@@ -286,12 +287,18 @@ SessionResult QueueMessage(AgentHarness* harness, Array<Message>* queue, StrView
   return SessionResult_Ok();
 }
 
+void ResetLastResultLocked(AgentHarness* harness) {
+  ArenaReset(&harness->LastResult);
+  ArenaTrim(&harness->LastResult, (usize)64 << 10);
+}
+
 void ResetQueuesIfEmptyLocked(AgentHarness* harness) {
   if (harness->Queues.Steering.Count || harness->Queues.FollowUp.Count ||
       harness->Queues.NextTurn.Count) {
     return;
   }
   ArenaReset(&harness->Queued);
+  ArenaTrim(&harness->Queued, (usize)64 << 10);
   harness->Queues.Steering = Array_Make<Message>(&harness->Queued, 4);
   harness->Queues.FollowUp = Array_Make<Message>(&harness->Queued, 4);
   harness->Queues.NextTurn = Array_Make<Message>(&harness->Queued, 4);
@@ -404,6 +411,13 @@ SessionResult AgentHarness_FlushQueue(AgentHarness* harness, Array<Message>* que
   }
   SessionResult appended = AgentHarness_Append(harness, records.Data, records.Count);
   if (!SessionResult_IsOk(appended)) {
+    {
+      ScopedLock lock(&harness->StateLock);
+      u32 added = queue->Count;
+      for (u32 i = 0; i < pending.Count; i++) Array_Push(queue, Message{});
+      if (added) memmove(queue->Data + pending.Count, queue->Data, sizeof(Message) * added);
+      memcpy(queue->Data, pending.Data, sizeof(Message) * pending.Count);
+    }
     ArenaRelease(&scratch);
     return appended;
   }
@@ -795,6 +809,7 @@ SessionResult AgentHarness_WatchNext(Arena* arena, AgentHarnessWatch* watch,
     if (watch->Count == 0) {
       watch->Head = 0;
       ArenaReset(&watch->Mem);
+      ArenaTrim(&watch->Mem, (usize)256 << 10);
     }
   }
   watch->Waiting--;
@@ -850,7 +865,7 @@ SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt) {
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
     if (!SessionResult_IsOk(idle)) return idle;
     harness->Running = true;
-    ArenaReset(&harness->LastResult);
+    ResetLastResultLocked(harness);
     Atomic_StoreI32(&harness->AbortFlag, 0);
   }
 
@@ -919,7 +934,7 @@ SessionResult AgentHarness_Compact(AgentHarness* harness, StrView instructions) 
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
     if (!SessionResult_IsOk(idle)) return idle;
     harness->Running = true;
-    ArenaReset(&harness->LastResult);
+    ResetLastResultLocked(harness);
     Atomic_StoreI32(&harness->AbortFlag, 0);
   }
 
@@ -944,7 +959,7 @@ SessionResult AgentHarness_CompactIdle(AgentHarness* harness, bool* outCompacted
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
     if (!SessionResult_IsOk(idle)) return idle;
     harness->Running = true;
-    ArenaReset(&harness->LastResult);
+    ResetLastResultLocked(harness);
     Atomic_StoreI32(&harness->AbortFlag, 0);
   }
 
@@ -976,7 +991,7 @@ SessionResult AgentHarness_Navigate(AgentHarness* harness, DurableId targetEntry
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
     if (!SessionResult_IsOk(idle)) return idle;
     harness->Running = true;
-    ArenaReset(&harness->LastResult);
+    ResetLastResultLocked(harness);
     Atomic_StoreI32(&harness->AbortFlag, 0);
   }
 

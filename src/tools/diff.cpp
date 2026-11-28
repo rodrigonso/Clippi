@@ -96,63 +96,118 @@ static void Diff_AppendPatchLine(StrBuf* b, char prefix, StrView text) {
   StrBuf_AppendChar(b, '\n');
 }
 
+// Caps the LCS table at ~16 MiB so large edits cannot exhaust the scratch arena.
+static constexpr usize DIFF_MAX_DP_CELLS = 4000000;
+
 static Array<DiffOp> Diff_BuildOps(Arena* arena, StrView* oldLines, u32 oldCount, StrView* newLines,
                                    u32 newCount, i32* outFirstChangedLine) {
-  usize rows = (usize)oldCount + 1;
-  usize cols = (usize)newCount + 1;
-  u32* dp = ArenaPushArray(arena, u32, rows * cols);
-  memset(dp, 0, sizeof(u32) * rows * cols);
-
-  for (u32 oi = oldCount; oi > 0; oi--) {
-    u32 i = oi - 1;
-    for (u32 nj = newCount; nj > 0; nj--) {
-      u32 j = nj - 1;
-      u32 value;
-      if (StrView_Eq(oldLines[i], newLines[j])) {
-        value = 1 + dp[(i + 1) * cols + (j + 1)];
-      } else {
-        u32 skipOld = dp[(i + 1) * cols + j];
-        u32 skipNew = dp[i * cols + (j + 1)];
-        value = skipOld >= skipNew ? skipOld : skipNew;
-      }
-      dp[i * cols + j] = value;
-    }
+  u32 prefix = 0;
+  while (prefix < oldCount && prefix < newCount &&
+         StrView_Eq(oldLines[prefix], newLines[prefix])) {
+    prefix++;
+  }
+  u32 suffix = 0;
+  while (suffix < oldCount - prefix && suffix < newCount - prefix &&
+         StrView_Eq(oldLines[oldCount - 1 - suffix], newLines[newCount - 1 - suffix])) {
+    suffix++;
   }
 
+  u32 midOld = oldCount - prefix - suffix;
+  u32 midNew = newCount - prefix - suffix;
   Array<DiffOp> ops = Array_Make<DiffOp>(arena, oldCount + newCount + 1);
   *outFirstChangedLine = -1;
 
-  u32 i = 0;
-  u32 j = 0;
-  while (i < oldCount || j < newCount) {
+  for (u32 k = 0; k < prefix; k++) {
     DiffOp op = {};
-    op.OldIndex = i;
-    op.NewIndex = j;
-    if (i < oldCount && j < newCount && StrView_Eq(oldLines[i], newLines[j])) {
-      op.Kind = DiffOp_Equal;
-      i++;
-      j++;
-    } else if (j >= newCount) {
-      op.Kind = DiffOp_Delete;
-      i++;
-    } else if (i >= oldCount) {
-      op.Kind = DiffOp_Insert;
-      j++;
-    } else {
-      u32 skipOld = dp[(i + 1) * cols + j];
-      u32 skipNew = dp[i * cols + (j + 1)];
-      if (skipOld >= skipNew) {
-        op.Kind = DiffOp_Delete;
-        i++;
-      } else {
-        op.Kind = DiffOp_Insert;
-        j++;
+    op.Kind = DiffOp_Equal;
+    op.OldIndex = k;
+    op.NewIndex = k;
+    Array_Push(&ops, op);
+  }
+
+  usize rows = (usize)midOld + 1;
+  usize cols = (usize)midNew + 1;
+  if (rows <= DIFF_MAX_DP_CELLS / cols) {
+    usize mark = arena->Used;
+    u32* dp = ArenaPushArray(arena, u32, rows * cols);
+    memset(dp, 0, sizeof(u32) * rows * cols);
+
+    for (u32 oi = midOld; oi > 0; oi--) {
+      u32 i = oi - 1;
+      for (u32 nj = midNew; nj > 0; nj--) {
+        u32 j = nj - 1;
+        u32 value;
+        if (StrView_Eq(oldLines[prefix + i], newLines[prefix + j])) {
+          value = 1 + dp[(i + 1) * cols + (j + 1)];
+        } else {
+          u32 skipOld = dp[(i + 1) * cols + j];
+          u32 skipNew = dp[i * cols + (j + 1)];
+          value = skipOld >= skipNew ? skipOld : skipNew;
+        }
+        dp[i * cols + j] = value;
       }
     }
 
-    if (op.Kind != DiffOp_Equal && *outFirstChangedLine < 0) {
-      *outFirstChangedLine = (i32)op.NewIndex + 1;
+    u32 i = 0;
+    u32 j = 0;
+    while (i < midOld || j < midNew) {
+      DiffOp op = {};
+      op.OldIndex = prefix + i;
+      op.NewIndex = prefix + j;
+      if (i < midOld && j < midNew &&
+          StrView_Eq(oldLines[prefix + i], newLines[prefix + j])) {
+        op.Kind = DiffOp_Equal;
+        i++;
+        j++;
+      } else if (j >= midNew) {
+        op.Kind = DiffOp_Delete;
+        i++;
+      } else if (i >= midOld) {
+        op.Kind = DiffOp_Insert;
+        j++;
+      } else {
+        u32 skipOld = dp[(i + 1) * cols + j];
+        u32 skipNew = dp[i * cols + (j + 1)];
+        if (skipOld >= skipNew) {
+          op.Kind = DiffOp_Delete;
+          i++;
+        } else {
+          op.Kind = DiffOp_Insert;
+          j++;
+        }
+      }
+
+      if (op.Kind != DiffOp_Equal && *outFirstChangedLine < 0) {
+        *outFirstChangedLine = (i32)op.NewIndex + 1;
+      }
+      Array_Push(&ops, op);
     }
+    // `ops` was pre-sized for `oldCount + newCount + 1`, so it never reallocated after `mark`.
+    ArenaRestore(arena, mark);
+  } else {
+    for (u32 i = 0; i < midOld; i++) {
+      DiffOp op = {};
+      op.Kind = DiffOp_Delete;
+      op.OldIndex = prefix + i;
+      op.NewIndex = prefix;
+      if (*outFirstChangedLine < 0) *outFirstChangedLine = (i32)op.NewIndex + 1;
+      Array_Push(&ops, op);
+    }
+    for (u32 j = 0; j < midNew; j++) {
+      DiffOp op = {};
+      op.Kind = DiffOp_Insert;
+      op.OldIndex = prefix + midOld;
+      op.NewIndex = prefix + j;
+      if (*outFirstChangedLine < 0) *outFirstChangedLine = (i32)op.NewIndex + 1;
+      Array_Push(&ops, op);
+    }
+  }
+
+  for (u32 k = 0; k < suffix; k++) {
+    DiffOp op = {};
+    op.Kind = DiffOp_Equal;
+    op.OldIndex = oldCount - suffix + k;
+    op.NewIndex = newCount - suffix + k;
     Array_Push(&ops, op);
   }
 
@@ -281,7 +336,8 @@ static StrView Diff_BuildPatch(Arena* arena, StrView path, Array<DiffOp>* ops, A
   return StrBuf_View(&b);
 }
 
-DiffResult Diff_Make(Arena* arena, StrView path, StrView oldText, StrView newText, u32 context) {
+DiffResult Diff_Make(Arena* arena, StrView path, StrView oldText, StrView newText, u32 context,
+                     bool buildPatch) {
   DiffResult result = {};
   result.FirstChangedLine = -1;
   if (context == 0) context = 4;
@@ -297,7 +353,8 @@ DiffResult Diff_Make(Arena* arena, StrView path, StrView oldText, StrView newTex
   Array<DiffHunk> hunks = Diff_BuildHunks(arena, &ops, context);
 
   result.Display = Diff_BuildDisplay(arena, &ops, &hunks, oldLines, newLines, oldCount, newCount);
-  result.Patch = Diff_BuildPatch(arena, path, &ops, &hunks, oldLines, newLines);
+  if (buildPatch)
+    result.Patch = Diff_BuildPatch(arena, path, &ops, &hunks, oldLines, newLines);
   result.FirstChangedLine = firstChangedLine;
   return result;
 }

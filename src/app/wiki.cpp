@@ -18,6 +18,8 @@ const StrView kTypeNames[] = {SVL(""),        SVL("user"),      SVL("feedback"),
 constexpr u32 kTypeCount = sizeof(kTypeNames) / sizeof(kTypeNames[0]);
 
 constexpr u64 kMaxReadBytes = (u64)1 << 20;
+constexpr u64 kMaxScanTotalReadBytes = (u64)8 << 20;
+constexpr u64 kMaxJournalReadBytes = (u64)8 << 20;
 constexpr u32 kCatalogSummaryMaxBytes = 240;
 
 WikiPageType ParseType(StrView text) {
@@ -204,6 +206,7 @@ void Wiki_Scan(Arena* arena, StrView pagesDir, Wiki* out) {
   bool listed = false;
   Array<FsEntry> entries = Fs_ListDir(arena, pagesDir, &listed);
   if (!listed) return;
+  u64 readBytes = 0;
   for (u32 i = 0; i < entries.Count && out->Pages.Count < WIKI_MAX_PAGES; i++) {
     const FsEntry& entry = entries.Data[i];
     if (entry.IsDir || entry.Name.Length <= 3 || entry.Name.Data[0] == '.' ||
@@ -214,8 +217,13 @@ void Wiki_Scan(Arena* arena, StrView pagesDir, Wiki* out) {
     FsStat stat = Fs_Stat(path);
     StrView content = {};
     if (stat.Size <= kMaxReadBytes &&
-        File_ReadAll(arena, path, &content) != FileIoResult::Success)
-      continue;
+        readBytes <= kMaxScanTotalReadBytes &&
+        stat.Size <= kMaxScanTotalReadBytes - readBytes) {
+      if (File_ReadAll(arena, path, &content, kMaxReadBytes) !=
+          FileIoResult::Success)
+        continue;
+      readBytes += content.Length;
+    }
     WikiPage page = {};
     Wiki_ParsePage(arena, StrView_Dup(arena, slug), content, &page);
     page.Bytes = stat.Size;
@@ -457,18 +465,61 @@ bool WikiJournal_Append(Arena* scratch, StrView journalPath,
 void WikiJournal_Read(Arena* arena, StrView journalPath, u64 offset,
                       Array<WikiJournalEntry>* out, u64* outEnd) {
   *outEnd = offset;
-  StrView content = {};
-  if (File_ReadAll(arena, journalPath, &content) != FileIoResult::Success) return;
+  Arena scratch = ArenaCreate((usize)16 << 20);
+  FILE* file = nullptr;
+  if (File_Open(&scratch, journalPath, "rb", &file) != FileIoResult::Success) {
+    ArenaRelease(&scratch);
+    return;
+  }
+#if defined(_WIN32)
+  bool ok = _fseeki64(file, 0, SEEK_END) == 0;
+  i64 rawSize = ok ? _ftelli64(file) : -1;
+#else
+  bool ok = fseeko(file, 0, SEEK_END) == 0;
+  off_t rawSize = ok ? ftello(file) : -1;
+#endif
+  if (!ok || rawSize < 0) {
+    fclose(file);
+    ArenaRelease(&scratch);
+    return;
+  }
+  u64 fileSize = (u64)rawSize;
   // A journal shorter than the offset was replaced; start over.
-  u64 pos = offset <= content.Length ? offset : 0;
-  while (pos < content.Length) {
+  u64 startPos = offset <= fileSize ? offset : 0;
+  if (startPos == fileSize) {
+    *outEnd = startPos;
+    fclose(file);
+    ArenaRelease(&scratch);
+    return;
+  }
+#if defined(_WIN32)
+  ok = _fseeki64(file, (i64)startPos, SEEK_SET) == 0;
+#else
+  ok = fseeko(file, (off_t)startPos, SEEK_SET) == 0;
+#endif
+  if (!ok) {
+    fclose(file);
+    ArenaRelease(&scratch);
+    return;
+  }
+  u64 toRead = fileSize - startPos;
+  if (toRead > kMaxJournalReadBytes) toRead = kMaxJournalReadBytes;
+  char* data = (char*)ArenaAlloc(&scratch, (usize)toRead + 1, 1);
+  size_t got = fread(data, 1, (size_t)toRead, file);
+  fclose(file);
+  data[got] = '\0';
+
+  u64 pos = 0;
+  usize lineMark = scratch.Used;
+  while (pos < got) {
     u64 end = pos;
-    while (end < content.Length && content.Data[end] != '\n') end++;
-    if (end >= content.Length) break;
-    StrView line = StrView_Trim(StrView{content.Data + pos, (u32)(end - pos)});
+    while (end < got && data[end] != '\n') end++;
+    if (end >= got) break;
+    StrView line = StrView_Trim(StrView{data + pos, (u32)(end - pos)});
     pos = end + 1;
-    *outEnd = pos;
-    JsonValue* root = line.Length ? Json_ParseCopy(arena, line) : nullptr;
+    *outEnd = startPos + pos;
+    ArenaRestore(&scratch, lineMark);
+    JsonValue* root = line.Length ? Json_ParseCopy(&scratch, line) : nullptr;
     if (!Json_IsObject(root)) continue;
     WikiJournalEntry entry = {};
     StrView kind = Json_GetStr(root, "kind");
@@ -477,16 +528,17 @@ void WikiJournal_Read(Arena* arena, StrView journalPath, u64 offset,
     if (entry.Kind == WikiJournalKind::Unknown) continue;
     i64 ts = Json_GetInt(root, "ts", 0);
     entry.TimeMs = ts > 0 ? (u64)ts : 0;
-    entry.SessionId = Json_GetStr(root, "session");
-    entry.ProjectKey = Json_GetStr(root, "projectKey");
-    entry.WorkingDirectory = Json_GetStr(root, "cwd");
-    entry.TranscriptPath = Json_GetStr(root, "transcript");
-    entry.Slug = Json_GetStr(root, "slug");
-    entry.ToolCallId = Json_GetStr(root, "toolCallId");
-    entry.Status = Json_GetStr(root, "status");
-    entry.Text = Json_GetStr(root, "text");
+    entry.SessionId = StrView_Dup(arena, Json_GetStr(root, "session"));
+    entry.ProjectKey = StrView_Dup(arena, Json_GetStr(root, "projectKey"));
+    entry.WorkingDirectory = StrView_Dup(arena, Json_GetStr(root, "cwd"));
+    entry.TranscriptPath = StrView_Dup(arena, Json_GetStr(root, "transcript"));
+    entry.Slug = StrView_Dup(arena, Json_GetStr(root, "slug"));
+    entry.ToolCallId = StrView_Dup(arena, Json_GetStr(root, "toolCallId"));
+    entry.Status = StrView_Dup(arena, Json_GetStr(root, "status"));
+    entry.Text = StrView_Dup(arena, Json_GetStr(root, "text"));
     i64 changed = Json_GetInt(root, "pagesChanged", 0);
     entry.PagesChanged = changed > 0 ? (u32)changed : 0;
     Array_Push(out, entry);
   }
+  ArenaRelease(&scratch);
 }

@@ -70,6 +70,8 @@ OAuthKeyResult OpenRouterOAuth_Exchange(Arena* arena, StrView keysUrl, StrView c
   request.Headers = headers;
   request.HeaderCount = 1;
   request.Body = OpenRouterOAuth_ExchangeBody(arena, code, verifier);
+  request.TimeoutMs = 30000;
+  request.MaxResponseBytes = 64u << 10;
   HttpResponse response = Http_Fetch(arena, &request, abort);
   return OpenRouterOAuth_ParseExchange(arena, response.Status, response.Body, response.Error);
 }

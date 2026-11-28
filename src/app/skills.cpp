@@ -371,9 +371,9 @@ StrView Skills_FormatInvocation(Arena* arena, const Skill* skill, StrView body,
   if (!skill) return StrView{"", 0};
   StrBuf out = StrBuf_Make(arena, body.Length + arguments.Length + 256);
   StrBuf_AppendCStr(&out, "<skill name=\"");
-  StrBuf_Append(&out, skill->Name);
+  StrBuf_AppendXmlEscaped(&out, skill->Name);
   StrBuf_AppendCStr(&out, "\" location=\"");
-  StrBuf_Append(&out, skill->FilePath);
+  StrBuf_AppendXmlEscaped(&out, skill->FilePath);
   StrBuf_AppendCStr(&out, "\">\nReferences are relative to ");
   StrBuf_Append(&out, skill->BaseDir);
   StrBuf_AppendCStr(&out, ".\n\n");

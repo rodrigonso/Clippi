@@ -281,5 +281,17 @@ void TestLineEdit() {
     ArenaRelease(&destination);
   }
 
+  {
+    Arena histArena = ArenaCreate();
+    LineEdit capped;
+    LineEdit_Init(&capped, &histArena);
+    for (u32 i = 0; i < 300; i++) {
+      LineEdit_InsertText(&capped, SVL("entry"));
+      LineEdit_Submit(&capped);
+    }
+    CHECK(capped.History.Count == 256);
+    ArenaRelease(&histArena);
+  }
+
   ArenaRelease(&a);
 }

@@ -52,6 +52,8 @@ Array<StrView> SortedNames(Arena* arena, StrView dir, bool directories,
   return names;
 }
 
+constexpr u64 kDreamMaxPageBytes = (u64)1 << 20;
+
 bool CopyPages(Arena* arena, StrView from, StrView to, u32* copied) {
   if (copied) *copied = 0;
   if (!Fs_MkdirP(arena, to)) return false;
@@ -59,15 +61,20 @@ bool CopyPages(Arena* arena, StrView from, StrView to, u32* copied) {
   Array<StrView> names = SortedNames(arena, from, false, &listed);
   // An existing source that cannot be listed is not an empty wiki.
   if (!listed && Fs_Exists(from)) return false;
+  usize mark = arena->Used;
   for (u32 i = 0; i < names.Count; i++) {
+    ArenaRestore(arena, mark);
     StrView content = {};
-    if (File_ReadAll(arena, Fs_Join(arena, from, names.Data[i]), &content) !=
-            FileIoResult::Success ||
+    if (File_ReadAll(arena, Fs_Join(arena, from, names.Data[i]), &content,
+                     kDreamMaxPageBytes) != FileIoResult::Success ||
         File_WriteAll(arena, Fs_Join(arena, to, names.Data[i]), content) !=
-            FileIoResult::Success)
+            FileIoResult::Success) {
+      ArenaRestore(arena, mark);
       return false;
+    }
     if (copied) (*copied)++;
   }
+  ArenaRestore(arena, mark);
   return true;
 }
 
@@ -75,17 +82,24 @@ u32 CountPageChanges(Arena* arena, StrView before, StrView after) {
   Array<StrView> old = SortedNames(arena, before, false);
   Array<StrView> now = SortedNames(arena, after, false);
   u32 changed = 0;
+  usize mark = arena->Used;
   for (u32 i = 0; i < now.Count; i++) {
+    ArenaRestore(arena, mark);
     StrView current = {};
     StrView previous = {};
-    File_ReadAll(arena, Fs_Join(arena, after, now.Data[i]), &current);
-    if (File_ReadAll(arena, Fs_Join(arena, before, now.Data[i]), &previous) !=
-            FileIoResult::Success ||
+    FileIoResult curOk = File_ReadAll(arena, Fs_Join(arena, after, now.Data[i]),
+                                      &current, kDreamMaxPageBytes);
+    FileIoResult prevOk = File_ReadAll(arena, Fs_Join(arena, before, now.Data[i]),
+                                       &previous, kDreamMaxPageBytes);
+    if (curOk != FileIoResult::Success || prevOk != FileIoResult::Success ||
         !StrView_Eq(current, previous))
       changed++;
   }
-  for (u32 i = 0; i < old.Count; i++)
+  for (u32 i = 0; i < old.Count; i++) {
+    ArenaRestore(arena, mark);
     if (!Fs_Exists(Fs_Join(arena, after, old.Data[i]))) changed++;
+  }
+  ArenaRestore(arena, mark);
   return changed;
 }
 
@@ -405,7 +419,8 @@ void SandboxGate(void* user, Arena* arena, StrView toolName, StrView,
   if (!StrView_Eq(toolName, SVL("write")) && !StrView_Eq(toolName, SVL("edit")))
     return;
   StrView target = Fs_MutationTarget(arena, toolName, args, sandbox->Root);
-  if (target.Length && Fs_PathContained(sandbox->Pages, target) &&
+  if (sandbox->Pages.Length && target.Length &&
+      Fs_PathContained(sandbox->Pages, target) &&
       !Fs_PathEquals(target, sandbox->Pages))
     return;
   out->Block = true;
@@ -536,7 +551,16 @@ bool RunAgent(Arena* arena, const DreamRun* run, const DreamPaths* paths,
 
   DreamSandbox sandbox = {};
   sandbox.Root = Fs_PermissionPath(arena, location->Root, location->Root);
-  sandbox.Pages = Fs_PermissionPath(arena, location->Root, location->Pages);
+  StrView pages = Fs_PermissionPath(arena, location->Root, location->Pages);
+  StrView journal = Fs_PermissionPath(arena, location->Root, location->Journal);
+  StrView dreamDir = Fs_PermissionPath(arena, location->Root, location->DreamDir);
+  if (sandbox.Root.Length && pages.Length &&
+      Fs_PathContained(sandbox.Root, pages) &&
+      !Fs_PathEquals(sandbox.Root, pages) &&
+      (!journal.Length || !Fs_PathContained(pages, journal)) &&
+      (!dreamDir.Length || !Fs_PathContained(pages, dreamDir))) {
+    sandbox.Pages = pages;
+  }
 
   Tool tools[] = {ReadTool(), WriteTool(), EditTool(), LsTool(), FindTool(), GrepTool()};
   AgentHarnessConfig config = {};

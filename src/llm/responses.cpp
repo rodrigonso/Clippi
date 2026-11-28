@@ -114,6 +114,7 @@ bool Responses_Stream(void* ctx, Arena* arena, const Model* model,
   request.HeaderCount = headerCount;
   request.Body = StrBuf_View(&body);
   request.BufferNonSuccessBody = true;
+  request.MaxResponseBytes = 64u << 20;
   HttpStreamSink httpSink = {};
   httpSink.User = &parser;
   httpSink.OnData = OnResponsesData;
@@ -213,6 +214,8 @@ ProviderModelList Responses_ListModelsWithFetch(
             : Responses_Url(arena, baseUrl, "models");
   request.Headers = headers;
   request.HeaderCount = headerCount;
+  request.TimeoutMs = 30000;
+  request.MaxResponseBytes = 16u << 20;
 
   HttpResponse response = fetch(fetchUser, arena, &request, abort);
   if (response.Status < 0) {

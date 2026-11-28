@@ -6,18 +6,17 @@
 #include <bcrypt.h>
 
 void RandomBytes(byte* out, u32 len) {
-  BCryptGenRandom(nullptr, out, len, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+  if (!len) return;
+  NTSTATUS status =
+      BCryptGenRandom(nullptr, out, len, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+  FFI(!BCRYPT_SUCCESS(status));
 }
 
 #else
-#include <stdio.h>
+#include <stdlib.h>
 
 void RandomBytes(byte* out, u32 len) {
-  FILE* f = fopen("/dev/urandom", "rb");
-  if (f) {
-    size_t got = fread(out, 1, len, f);
-    (void)got;
-    fclose(f);
-  }
+  if (!len) return;
+  arc4random_buf(out, len);
 }
 #endif

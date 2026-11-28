@@ -91,6 +91,12 @@ void TestHeaderLineParsing() {
     HttpRetryMeta_ParseHeaderLine(&meta, SVL("NoColonHere"));
     CHECK(meta.RetryAfterMs == -1);
   }
+  {
+    HttpRetryMeta meta = {};
+    meta.RetryAfterMs = -1;
+    HttpRetryMeta_ParseHeaderLine(&meta, SVL("Retry-After: 92233720368547758"));
+    CHECK(meta.RetryAfterMs == INT64_MAX);
+  }
 }
 
 void TestHttpStatusIsRetryable() {

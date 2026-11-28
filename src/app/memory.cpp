@@ -34,11 +34,23 @@ void SessionChanged(void* user, const AppSessionContext* session) {
   if (Wiki_Locate(&memory->Mem, memory->Store, memory->WorkingDirectory,
                   &memory->Location) &&
       Fs_MkdirP(&memory->Mem, memory->Location.Pages)) {
-    memory->Root = Fs_PermissionPath(&memory->Mem, memory->Location.Root,
+    StrView root = Fs_PermissionPath(&memory->Mem, memory->Location.Root,
                                      memory->Location.Root);
-    memory->Pages = Fs_PermissionPath(&memory->Mem, memory->Location.Root,
+    StrView pages = Fs_PermissionPath(&memory->Mem, memory->Location.Root,
                                       memory->Location.Pages);
-    memory->WritableRoots[0] = memory->Pages;
+    StrView journal = Fs_PermissionPath(&memory->Mem, memory->Location.Root,
+                                        memory->Location.Journal);
+    StrView dreamDir = Fs_PermissionPath(&memory->Mem, memory->Location.Root,
+                                         memory->Location.DreamDir);
+    memory->Root = root;
+    // Reject symlinked pages/ that aliases Root or covers Clippi-owned state.
+    if (root.Length && pages.Length && Fs_PathContained(root, pages) &&
+        !Fs_PathEquals(root, pages) &&
+        (!journal.Length || !Fs_PathContained(pages, journal)) &&
+        (!dreamDir.Length || !Fs_PathContained(pages, dreamDir))) {
+      memory->Pages = pages;
+      memory->WritableRoots[0] = pages;
+    }
   }
   if (session->SessionId.Length) {
     memory->Session.Kind = WikiJournalKind::Session;
@@ -68,17 +80,21 @@ SessionResult BeforeRun(void* user, Arena* arena, Message*) {
 void BeforeTool(void* user, Arena* arena, StrView toolName, StrView,
                 const ToolArgs* args, AgentToolGateDecision* out) {
   MemoryExtension* memory = (MemoryExtension*)user;
-  if (!Active(memory)) return;
+  if (!memory->Enabled || !memory->Root.Length) return;
   StrView target = Fs_MutationTarget(arena, toolName, args, memory->WorkingDirectory);
-  if (!target.Length || !Fs_PathContained(memory->Root, target) ||
-      Fs_PathContained(memory->Pages, target))
+  if (!target.Length || !Fs_PathContained(memory->Root, target)) return;
+  if (memory->Pages.Length && Fs_PathContained(memory->Pages, target) &&
+      !Fs_PathEquals(target, memory->Pages))
     return;
   StrBuf reason = StrBuf_Make(arena, memory->Pages.Length + 160);
   StrBuf_AppendCStr(&reason,
                     "The memory wiki's journal and dreaming state belong to "
-                    "Clippi. Write wiki pages under ");
-  StrBuf_Append(&reason, Fs_ToPosix(arena, memory->Pages));
-  StrBuf_AppendCStr(&reason, " instead.");
+                    "Clippi.");
+  if (memory->Pages.Length) {
+    StrBuf_AppendCStr(&reason, " Write wiki pages under ");
+    StrBuf_Append(&reason, Fs_ToPosix(arena, memory->Pages));
+    StrBuf_AppendCStr(&reason, " instead.");
+  }
   out->Block = true;
   out->Reason = StrBuf_View(&reason);
 }

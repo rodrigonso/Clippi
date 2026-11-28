@@ -68,15 +68,23 @@ void Screen_Resize(Screen* s, u16 cols, u16 rows) {
 
 void Screen_BeginFrame(Screen* s) { memset(s->Back, 0, (u32)s->Cols * s->Rows * sizeof(Cell)); }
 
+static void ClearWideOverlap(Screen* s, u16 x, u16 y) {
+  u32 idx = (u32)y * s->Cols + x;
+  if (s->Back[idx].Ch == CELL_CONT && x > 0) s->Back[idx - 1].Ch = 0;
+  if ((u16)(x + 1) < s->Cols && s->Back[idx + 1].Ch == CELL_CONT) s->Back[idx + 1].Ch = 0;
+}
+
 u32 Screen_PutChar(Screen* s, u16 x, u16 y, u32 cp, Style st) {
   if (x >= s->Cols || y >= s->Rows) return 1;
   // Model and user text may bypass Sanitize_Display; a control would be obeyed, not shown.
   if (cp != 0 && Utf8IsControl(cp)) cp = 0xFFFD;
   u32 w = CharCellWidth(cp);
+  ClearWideOverlap(s, x, y);
   u32 idx = (u32)y * s->Cols + x;
   s->Back[idx].Ch = cp;
   s->Back[idx].St = st;
   if (w == 2 && (u16)(x + 1) < s->Cols) {
+    ClearWideOverlap(s, (u16)(x + 1), y);
     s->Back[idx + 1].Ch = CELL_CONT;
     s->Back[idx + 1].St = st;
   }
@@ -97,9 +105,13 @@ u16 Screen_PutText(Screen* s, u16 x, u16 y, StrView utf8, Style st, u16 maxXExcl
 }
 
 void Screen_Fill(Screen* s, u16 x0, u16 y0, u16 x1, u16 y1, Style st) {
-  if (x1 >= s->Cols) x1 = s->Cols ? (u16)(s->Cols - 1) : 0;
-  if (y1 >= s->Rows) y1 = s->Rows ? (u16)(s->Rows - 1) : 0;
+  if (!s->Cols || !s->Rows) return;
+  if (x1 >= s->Cols) x1 = (u16)(s->Cols - 1);
+  if (y1 >= s->Rows) y1 = (u16)(s->Rows - 1);
+  if (x0 > x1 || y0 > y1) return;
   for (u16 y = y0; y <= y1 && y < s->Rows; y++) {
+    ClearWideOverlap(s, x0, y);
+    if (x1 != x0) ClearWideOverlap(s, x1, y);
     for (u16 x = x0; x <= x1 && x < s->Cols; x++) {
       u32 idx = (u32)y * s->Cols + x;
       s->Back[idx].Ch = 0;

@@ -310,6 +310,7 @@ void AgentPermissionEngine_SetWritableRoots(AgentPermissionEngine* engine,
   if (!engine || !engine->Initialized || (count && !roots)) return;
   ScopedLock lock(&engine->Lock);
   ArenaReset(&engine->RootMem);
+  ArenaTrim(&engine->RootMem, (usize)64 << 10);
   engine->WritableRoots = Array_Make<StrView>(&engine->RootMem, count ? count : 1);
   for (u32 i = 0; i < count; i++)
     if (roots[i].Length)
@@ -343,6 +344,7 @@ void AgentPermissionEngine_EndRun(AgentPermissionEngine* engine) {
   engine->ReviewContext = {};
   engine->RunActive = false;
   ArenaReset(&engine->Run);
+  ArenaTrim(&engine->Run, (usize)64 << 10);
 }
 
 AgentPermissionMode AgentPermissionEngine_GetMode(

@@ -50,6 +50,7 @@ struct ResponsesSlot {
 
 struct ResponsesParse {
   Arena* Mem;
+  Arena EventMem;
   StrBuf Buffer;
   Message* Msg;
   StreamSink Sink;

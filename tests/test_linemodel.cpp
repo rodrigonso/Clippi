@@ -791,6 +791,40 @@ void TestLineModel() {
   }
 
   {
+    // Incremental streaming freezes completed top-level blocks and matches a fresh render.
+    LineModel inc, batch;
+    LineModel_Init(&inc, &a, 60, 5000);
+    LineModel_Init(&batch, &a, 60, 5000);
+    StrView full = SVL(
+        "Intro paragraph.\n\n"
+        "```cpp\nint x = 1;\n\nint y = 2;\n```\n\n"
+        "- item one\n\n- item two\n\n"
+        "Final paragraph line.\n");
+    LineModel_BeginAssistant(&inc);
+    for (u32 i = 0; i < full.Length; i += 7) {
+      u32 n = i + 7 <= full.Length ? 7 : full.Length - i;
+      LineModel_AppendAssistant(&inc, StrView{full.Data + i, n});
+      LineModel_Layout(&inc);
+    }
+    CHECK(inc.StreamFrozenBytes > 0);
+    LineModel_EndAssistant(&inc);
+
+    LineModel_BeginAssistant(&batch);
+    LineModel_AppendAssistant(&batch, full);
+    LineModel_EndAssistant(&batch);
+    CHECK(LineModel_Count(&inc) == LineModel_Count(&batch));
+    bool rowsMatch = true;
+    for (u32 i = 0; i < LineModel_Count(&inc); i++) {
+      if (!StrView_Eq(RowText(&a, LineModel_At(&inc, i)),
+                      RowText(&a, LineModel_At(&batch, i))))
+        rowsMatch = false;
+    }
+    CHECK(rowsMatch);
+    LineModel_Release(&inc);
+    LineModel_Release(&batch);
+  }
+
+  {
     LineModel tools;
     LineModel_Init(&tools, &a, 100, 5000);
     AddTool(&tools, SVL("shell-id"), SVL("shell"), SVL("{\"command\":\"echo hi\"}"));

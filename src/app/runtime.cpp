@@ -327,6 +327,7 @@ AppCommandDispatchResult RuntimeDispatchCommand(InteractiveRuntime* rt, StrView 
                                                 const AppCommandUx* ux) {
   // The previous command's message is rendered by now, so reuse is safe.
   ArenaReset(&rt->CommandMem);
+  ArenaTrim(&rt->CommandMem, (usize)256 << 10);
   rt->PendingPrompt = StrView{};
   return AppCommand_Dispatch(input, handlers, ux);
 }

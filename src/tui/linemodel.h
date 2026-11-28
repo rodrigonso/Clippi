@@ -115,8 +115,12 @@ struct LineModel {
   Arena* Mem;
   Arena RowsMem;
   Arena LayoutMem;
+  Arena StreamMem;
   Array<Entry> Entries;
   Array<SpanLine> Lines;  // visible rows, in a ring starting at LinesHead
+  Array<SpanLine> StreamFrozen;
+  u32 StreamFrozenBytes;
+  usize StreamTailMark;
   u32 LinesHead;
   u32 FirstDirtyEntry;  // UINT32_MAX when clean
   u32 LayoutEntries;

@@ -65,6 +65,7 @@ bool ProcessFileLock_IsHeld(Arena* scratch, StrView path) {
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -90,19 +91,16 @@ ProcessFileLockStatus ProcessFileLock_TryAcquire(Arena* scratch, StrView path,
 
   // open() can race an unlinking holder and land on a dead inode, letting two processes hold
   // the lock; the inode is rechecked after locking and a losing attempt is retried.
+  // flock() is per open-file-description on macOS, so another handle or probe close in this
+  // process cannot bypass or drop the lock.
   for (u32 attempt = 0; attempt < 8; attempt++) {
     int fd = open(target, O_CREAT | O_RDWR, 0600);
     if (fd < 0) return ProcessFileLockStatus::IoError;
 
-    struct flock claim = {};
-    claim.l_type = F_WRLCK;
-    claim.l_whence = SEEK_SET;
-    claim.l_start = 0;
-    claim.l_len = 0;
-    if (fcntl(fd, F_SETLK, &claim) != 0) {
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
       int error = errno;
       close(fd);
-      if (error == EACCES || error == EAGAIN) return ProcessFileLockStatus::Busy;
+      if (error == EWOULDBLOCK || error == EAGAIN) return ProcessFileLockStatus::Busy;
       return ProcessFileLockStatus::IoError;
     }
 
@@ -132,7 +130,7 @@ void ProcessFileLock_Release(ProcessFileLock* lock, StrView path) {
   if (!lock || !lock->Held) return;
   int fd = -1;
   memcpy(&fd, lock->Storage, sizeof(fd));
-  // Unlink before dropping the lock, so a racing acquirer fails F_SETLK or sees the inode change.
+  // Unlink before dropping the lock, so a racing acquirer fails flock or sees the inode change.
   char native[4096];
   if (NativePath(path, native, (u32)sizeof(native))) unlink(native);
   close(fd);
@@ -146,12 +144,12 @@ bool ProcessFileLock_IsHeld(Arena* scratch, StrView path) {
   // No O_CREAT: probing must never author a sentinel.
   int fd = open(native, O_RDONLY);
   if (fd < 0) return false;
-  struct flock probe = {};
-  probe.l_type = F_WRLCK;
-  probe.l_whence = SEEK_SET;
-  probe.l_start = 0;
-  probe.l_len = 0;
-  bool held = fcntl(fd, F_GETLK, &probe) == 0 && probe.l_type != F_UNLCK;
+  bool held = false;
+  if (flock(fd, LOCK_SH | LOCK_NB) != 0) {
+    held = errno == EWOULDBLOCK || errno == EAGAIN;
+  } else {
+    flock(fd, LOCK_UN);
+  }
   close(fd);
   return held;
 }

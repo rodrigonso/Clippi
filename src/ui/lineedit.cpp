@@ -415,9 +415,18 @@ void LineEdit_HistoryNext(LineEdit* e) {
   }
 }
 
+constexpr u32 LINEEDIT_MAX_HISTORY = 256;
+
 StrView LineEdit_Submit(LineEdit* e) {
   StrView text = StrView_Dup(e->Mem, LineEdit_Text(e));
-  if (text.Length) Array_Push(&e->History, text);
+  if (text.Length) {
+    if (e->History.Count >= LINEEDIT_MAX_HISTORY) {
+      memmove(e->History.Data, e->History.Data + 1,
+              sizeof(StrView) * (e->History.Count - 1));
+      e->History.Count--;
+    }
+    Array_Push(&e->History, text);
+  }
   LineEdit_Clear(e);
   return text;
 }

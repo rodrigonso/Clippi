@@ -50,10 +50,16 @@ bool Term_Enter(Term* t) {
   t->SavedInMode = inMode;
   t->SavedCP = GetConsoleOutputCP();
 
-  SetConsoleOutputCP(CP_UTF8);
-  SetConsoleMode(ho, outMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN);
-  // No line buffering, echo, or Ctrl+C signal processing.
-  SetConsoleMode(hi, ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS);
+  if (!SetConsoleOutputCP(CP_UTF8) ||
+      !SetConsoleMode(ho, outMode | ENABLE_VIRTUAL_TERMINAL_PROCESSING |
+                              DISABLE_NEWLINE_AUTO_RETURN) ||
+      // No line buffering, echo, or Ctrl+C signal processing.
+      !SetConsoleMode(hi, ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_EXTENDED_FLAGS)) {
+    SetConsoleMode(ho, outMode);
+    SetConsoleMode(hi, inMode);
+    SetConsoleOutputCP(t->SavedCP);
+    return false;
+  }
 
   t->Active = true;
   Term_TrackForRestore(t);

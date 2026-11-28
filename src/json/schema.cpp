@@ -35,6 +35,30 @@ bool IsKnownType(StrView type) {
          Eq(type, "object");
 }
 
+bool HasMember(const JsonValue* obj, StrView key) {
+  if (!obj || obj->Kind != JsonKind::Object) return false;
+  for (u32 i = 0; i < obj->MemberCount; i++)
+    if (StrView_Eq(obj->Members[i].Key, key)) return true;
+  return false;
+}
+
+StrView JoinPath(Arena* fallback, char* local, u32 localCap, StrView base,
+                 char sep, StrView segment) {
+  u32 sepLen = sep ? 1u : 0u;
+  u64 need = (u64)base.Length + sepLen + segment.Length;
+  if (need <= localCap) {
+    if (base.Length) memcpy(local, base.Data, base.Length);
+    if (sep) local[base.Length] = sep;
+    if (segment.Length) memcpy(local + base.Length + sepLen, segment.Data, segment.Length);
+    return StrView{local, (u32)need};
+  }
+  StrBuf child = StrBuf_Make(fallback, (u32)need + 1);
+  StrBuf_Append(&child, base);
+  if (sep) StrBuf_AppendChar(&child, sep);
+  StrBuf_Append(&child, segment);
+  return StrBuf_View(&child);
+}
+
 bool ValidateSchemaNode(const JsonValue* schema, StrBuf* err, StrView path);
 
 bool ValidateSchemaArray(const JsonValue* array, StrBuf* err, StrView path,
@@ -44,10 +68,10 @@ bool ValidateSchemaArray(const JsonValue* array, StrBuf* err, StrView path,
   for (u32 i = 0; i < array->Count; i++) {
     char index[32];
     int n = snprintf(index, sizeof(index), "[%u]", i);
-    StrBuf child = StrBuf_Make(err->Backing, path.Length + (u32)n + 1);
-    StrBuf_Append(&child, path);
-    StrBuf_Append(&child, StrView{index, (u32)n});
-    if (!ValidateSchemaNode(array->Items[i], err, StrBuf_View(&child)))
+    char local[256];
+    StrView child = JoinPath(err->Backing, local, sizeof(local), path, 0,
+                             StrView{index, (u32)n});
+    if (!ValidateSchemaNode(array->Items[i], err, child))
       return false;
   }
   return true;
@@ -85,13 +109,10 @@ bool ValidateSchemaNode(const JsonValue* schema, StrBuf* err, StrView path) {
       if (!Json_IsObject(value))
         return Fail(err, path, "properties must be an object");
       for (u32 p = 0; p < value->MemberCount; p++) {
-        StrBuf child = StrBuf_Make(err->Backing,
-                                  path.Length + value->Members[p].Key.Length + 2);
-        StrBuf_Append(&child, path);
-        StrBuf_AppendChar(&child, '.');
-        StrBuf_Append(&child, value->Members[p].Key);
-        if (!ValidateSchemaNode(value->Members[p].Value, err,
-                                StrBuf_View(&child)))
+        char local[256];
+        StrView child = JoinPath(err->Backing, local, sizeof(local), path, '.',
+                                 value->Members[p].Key);
+        if (!ValidateSchemaNode(value->Members[p].Value, err, child))
           return false;
       }
       continue;
@@ -282,58 +303,99 @@ u32 Utf8Length(StrView value) {
 }
 
 bool ValidateNode(Arena* arena, const JsonValue* schema, JsonValue* value,
-                  StrBuf* err, StrView path);
+                  bool allowCoerce, StrBuf* err, StrView path);
 
 bool ValidateComposition(Arena* arena, const JsonValue* schemas,
-                         JsonValue* value, StrBuf* err, StrView path) {
+                         JsonValue* value, bool requireExactOne,
+                         bool allowCoerce, StrBuf* err, StrView path) {
+  if (requireExactOne) {
+    // Check uncoerced matches first so a native match (e.g. "1" as string) is not
+    // falsely rejected by a sibling branch that only accepts it via coercion.
+    u32 exactMatches = 0;
+    JsonValue* exactMatched = nullptr;
+    for (u32 i = 0; i < schemas->Count; i++) {
+      JsonValue* candidate = Json_Clone(arena, value);
+      StrBuf ignored = StrBuf_Make(arena, 64);
+      if (ValidateNode(arena, schemas->Items[i], candidate, false, &ignored,
+                       path)) {
+        exactMatches++;
+        if (!exactMatched) exactMatched = candidate;
+        if (exactMatches > 1)
+          return Fail(err, path, "must match exactly one schema");
+      }
+    }
+    if (exactMatches == 1) {
+      *value = *exactMatched;
+      return true;
+    }
+    if (!allowCoerce)
+      return Fail(err, path, "must match exactly one schema");
+  }
+
+  u32 matches = 0;
+  JsonValue* matched = nullptr;
   for (u32 i = 0; i < schemas->Count; i++) {
     JsonValue* candidate = Json_Clone(arena, value);
     StrBuf ignored = StrBuf_Make(arena, 64);
-    if (ValidateNode(arena, schemas->Items[i], candidate, &ignored, path)) {
-      *value = *candidate;
-      return true;
+    if (ValidateNode(arena, schemas->Items[i], candidate, allowCoerce, &ignored,
+                     path)) {
+      matches++;
+      if (!matched) matched = candidate;
+      if (!requireExactOne) {
+        *value = *matched;
+        return true;
+      }
+      if (matches > 1) return Fail(err, path, "must match exactly one schema");
     }
   }
-  return Fail(err, path, "must match at least one schema");
+  if (matches == 1) {
+    *value = *matched;
+    return true;
+  }
+  return Fail(err, path,
+              requireExactOne ? "must match exactly one schema"
+                              : "must match at least one schema");
 }
 
 bool CheckSize(const JsonValue* schema, const char* minKey,
                const char* maxKey, u32 size, StrBuf* err, StrView path) {
   const JsonValue* minimum = Json_Get(schema, minKey);
   const JsonValue* maximum = Json_Get(schema, maxKey);
-  if (minimum && size < (u32)minimum->Number)
+  if (minimum && (f64)size < minimum->Number)
     return Fail(err, path, "is shorter or smaller than allowed");
-  if (maximum && size > (u32)maximum->Number)
+  if (maximum && (f64)size > maximum->Number)
     return Fail(err, path, "is longer or larger than allowed");
   return true;
 }
 
 bool ValidateNode(Arena* arena, const JsonValue* schema, JsonValue* value,
-                  StrBuf* err, StrView path) {
+                  bool allowCoerce, StrBuf* err, StrView path) {
   const JsonValue* allOf = Json_Get(schema, "allOf");
   if (allOf) {
     for (u32 i = 0; i < allOf->Count; i++)
-      if (!ValidateNode(arena, allOf->Items[i], value, err, path))
+      if (!ValidateNode(arena, allOf->Items[i], value, allowCoerce, err, path))
         return false;
   }
   const JsonValue* anyOf = Json_Get(schema, "anyOf");
-  if (anyOf && !ValidateComposition(arena, anyOf, value, err, path))
+  if (anyOf && !ValidateComposition(arena, anyOf, value, false, allowCoerce,
+                                    err, path))
     return false;
   const JsonValue* oneOf = Json_Get(schema, "oneOf");
-  if (oneOf && !ValidateComposition(arena, oneOf, value, err, path))
+  if (oneOf && !ValidateComposition(arena, oneOf, value, true, allowCoerce, err,
+                                    path))
     return false;
 
   const JsonValue* type = Json_Get(schema, "type");
   if (type) {
     bool matches = false;
     if (Json_IsString(type)) {
-      if (!MatchesType(value, type->Str))
+      if (!MatchesType(value, type->Str) && allowCoerce)
         CoerceToType(arena, value, type->Str);
       matches = MatchesType(value, type->Str);
     } else {
       for (u32 i = 0; i < type->Count; i++)
         if (MatchesType(value, type->Items[i]->Str)) matches = true;
-      if (!matches) {
+      if (!matches && allowCoerce) {
         for (u32 i = 0; i < type->Count; i++) {
           JsonValue* candidate = Json_Clone(arena, value);
           if (CoerceToType(arena, candidate, type->Items[i]->Str)) {
@@ -365,15 +427,11 @@ bool ValidateNode(Arena* arena, const JsonValue* schema, JsonValue* value,
     const JsonValue* required = Json_Get(schema, "required");
     if (required) {
       for (u32 i = 0; i < required->Count; i++) {
-        StrBuf key = StrBuf_Make(arena, required->Items[i]->Str.Length + 1);
-        StrBuf_Append(&key, required->Items[i]->Str);
-        if (!Json_Get(value, StrBuf_CStr(&key))) {
-          StrBuf missing = StrBuf_Make(err->Backing,
-                                      path.Length + required->Items[i]->Str.Length + 2);
-          StrBuf_Append(&missing, path);
-          StrBuf_AppendChar(&missing, '.');
-          StrBuf_Append(&missing, required->Items[i]->Str);
-          return Fail(err, StrBuf_View(&missing), "is required");
+        if (!HasMember(value, required->Items[i]->Str)) {
+          char local[256];
+          StrView missing = JoinPath(err->Backing, local, sizeof(local), path,
+                                     '.', required->Items[i]->Str);
+          return Fail(err, missing, "is required");
         }
       }
     }
@@ -387,21 +445,19 @@ bool ValidateNode(Arena* arena, const JsonValue* schema, JsonValue* value,
           if (StrView_Eq(properties->Members[p].Key, value->Members[i].Key))
             propertySchema = properties->Members[p].Value;
       }
-      StrBuf child = StrBuf_Make(err->Backing,
-                                path.Length + value->Members[i].Key.Length + 2);
-      StrBuf_Append(&child, path);
-      StrBuf_AppendChar(&child, '.');
-      StrBuf_Append(&child, value->Members[i].Key);
+      char local[256];
+      StrView child = JoinPath(err->Backing, local, sizeof(local), path, '.',
+                               value->Members[i].Key);
       if (propertySchema) {
-        if (!ValidateNode(arena, propertySchema, value->Members[i].Value, err,
-                          StrBuf_View(&child)))
+        if (!ValidateNode(arena, propertySchema, value->Members[i].Value,
+                          allowCoerce, err, child))
           return false;
       } else if (additional && additional->Kind == JsonKind::Bool &&
                  !additional->Bool) {
-        return Fail(err, StrBuf_View(&child), "is not an allowed property");
+        return Fail(err, child, "is not an allowed property");
       } else if (Json_IsObject(additional) &&
-                 !ValidateNode(arena, additional, value->Members[i].Value, err,
-                               StrBuf_View(&child))) {
+                 !ValidateNode(arena, additional, value->Members[i].Value,
+                               allowCoerce, err, child)) {
         return false;
       }
     }
@@ -420,11 +476,11 @@ bool ValidateNode(Arena* arena, const JsonValue* schema, JsonValue* value,
       for (u32 i = 0; i < value->Count; i++) {
         char index[32];
         int n = snprintf(index, sizeof(index), "[%u]", i);
-        StrBuf child = StrBuf_Make(err->Backing, path.Length + (u32)n + 1);
-        StrBuf_Append(&child, path);
-        StrBuf_Append(&child, StrView{index, (u32)n});
-        if (!ValidateNode(arena, items, value->Items[i], err,
-                          StrBuf_View(&child)))
+        char local[256];
+        StrView child = JoinPath(err->Backing, local, sizeof(local), path, 0,
+                                 StrView{index, (u32)n});
+        if (!ValidateNode(arena, items, value->Items[i], allowCoerce, err,
+                          child))
           return false;
       }
     } else if (Json_IsArray(items)) {
@@ -432,11 +488,11 @@ bool ValidateNode(Arena* arena, const JsonValue* schema, JsonValue* value,
       for (u32 i = 0; i < count; i++) {
         char index[32];
         int n = snprintf(index, sizeof(index), "[%u]", i);
-        StrBuf child = StrBuf_Make(err->Backing, path.Length + (u32)n + 1);
-        StrBuf_Append(&child, path);
-        StrBuf_Append(&child, StrView{index, (u32)n});
-        if (!ValidateNode(arena, items->Items[i], value->Items[i], err,
-                          StrBuf_View(&child)))
+        char local[256];
+        StrView child = JoinPath(err->Backing, local, sizeof(local), path, 0,
+                                 StrView{index, (u32)n});
+        if (!ValidateNode(arena, items->Items[i], value->Items[i], allowCoerce,
+                          err, child))
           return false;
       }
     }
@@ -483,5 +539,5 @@ bool JsonSchema_Compile(Arena* arena, StrView schemaJson, JsonSchema* out,
 bool JsonSchema_Validate(Arena* arena, const JsonSchema* schema,
                          JsonValue* value, StrBuf* err) {
   if (!arena || !schema || !schema->Root || !value || !err) return false;
-  return ValidateNode(arena, schema->Root, value, err, SVL("root"));
+  return ValidateNode(arena, schema->Root, value, true, err, SVL("root"));
 }

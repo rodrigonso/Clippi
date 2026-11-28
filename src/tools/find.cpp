@@ -31,6 +31,7 @@ struct FindState {
   Array<StrView> Results;
   StrView Pattern;
   u32 Limit;
+  u32 TotalBytes;
   bool MatchPath;
   bool HitLimit;
 };
@@ -50,11 +51,15 @@ static bool Find_Visit(void* user, StrView absPath, StrView relPath, const FsEnt
   } else {
     result = StrView_Dup(st->Mem, relPath);
   }
+  if (st->Results.Count) st->TotalBytes = AddSaturated(st->TotalBytes, 1u);
+  st->TotalBytes = AddSaturated(st->TotalBytes, result.Length);
   Array_Push(&st->Results, result);
   if (st->Results.Count >= st->Limit) {
     st->HitLimit = true;
     return false;
   }
+  // Stop once raw output already exceeds the truncation budget so huge limits stay bounded.
+  if (st->TotalBytes > TRUNC_MAX_BYTES) return false;
   return true;
 }
 

@@ -11,11 +11,10 @@
 namespace {
 
 void PrintPreview(StrView t) {
-  // REPL events are emitted on a single thread.
-  static Arena sa = ArenaCreate((usize)16 << 20);
-  static StrBuf sb = StrBuf_Make(&sa, 256);
-  StrBuf_Clear(&sb);
-  Sanitize_Display(&sb, t);
+  Arena scratch = ArenaCreate((usize)1 << 20);
+  StrView clipped = StrView_ClampUtf8(t, 1024);
+  StrBuf sb = StrBuf_Make(&scratch, clipped.Length + 32);
+  Sanitize_Display(&sb, clipped);
   StrView s = StrBuf_View(&sb);
   u32 n = s.Length > 200 ? 200 : s.Length;
   fputs("\x1b[90m", stdout);
@@ -23,8 +22,9 @@ void PrintPreview(StrView t) {
     char c = s.Data[i];
     putchar(c == '\n' ? ' ' : c);
   }
-  if (s.Length > 200) fputs("\xe2\x80\xa6", stdout);
+  if (s.Length > 200 || clipped.Length < t.Length) fputs("\xe2\x80\xa6", stdout);
   fputs("\x1b[0m\n", stdout);
+  ArenaRelease(&scratch);
 }
 
 }

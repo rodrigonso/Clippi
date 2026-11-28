@@ -289,13 +289,23 @@ void PromptTemplates_SplitArgs(Arena* arena, StrView argsString,
   if (pending) Array_Push(out, StrBuf_View(&current));
 }
 
+constexpr u32 kMaxExpandedTemplateBytes = 4u << 20;
+
 StrView PromptTemplates_Substitute(Arena* arena, StrView content,
                                    const StrView* args, u32 argCount) {
   StrView allArgs = JoinArgs(arena, args, argCount);
-  StrBuf out = StrBuf_Make(arena, content.Length + allArgs.Length + 16);
+  u32 initialCap = content.Length + allArgs.Length + 16;
+  if (initialCap > kMaxExpandedTemplateBytes)
+    initialCap = kMaxExpandedTemplateBytes;
+  StrBuf out = StrBuf_Make(arena, initialCap);
+  auto canFit = [&](u32 extra) {
+    return extra <= kMaxExpandedTemplateBytes &&
+           out.Length <= kMaxExpandedTemplateBytes - extra;
+  };
   u32 i = 0;
   while (i < content.Length) {
     if (content.Data[i] != '$' || i + 1 >= content.Length) {
+      if (!canFit(1)) return StrView{};
       StrBuf_AppendChar(&out, content.Data[i]);
       i++;
       continue;
@@ -303,31 +313,42 @@ StrView PromptTemplates_Substitute(Arena* arena, StrView content,
     u32 cursor = i + 1;
     if (content.Data[cursor] == '{') {
       cursor++;
+      u32 beforeLen = out.Length;
       if (ExpandBraced(&out, content, &cursor, args, argCount, allArgs)) {
+        if (out.Length > kMaxExpandedTemplateBytes) return StrView{};
         i = cursor;
         continue;
       }
+      out.Length = beforeLen;
+      out.Data[beforeLen] = '\0';
+      if (!canFit(1)) return StrView{};
       StrBuf_AppendChar(&out, '$');
       i++;
       continue;
     }
     if (content.Data[cursor] == '@') {
+      if (!canFit(allArgs.Length)) return StrView{};
       StrBuf_Append(&out, allArgs);
       i = cursor + 1;
       continue;
     }
     if (cursor + 9 <= content.Length &&
         memcmp(content.Data + cursor, "ARGUMENTS", 9) == 0) {
+      if (!canFit(allArgs.Length)) return StrView{};
       StrBuf_Append(&out, allArgs);
       i = cursor + 9;
       continue;
     }
     if (IsDigit(content.Data[cursor])) {
       u32 index = ParseIndex(content, &cursor);
-      if (index && index <= argCount) StrBuf_Append(&out, args[index - 1]);
+      if (index && index <= argCount) {
+        if (!canFit(args[index - 1].Length)) return StrView{};
+        StrBuf_Append(&out, args[index - 1]);
+      }
       i = cursor;
       continue;
     }
+    if (!canFit(1)) return StrView{};
     StrBuf_AppendChar(&out, '$');
     i++;
   }

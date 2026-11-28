@@ -401,6 +401,34 @@ void TestStreamEdgeCases() {
     ResponsesParse_Init(&state, &arena, &message, StreamSink{&log, OnEvent});
     ResponsesParse_Feed(
         &state,
+        SVL("data: {\"type\":\"response.output_item.added\",\"output_index\":0,"
+            "\"item\":{\"type\":\"message\",\"id\":\"msg_mem\"}}\n\n"));
+    usize before = arena.Used;
+    for (u32 i = 0; i < 500; i++) {
+      ResponsesParse_Feed(
+          &state,
+          SVL("data: {\"type\":\"response.output_text.delta\","
+              "\"output_index\":0,\"delta\":\"a\"}\n\n"));
+    }
+    usize after = arena.Used;
+    ResponsesParse_Feed(
+        &state,
+        SVL("data: {\"type\":\"response.completed\",\"response\":{}}\n\n"));
+    ResponsesParse_Finish(&state);
+    // 500 JSON event trees in `arena` would exceed 200 KiB; EventMem keeps `arena` bounded.
+    CHECK_ALL(ResponsesParse_SawTerminal(&state), after - before < 32768,
+              message.Content.Count == 1,
+              message.Content.Data[0].Text.Length == 500);
+    ArenaRelease(&arena);
+  }
+  {
+    Arena arena = ArenaCreate();
+    EventLog log = MakeLog(&arena);
+    Message message = Message_AssistantEmpty(&arena);
+    ResponsesParse state = {};
+    ResponsesParse_Init(&state, &arena, &message, StreamSink{&log, OnEvent});
+    ResponsesParse_Feed(
+        &state,
         SVL("data: {\"type\":\"response.incomplete\",\"response\":"
             "{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"));
     ResponsesParse_Finish(&state);

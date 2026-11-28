@@ -8,4 +8,5 @@ struct DiffResult {
   i32 FirstChangedLine;
 };
 
-DiffResult Diff_Make(Arena* arena, StrView path, StrView oldText, StrView newText, u32 context);
+DiffResult Diff_Make(Arena* arena, StrView path, StrView oldText, StrView newText, u32 context,
+                     bool buildPatch = true);

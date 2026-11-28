@@ -157,6 +157,29 @@ void TestJson() {
   CHECK(JsonSchema_Validate(&a, &firstValid, ambiguous, &ambiguousErr));
   CHECK(ambiguous->Kind == JsonKind::String);
 
+  JsonSchema exclusive = {};
+  StrBuf exclusiveErr = StrBuf_Make(&a, 128);
+  CHECK(JsonSchema_Compile(
+      &a,
+      SV("{\"oneOf\":[{\"type\":\"number\",\"minimum\":0},"
+         "{\"type\":\"number\",\"maximum\":10}]}"),
+      &exclusive, &exclusiveErr));
+  JsonValue* bothMatch = Json_Parse(&a, SV("5"));
+  StrBuf bothMatchErr = StrBuf_Make(&a, 128);
+  CHECK(!JsonSchema_Validate(&a, &exclusive, bothMatch, &bothMatchErr));
+  JsonValue* singleMatch = Json_Parse(&a, SV("20"));
+  StrBuf singleMatchErr = StrBuf_Make(&a, 128);
+  CHECK(JsonSchema_Validate(&a, &exclusive, singleMatch, &singleMatchErr));
+
+  JsonSchema hugeMax = {};
+  StrBuf hugeMaxErr = StrBuf_Make(&a, 128);
+  CHECK(JsonSchema_Compile(
+      &a, SV("{\"type\":\"string\",\"maxLength\":5000000000}"),
+      &hugeMax, &hugeMaxErr));
+  JsonValue* shortStr = Json_Parse(&a, SV("\"hello\""));
+  StrBuf shortStrErr = StrBuf_Make(&a, 128);
+  CHECK(JsonSchema_Validate(&a, &hugeMax, shortStr, &shortStrErr));
+
   JsonValue* readableNumber = Json_Parse(&a, SV("{\"n\":0.1}"));
   StrBuf readable = StrBuf_Make(&a, 32);
   Json_WriteValue(&readable, readableNumber);
@@ -175,6 +198,20 @@ void TestJson() {
       &unsupported, &unsupportedErr));
   CHECK(StrView_Contains(StrBuf_View(&unsupportedErr),
                          "unsupported schema keyword"));
+
+  // Pre-sized string parsing avoids doubling waste in the arena.
+  {
+    Arena parseArena = ArenaCreate();
+    StrBuf bigJson = StrBuf_Make(&a, 131200);
+    StrBuf_AppendCStr(&bigJson, "{\"s\":\"");
+    for (u32 i = 0; i < 65536; i++) StrBuf_AppendChar(&bigJson, i % 100 == 0 ? '\\' : 'x'),
+        (i % 100 == 0 ? StrBuf_AppendChar(&bigJson, 'n') : (void)0);
+    StrBuf_AppendCStr(&bigJson, "\"}");
+    JsonValue* parsed = Json_Parse(&parseArena, StrBuf_View(&bigJson));
+    CHECK_ALL(Json_IsObject(parsed), Json_GetStr(parsed, "s").Length == 65536,
+              parseArena.Used < 90000);
+    ArenaRelease(&parseArena);
+  }
 
   ArenaRelease(&a);
 }

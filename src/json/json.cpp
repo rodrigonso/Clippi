@@ -70,7 +70,31 @@ JsonValue* NewVal(P* s, JsonKind k) {
 
 StrView ParseString(P* s) {
   s->p++;
-  StrBuf b = StrBuf_Make(s->a, 16);
+  const char* start = s->p;
+  const char* scan = start;
+  bool hasEscape = false;
+  while (scan < s->end) {
+    char c = *scan++;
+    if (c == '"') {
+      u32 rawLen = (u32)(scan - 1 - start);
+      if (!hasEscape) {
+        s->p = scan;
+        if (!rawLen) return StrView{"", 0};
+        char* dst = (char*)ArenaAlloc(s->a, rawLen + 1, 1);
+        memcpy(dst, start, rawLen);
+        dst[rawLen] = '\0';
+        return StrView{dst, rawLen};
+      }
+      break;
+    }
+    if (c == '\\') {
+      hasEscape = true;
+      if (scan < s->end) scan++;
+    }
+  }
+  // Unescaping never expands a JSON string beyond its raw byte length, so sizing up front avoids doubling waste.
+  u32 cap = scan > start ? (u32)(scan - start) : 16u;
+  StrBuf b = StrBuf_Make(s->a, cap < 16u ? 16u : cap);
   while (s->p < s->end) {
     char c = *s->p++;
     if (c == '"') return StrBuf_View(&b);
@@ -128,16 +152,13 @@ JsonValue* ParseValue(P* s);
 // Running out of input before the closing bracket is an error, so a truncated document never reads as complete.
 JsonValue* ParseObject(P* s) {
   if (!EnterContainer(s)) return nullptr;
-  Array<JsonMember> members = Array_Make<JsonMember>(s->a, 8);
   SkipWs(s);
   if (s->p < s->end && *s->p == '}') {
     s->p++;
     s->depth--;
-    JsonValue* v = NewVal(s, JsonKind::Object);
-    v->Members = members.Data;
-    v->MemberCount = 0;
-    return v;
+    return NewVal(s, JsonKind::Object);
   }
+  Array<JsonMember> members = Array_Make<JsonMember>(s->a, 8);
   for (;;) {
     SkipWs(s);
     if (s->p >= s->end || *s->p != '"') {
@@ -183,16 +204,13 @@ JsonValue* ParseObject(P* s) {
 
 JsonValue* ParseArray(P* s) {
   if (!EnterContainer(s)) return nullptr;
-  Array<JsonValue*> items = Array_Make<JsonValue*>(s->a, 8);
   SkipWs(s);
   if (s->p < s->end && *s->p == ']') {
     s->p++;
     s->depth--;
-    JsonValue* v = NewVal(s, JsonKind::Array);
-    v->Items = items.Data;
-    v->Count = 0;
-    return v;
+    return NewVal(s, JsonKind::Array);
   }
+  Array<JsonValue*> items = Array_Make<JsonValue*>(s->a, 8);
   for (;;) {
     JsonValue* val = ParseValue(s);
     if (!s->ok) return nullptr;

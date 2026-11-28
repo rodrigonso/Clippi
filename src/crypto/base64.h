@@ -4,7 +4,8 @@
 
 inline StrView Base64EncodeWith(Arena* arena, const byte* data, u32 len,
                                 const char* T, bool pad) {
-  u32 cap = ((len + 2) / 3) * 4 + 1;
+  usize cap = (((usize)len + 2) / 3) * 4 + 1;
+  FFI(cap > 0xFFFFFFFFu);
   char* buf = (char*)ArenaAlloc(arena, cap, 1);
   u32 o = 0;
   u32 i = 0;

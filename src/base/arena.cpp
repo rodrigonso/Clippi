@@ -72,9 +72,9 @@ void ArenaTrim(Arena* a, usize keepBytes) {
 #if defined(_WIN32)
   if (!VirtualFree(a->Base + keep, a->Committed - keep, MEM_DECOMMIT)) CLIPPI_TRAP();
 #else
-  // PROT_NONE restores the uncommitted state, so ArenaCommitTo's next mprotect is not a no-op.
+  // MADV_FREE reclaims physical pages on macOS (MADV_DONTNEED does not); run before PROT_NONE.
+  madvise(a->Base + keep, a->Committed - keep, MADV_FREE);
   if (mprotect(a->Base + keep, a->Committed - keep, PROT_NONE) != 0) CLIPPI_TRAP();
-  madvise(a->Base + keep, a->Committed - keep, MADV_DONTNEED);
 #endif
   a->Committed = keep;
 }

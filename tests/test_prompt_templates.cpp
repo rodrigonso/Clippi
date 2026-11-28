@@ -114,6 +114,14 @@ void TestSubstitute(Arena* a) {
             SubIs(a, "${@:9}", "a b c", ""),
             SubIs(a, "${@:2:0}", "a b c", ""));
 
+  // Repeated placeholders exceeding the expansion cap return empty instead of trapping.
+  StrBuf bigArg = StrBuf_Make(a, 65537);
+  for (u32 i = 0; i < 65536; i++) StrBuf_AppendChar(&bigArg, 'a');
+  StrBuf repeats = StrBuf_Make(a, 256);
+  for (u32 i = 0; i < 80; i++) StrBuf_AppendCStr(&repeats, "$@");
+  StrView argArr[] = {StrBuf_View(&bigArg)};
+  CHECK(PromptTemplates_Substitute(a, StrBuf_View(&repeats), argArr, 1).Length == 0);
+
   CHECK_ALL(SubIs(a, "${}", "a", "${}"), SubIs(a, "${1}", "a", "${1}"),
             SubIs(a, "${1:-unclosed", "a", "${1:-unclosed"),
             SubIs(a, "${@:x}", "a", "${@:x}"),

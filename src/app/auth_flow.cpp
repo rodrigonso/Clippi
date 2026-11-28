@@ -69,8 +69,8 @@ static bool RefreshChatGptCredential(AppAuth* aa, Arena* arena, Arena* scratch,
         next.RefreshToken = tokens.Refresh;
         next.AccountId = tokens.AccountId;
         next.ExpiresAtMs = tokens.ExpiresAtMs;
-        AuthStore_WriteLocked(scratch, &lock, aa->Path, provider, &next);
-        ok = UseChatGptCredential(aa, arena, scratch, provider, &next, out);
+        if (AuthStore_WriteLocked(scratch, &lock, aa->Path, provider, &next))
+          ok = UseChatGptCredential(aa, arena, scratch, provider, &next, out);
       } else if (NowMillis() < current.ExpiresAtMs) {
         ok = UseChatGptCredential(aa, arena, scratch, provider, &current, out);
       }

@@ -85,6 +85,44 @@ static void TestDiff(Arena* a) {
 
   DiffResult same = Diff_Make(a, SVL("f.txt"), SVL("x\n"), SVL("x\n"), 4);
   CHECK(same.FirstChangedLine == -1);
+
+  DiffResult noPatch =
+      Diff_Make(a, SVL("f.txt"), SVL("a\nb\nc\n"), SVL("a\nB\nc\n"), 4, false);
+  CHECK_ALL(noPatch.FirstChangedLine == 2, noPatch.Patch.Length == 0,
+            StrView_Contains(noPatch.Display, "+2 B"));
+
+  // Large localized edit (4000 lines) and full rewrite exceeding DP cap both stay bounded.
+  StrBuf oldBig = StrBuf_Make(a, 40000);
+  StrBuf newBig = StrBuf_Make(a, 40000);
+  for (u32 i = 0; i < 4000; i++) {
+    StrBuf_AppendCStr(&oldBig, "same ");
+    StrBuf_AppendU64(&oldBig, i);
+    StrBuf_AppendChar(&oldBig, '\n');
+    StrBuf_AppendCStr(&newBig, i == 2000 ? "changed " : "same ");
+    StrBuf_AppendU64(&newBig, i);
+    StrBuf_AppendChar(&newBig, '\n');
+  }
+  DiffResult localized =
+      Diff_Make(a, SVL("big.txt"), StrBuf_View(&oldBig), StrBuf_View(&newBig), 2, false);
+  CHECK_ALL(localized.FirstChangedLine == 2001,
+            StrView_Contains(localized.Display, "-2001 same 2000"),
+            StrView_Contains(localized.Display, "+2001 changed 2000"));
+
+  StrBuf oldRewrite = StrBuf_Make(a, 30000);
+  StrBuf newRewrite = StrBuf_Make(a, 30000);
+  for (u32 i = 0; i < 2500; i++) {
+    StrBuf_AppendCStr(&oldRewrite, "old ");
+    StrBuf_AppendU64(&oldRewrite, i);
+    StrBuf_AppendChar(&oldRewrite, '\n');
+    StrBuf_AppendCStr(&newRewrite, "new ");
+    StrBuf_AppendU64(&newRewrite, i);
+    StrBuf_AppendChar(&newRewrite, '\n');
+  }
+  DiffResult rewrite = Diff_Make(a, SVL("rw.txt"), StrBuf_View(&oldRewrite),
+                                 StrBuf_View(&newRewrite), 2, false);
+  CHECK_ALL(rewrite.FirstChangedLine == 1,
+            StrView_Contains(rewrite.Display, "-1    old 0"),
+            StrView_Contains(rewrite.Display, "+1    new 0"));
 }
 
 static void TestTruncate(Arena* a) {
@@ -474,6 +512,10 @@ static void TestProcessFileLockProbe(Arena* a) {
   CHECK(ProcessFileLock_TryAcquire(a, path, &lock) ==
         ProcessFileLockStatus::Acquired);
   CHECK(Fs_Exists(path));
+  CHECK(ProcessFileLock_IsHeld(a, path));
+  ProcessFileLock second = {};
+  CHECK(ProcessFileLock_TryAcquire(a, path, &second) ==
+        ProcessFileLockStatus::Busy);
   ProcessFileLock_Release(&lock, path);
   CHECK_ALL(!Fs_Exists(path), !ProcessFileLock_IsHeld(a, path),
             !Fs_Exists(path));

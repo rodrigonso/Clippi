@@ -15,6 +15,7 @@
 #include "app/tui_bridge.h"
 #include "auth/store.h"
 #include "base/config_file.h"
+#include "base/file_io.h"
 #include "base/sysinfo.h"
 #include "json/json.h"
 #include "session/metadata.h"
@@ -913,8 +914,8 @@ static AppCommandHandlerResult HandleSkillCommand(void* user,
   }
 
   StrView content = {};
-  if (ConfigFile_ReadAll(&rt->CommandMem, skill->FilePath, &content) !=
-      ConfigFileReadResult::Success) {
+  if (File_ReadAll(&rt->CommandMem, skill->FilePath, &content, (u64)1 << 20) !=
+      FileIoResult::Success) {
     return AppCommandHandlerResult{AppCommandHandlerStatus::Failed,
                                    SVL("Skill file could not be read.")};
   }

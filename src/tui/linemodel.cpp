@@ -226,8 +226,8 @@ void BuildUser(LineModel* m, const Entry* entry) {
   }
 }
 
-void BuildAssistant(LineModel* m, const Entry* entry) {
-  StrView text = BufView(entry->Text.Content);
+void BuildAssistantSlice(LineModel* m, StrView text, bool isFirstChunk,
+                         bool leadingBlank) {
   if (text.Length == 0) return;
   StrView marker = FilledMarker(m);
   StrView indent = IconIndent(&m->RowsMem, marker, MARKER_LEFT_PADDING);
@@ -237,10 +237,19 @@ void BuildAssistant(LineModel* m, const Entry* entry) {
   u16 contentWidth = m->Width > indentWidth ? (u16)(m->Width - indentWidth) : (u16)1;
   Markdown_Render(&m->RowsMem, text, &logical,
                   MarkdownOpts_Make(contentWidth, m->Color, m->Accent));
+  if (!logical.Count) return;
+  if (leadingBlank) {
+    SpanLine blank;
+    InitRow(&m->RowsMem, &blank, 1);
+    Array_Push(&blank.Spans, Span{indent, StyleDefault(), true});
+    blank.Continuation = Span{indent, StyleDefault(), true};
+    blank.HasContinuation = true;
+    WrapAndAppend(m, &blank);
+  }
   for (u32 i = 0; i < logical.Count; i++) {
     SpanLine prefixed;
     InitRow(&m->RowsMem, &prefixed, logical.Data[i].Spans.Count + 2);
-    if (i == 0) {
+    if (isFirstChunk && i == 0) {
       PushIcon(&m->RowsMem, &prefixed.Spans, marker,
                LStyle(m, ASSISTANT_FG, ATTR_BOLD), MARKER_LEFT_PADDING);
     } else {
@@ -261,6 +270,10 @@ void BuildAssistant(LineModel* m, const Entry* entry) {
     prefixed.HasContinuation = true;
     WrapAndAppend(m, &prefixed);
   }
+}
+
+void BuildAssistant(LineModel* m, const Entry* entry) {
+  BuildAssistantSlice(m, BufView(entry->Text.Content), true, false);
 }
 
 StrView FormatDuration(Arena* arena, u64 ms, bool tenths) {
@@ -647,28 +660,120 @@ u64 ExpandedEntryId(LineModel* m) {
   return start;
 }
 
-Array<SpanLine> CopyRows(Arena* mem, const Array<SpanLine>& source) {
-  Array<SpanLine> rows = Array_Make<SpanLine>(mem, source.Count);
-  for (u32 i = 0; i < source.Count; i++) {
-    SpanLine row = source.Data[i];
-    row.Spans = Array_Make<Span>(mem, row.Spans.Count);
-    for (u32 s = 0; s < source.Data[i].Spans.Count; s++) {
-      Span span = source.Data[i].Spans.Data[s];
-      span.Text = StrView_Dup(mem, span.Text);
-      Array_Push(&row.Spans, span);
-    }
-    if (row.HasRight) row.Right.Text = StrView_Dup(mem, row.Right.Text);
-    if (row.HasContinuation)
-      row.Continuation.Text = StrView_Dup(mem, row.Continuation.Text);
-    if (row.HasHiddenContent) row.Hidden.Text = StrView_Dup(mem, row.Hidden.Text);
-    Array_Push(&rows, row);
+SpanLine CopyRow(Arena* mem, const SpanLine& source) {
+  SpanLine row = source;
+  row.Spans = Array_Make<Span>(mem, source.Spans.Count ? source.Spans.Count : 1);
+  for (u32 s = 0; s < source.Spans.Count; s++) {
+    Span span = source.Spans.Data[s];
+    span.Text = StrView_Dup(mem, span.Text);
+    Array_Push(&row.Spans, span);
   }
+  if (row.HasRight) row.Right.Text = StrView_Dup(mem, row.Right.Text);
+  if (row.HasContinuation)
+    row.Continuation.Text = StrView_Dup(mem, row.Continuation.Text);
+  if (row.HasHiddenContent) row.Hidden.Text = StrView_Dup(mem, row.Hidden.Text);
+  return row;
+}
+
+Array<SpanLine> CopyRows(Arena* mem, const Array<SpanLine>& source) {
+  Array<SpanLine> rows = Array_Make<SpanLine>(mem, source.Count ? source.Count : 1);
+  for (u32 i = 0; i < source.Count; i++) Array_Push(&rows, CopyRow(mem, source.Data[i]));
   // Keep cache extents independently aligned when replacing the tail.
   ArenaAlloc(mem, 0, alignof(SpanLine));
   return rows;
 }
 
+void ResetStreamCache(LineModel* m) {
+  m->StreamFrozenBytes = 0;
+  m->StreamTailMark = 0;
+  if (m->StreamMem.Base) {
+    ArenaReset(&m->StreamMem);
+    m->StreamFrozen = Array_Make<SpanLine>(&m->StreamMem, 32);
+  } else {
+    m->StreamFrozen = {};
+  }
+}
+
+void CacheStreamingAssistant(LineModel* m, Entry* entry, bool showPreview) {
+  StrView text = BufView(entry->Text.Content);
+  bool canResume = m->StreamMem.Base && entry->RowsBytes &&
+                   entry->RowsMark + entry->RowsBytes == m->RowsMem.Used &&
+                   m->StreamTailMark >= entry->RowsMark &&
+                   m->StreamTailMark <= m->RowsMem.Used &&
+                   m->StreamFrozenBytes <= text.Length;
+  if (!canResume) {
+    ResetStreamCache(m);
+    m->LiveRowsBytes -= entry->RowsBytes;
+    if (entry->RowsBytes && entry->RowsMark + entry->RowsBytes == m->RowsMem.Used)
+      ArenaRestore(&m->RowsMem, entry->RowsMark);
+    entry->RowsMark = m->RowsMem.Used;
+    m->StreamTailMark = entry->RowsMark;
+  } else {
+    m->LiveRowsBytes -= entry->RowsBytes;
+    ArenaRestore(&m->RowsMem, m->StreamTailMark);
+  }
+
+  auto renderSlice = [&](StrView slice, bool isFirst, bool leadingBlank) {
+    ArenaReset(&m->LayoutMem);
+    LineModel painter = {};
+    painter.RowsMem = m->LayoutMem;
+    painter.Width = m->Width;
+    painter.Color = m->Color;
+    painter.Rounded = m->Rounded;
+    painter.Accent = m->Accent;
+    painter.Lines = Array_Make<SpanLine>(&painter.RowsMem, 8);
+    BuildAssistantSlice(&painter, slice, isFirst, leadingBlank);
+    for (u32 i = 0; i < painter.Lines.Count; i++) {
+      painter.Lines.Data[i].EntryId = entry->Id;
+      painter.Lines.Data[i].IsEntryStart = isFirst && i == 0;
+    }
+    m->LayoutMem = painter.RowsMem;
+    return painter.Lines;
+  };
+
+  if (m->StreamMem.Base) {
+    u32 newSplit = Markdown_FindStableSplit(text, m->StreamFrozenBytes);
+    if (newSplit > m->StreamFrozenBytes) {
+      StrView chunk = {text.Data + m->StreamFrozenBytes,
+                       newSplit - m->StreamFrozenBytes};
+      Array<SpanLine> chunkRows =
+          renderSlice(chunk, m->StreamFrozen.Count == 0, m->StreamFrozen.Count > 0);
+      for (u32 i = 0; i < chunkRows.Count; i++)
+        Array_Push(&m->StreamFrozen, CopyRow(&m->RowsMem, chunkRows.Data[i]));
+      m->StreamFrozenBytes = newSplit;
+      m->StreamTailMark = m->RowsMem.Used;
+    }
+  }
+
+  StrView tail = {text.Data + m->StreamFrozenBytes, text.Length - m->StreamFrozenBytes};
+  Array<SpanLine> tailPainted =
+      renderSlice(tail, m->StreamFrozen.Count == 0, m->StreamFrozen.Count > 0);
+  u32 total = m->StreamFrozen.Count + tailPainted.Count;
+  Array<SpanLine> combined = Array_Make<SpanLine>(&m->RowsMem, total ? total : 1);
+  for (u32 i = 0; i < m->StreamFrozen.Count; i++)
+    Array_Push(&combined, m->StreamFrozen.Data[i]);
+  for (u32 i = 0; i < tailPainted.Count; i++)
+    Array_Push(&combined, CopyRow(&m->RowsMem, tailPainted.Data[i]));
+  ArenaAlloc(&m->RowsMem, 0, alignof(SpanLine));
+
+  entry->Rows = combined;
+  entry->RowsBytes = m->RowsMem.Used - entry->RowsMark;
+  m->LiveRowsBytes += entry->RowsBytes;
+  entry->PreviewShown = showPreview;
+  entry->Dirty = false;
+}
+
 void CacheEntry(LineModel* m, Entry* entry, bool showPreview) {
+  bool isStreamingAssistant = m->HasAssistant && m->Entries.Count &&
+                              entry == &m->Entries.Data[m->Entries.Count - 1] &&
+                              entry->Kind == EntryKind::Assistant;
+  if (isStreamingAssistant) {
+    if (!entry->Collapsed) {
+      CacheStreamingAssistant(m, entry, showPreview);
+      return;
+    }
+    ResetStreamCache(m);
+  }
   ArenaReset(&m->LayoutMem);
   LineModel painter = {};
   painter.RowsMem = m->LayoutMem;
@@ -697,6 +802,7 @@ bool CompactRows(LineModel* m) {
   if (m->RowsMem.Used <= (usize)64 * 1024 ||
       m->RowsMem.Used <= m->LiveRowsBytes * 2)
     return false;
+  ResetStreamCache(m);
   Arena old = m->RowsMem;
   m->RowsMem = ArenaCreate(LINE_ROWS_RESERVE);
   m->LiveRowsBytes = 0;
@@ -717,6 +823,7 @@ void InvalidateEntry(LineModel* m, u32 index) {
 }
 
 void InvalidateAll(LineModel* m) {
+  ResetStreamCache(m);
   for (u32 i = 0; i < m->Entries.Count; i++) {
     m->Entries.Data[i].Dirty = true;
     m->Entries.Data[i].PreviewRows = 0xffffffffu;
@@ -1021,8 +1128,10 @@ void LineModel_Init(LineModel* m, Arena* mem, u16 width, u32 cap,
   m->Mem = mem;
   m->RowsMem = ArenaCreate(LINE_ROWS_RESERVE);
   m->LayoutMem = ArenaCreate(LINE_ROWS_RESERVE);
+  m->StreamMem = ArenaCreate((usize)4 << 20);
   m->Entries = Array_Make<Entry>(mem, 16);
   m->Lines = Array_Make<SpanLine>(mem, 128);
+  m->StreamFrozen = Array_Make<SpanLine>(&m->StreamMem, 32);
   m->Width = width ? width : 80;
   m->Cap = cap ? cap : 5000;
   m->AssistantStart = 0;
@@ -1041,6 +1150,7 @@ void LineModel_Init(LineModel* m, Arena* mem, u16 width, u32 cap,
 void LineModel_Release(LineModel* m) {
   ArenaRelease(&m->RowsMem);
   ArenaRelease(&m->LayoutMem);
+  ArenaRelease(&m->StreamMem);
 }
 
 u32 LineModel_Count(const LineModel* m) {
@@ -1509,6 +1619,7 @@ bool LineModel_ToggleAllTools(LineModel* m) {
 void LineModel_BeginAssistant(LineModel* m) {
   FFI(m->HasAssistant);
   LineModel_EndThinking(m);
+  ResetStreamCache(m);
   Entry entry = {};
   entry.Id = m->NextEntryId++;
   FFI(entry.Id == 0);
@@ -1532,6 +1643,8 @@ void LineModel_AppendAssistant(LineModel* m, StrView delta) {
 void LineModel_EndAssistant(LineModel* m) {
   FFI(!m->HasAssistant);
   m->HasAssistant = false;
+  ResetStreamCache(m);
+  if (m->StreamMem.Base) ArenaTrim(&m->StreamMem, (usize)64 << 10);
   m->TrimPending = true;
 }
 
