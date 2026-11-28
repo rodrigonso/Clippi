@@ -1,267 +1,188 @@
 # Configuration
 
-## Project context and system prompts
+## Settings and files
 
-Clippi builds the system prompt from the active tool catalog, project
-instructions, and cwd. It loads the first regular file named
-`AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, or `CLAUDE.MD`
-from `~/.clippi` and each directory from the filesystem root through cwd.
-`AGENTS.override.md` therefore wins over the other candidates in its own
-directory, while every other directory still layers normally. Global context is
-applied first, followed by broad-to-specific project context. Use
-`--no-context-files` (`-nc`) to disable this discovery.
-
-Tools contribute their own prompt text: a one-line snippet for the `Available
-tools` list and optional guideline bullets that are merged, in tool order, with
-the always-on guidelines. A tool without a snippet is not listed.
-
-`~/.clippi/SYSTEM.md` replaces the built-in prompt globally, and
-`~/.clippi/APPEND_SYSTEM.md` appends instructions. Trusted projects can override
-those files with `<cwd>/.clippi/SYSTEM.md` and
-`<cwd>/.clippi/APPEND_SYSTEM.md`. `--system-prompt` and repeatable
-`--append-system-prompt` values have highest precedence; each value is read as
-a file when it names an existing regular file, otherwise it is treated as
-literal text. Custom prompts still receive project context and cwd.
-
-Project prompt overrides require trust. Decisions are stored hierarchically in
-`~/.clippi/trust.json`; the nearest saved ancestor wins. Set
-`defaultProjectTrust` in `~/.clippi/settings.json` to `ask` (default), `always`,
-or `never`. `--approve` (`-a`) and `--no-approve` (`-na`) override trust for one
-run. `/trust` saves a decision for the current or parent folder and requires a
-restart; `/reload` reloads settings and prompt/context files while preserving
-the current process's resolved trust. If gated project prompt files first
-appear after startup, `/reload` fails closed and requires a restart unless an
-explicit CLI trust override covers the run.
-
-`~/.clippi/settings.json` also stores the active provider/model and explicit
-effort or selectable context-window preferences. Unsupported saved values fall
-back to the selected model's defaults. Current fixed provider context windows are displayed without an extra chooser.
-
-## Providers
-
-Clippi supports two chat providers. Both speak the Responses API shape
-(`POST <base>/responses`, SSE `response.*` events) through one client:
-OpenRouter translates that protocol for the upstream model vendor, and ChatGPT
-is OpenAI's Codex backend, reached with a ChatGPT Plus/Pro sign-in.
-
-| Provider | Default base URL | API key env | Base URL env |
-| --- | --- | --- | --- |
-| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `OPENROUTER_BASE_URL` |
-| `openai-codex` | `https://chatgpt.com/backend-api` | — (sign-in only) | `OPENAI_CODEX_BASE_URL` |
-
-`openrouter/auto` is the bootstrap default. It is OpenRouter's stable automatic
-router, not a compiled model-availability table. `gpt-6.1-sol` is the ChatGPT
-provider's default until a model is chosen.
-
-```sh
-OPENROUTER_API_KEY=... \
-  clippi -m anthropic/claude-sonnet-4.5 -p "summarize README.md"
-```
-
-`/model` fetches the provider's live catalog: OpenRouter's
-`GET /api/v1/models`, or the Codex backend's `GET /codex/models`. OpenRouter
-models enter the picker only when the catalog advertises tool use; advertised
-modalities must also include text input and text output. ChatGPT models are
-those the backend lists as visible, in its order. Context windows, reasoning
-support, and reasoning-effort tiers come from that response. Clippi has no
-compiled model list and never infers capabilities from model IDs. If discovery
-is unavailable, manual model-ID entry remains available.
-
-Each successful listing is cached in `~/.clippi/models/<provider>.json`.
-Startup, resumed and switched sessions, and dreams read it, so the
-saved effort, the context bar, and auto-compaction apply without a network
-round trip. A model the cache has never seen starts without that metadata until
-`/model` lists it.
-
-The ChatGPT dialect differs from OpenRouter's only where the backend requires
-it: requests carry the `chatgpt-account-id` from the sign-in, always include
-instructions, send no output-token limit, and pass effort names through
-unchanged. Usage counts against the ChatGPT plan's limits rather than API
-billing. Whether a given plan permits use from a third-party client is
-governed by OpenAI's terms; check them before relying on it.
-
-Why Responses and not Chat Completions: the models Clippi targets reject
-`reasoning_effort` alongside function tools on `/v1/chat/completions`, and Chat
-Completions standardizes no way to return thinking to the server. Responses
-accepts both, and `include: ["reasoning.encrypted_content"]` with `store: false`
-lets Clippi keep owning the transcript while still replaying reasoning across
-turns.
-
-Deliberate limits:
-
-- **ChatGPT is the only subscription sign-in.** Claude Pro/Max tokens are
-  issued for a protocol Clippi does not speak.
-- **Reasoning replay is model-scoped.** Encrypted reasoning and item IDs are
-  only valid for the model that produced them, so a mid-session model switch
-  drops prior reasoning and regenerates IDs rather than replaying stale ones.
-- **No other direct chat vendor transports.** Beyond ChatGPT, model reach and
-  routing are whatever the current OpenRouter catalog and account expose.
-
-## Authentication
-
-Chat credentials are stored in `~/.clippi/auth.json` (atomic writes, restricted
-perms). The resolved token is cached in the running app; storing a key, provider
-changes, and `/reload` invalidate or replace the cache.
-
-- **Sign in to OpenRouter** — run `/auth` in the TUI and choose OpenRouter.
-  Clippi opens your browser to
-  OpenRouter, where you approve it; OpenRouter then mints an API key labeled
-  `Clippi` on your account (OAuth PKCE), which Clippi stores. The redirect is
-  received by a one-shot listener on `127.0.0.1`. Under SSH, or when no
-  browser can be opened, Clippi prints the sign-in URL instead and you paste
-  the code OpenRouter shows. Revoke the key from your OpenRouter key settings.
-- **Sign in to ChatGPT** — run `/auth` and choose ChatGPT. Clippi opens
-  `auth.openai.com` (OAuth PKCE, the same client the Codex CLI uses), and the
-  redirect returns to `http://localhost:1455/auth/callback`. That port is fixed
-  by the client registration; if it is busy (for example, the Codex CLI is
-  signing in) or no browser can be opened, paste the address you were
-  redirected to. Clippi stores an `oauth` entry — access token, refresh token,
-  expiry, and ChatGPT account id — and refreshes the access token
-  automatically shortly before it expires. Refreshes are serialized across
-  Clippi processes with a lock beside `auth.json`, since each refresh token
-  can be used only once. There is no environment-variable form.
-- **Environment** — set `OPENROUTER_API_KEY` for `-p`, CI, and other headless
-  runs. A credential is always required.
-
-Resolution priority: stored api_key → env var for OpenRouter; the stored
-sign-in for ChatGPT. `--logout <provider>` removes chat credentials. The Auto
-permission reviewer uses the same credential; see [Permissions](PERMISSIONS.md).
-
-## Compaction
-
-Clippi compacts automatically. Before each provider request the agent loop
-compares the branch's context against the active model's window; once the
-context has eaten into the reserved headroom it folds the older part of the
-branch into a single summary and continues. The most recent messages are kept
-verbatim, and the retained tail always begins at a user turn, so an assistant
-tool call is never separated from its tool results.
-
-Both repositories validate compaction topology before accepting any part of an
-append batch: the source head must equal the parent, and the summarized endpoints
-must be ordered ancestors on that branch. Earlier entries in the same batch are
-included. Invalid batches leave storage unchanged; loading an existing malformed
-log reports corruption rather than accepting a session that fails during replay.
-
-Token pressure is read from the provider's reported usage when there is any
-(prompt + cache + output of the newest assistant turn, plus an estimate for
-anything appended since), and falls back to a byte-based estimate otherwise.
-
-Every summary ends with the files the folded turns touched, taken from the
-`path` argument of `read`, `write`, and `edit` tool calls:
-
-```
-<read-files>
-docs/design.md
-</read-files>
-
-<modified-files>
-src/agent/driver.cpp
-</modified-files>
-```
-
-A path that was written or edited is reported only as modified. The lists are
-stored on the compaction record as well as in the summary text, and each
-compaction reseeds from the ones before it, so paths survive any number of
-successive compactions even though the turns they came from are gone. Files
-created by a `shell` command are not tracked, since only those three tools
-publish a path argument.
-
-Compaction runs at most once per turn; if it succeeds and the context is still
-over budget, the request proceeds and the provider decides. If the compaction
-turn itself fails, the run stops with an `automatic compaction failed` error
-rather than letting an oversized request through.
-
-Tune or disable it in `~/.clippi/settings.json`:
+Settings are written atomically to `~/.clippi/settings.json`. Key fields:
 
 ```json
 {
-  "compaction": {
-    "enabled": true,
-    "reserveTokens": 16384,
-    "keepRecentTokens": 20000
+  "defaultProjectTrust": "ask",
+  "permissionReviewerModels": {
+    "openrouter": "openai/gpt-6-luna",
+    "openai-codex": "gpt-6-luna"
+  },
+  "compaction": { "enabled": true, "reserveTokens": 16384, "keepRecentTokens": 20000 },
+  "cacheIdleMinutes": 10,
+  "retry": { "enabled": true, "maxRetries": 3, "baseDelayMs": 2000, "maxDelayMs": 8000 },
+  "turnLimit": { "enabled": true, "maxTurns": 100 },
+  "memory": true,
+  "dreamModel": "",
+  "rounded": true
+}
+```
+
+| Path | Purpose |
+| --- | --- |
+| `~/.clippi/settings.json` | Provider, model, effort, trust default, permissions, compaction, retries, memory, UI style |
+| `~/.clippi/auth.json` | Credentials (atomic writes, restricted perms) |
+| `~/.clippi/trust.json` | Saved hierarchical project trust decisions (nearest ancestor wins) |
+| `~/.clippi/hooks.json` | External lifecycle hooks (separate so settings rewrites never drop them) |
+| `~/.clippi/models/<provider>.json` | Cached live model catalog (context windows, effort tiers) |
+| `~/.clippi/sessions/v2/<project-key>/` | Durable JSONL sessions, `.lock` sentinels, artifact dirs |
+
+## Project context, prompts, and trust
+
+Clippi loads the first regular file named `AGENTS.override.md`, `AGENTS.md`,
+`AGENTS.MD`, `CLAUDE.md`, or `CLAUDE.MD` from `~/.clippi` and each directory
+from filesystem root through cwd (disable with `--no-context-files` / `-nc`).
+
+System prompt overrides (highest precedence last):
+1. Built-in prompt (or `~/.clippi/SYSTEM.md` / `~/.clippi/APPEND_SYSTEM.md`)
+2. Trusted project `<cwd>/.clippi/SYSTEM.md` / `APPEND_SYSTEM.md`
+3. `--system-prompt` / repeatable `--append-system-prompt` (read as file if it
+   exists, else literal text)
+
+Project prompt overrides, project skills, and project templates require trust
+(`defaultProjectTrust`: `ask` | `always` | `never`; one-run override `--approve`
+/ `--no-approve`). `/trust` saves a decision for the next launch; `/reload`
+reloads settings and prompts under the current process trust (failing closed if
+new gated files appear without an active trust override).
+
+## Providers and authentication
+
+Both providers use OpenAI's Responses API (`POST <base>/responses`, `store: false`,
+`include: ["reasoning.encrypted_content"]`) through one client:
+
+| Provider | Default base URL | API key env | Base URL env | Default model |
+| --- | --- | --- | --- | --- |
+| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `OPENROUTER_BASE_URL` | `openrouter/auto` |
+| `openai-codex` | `https://chatgpt.com/backend-api` | — (sign-in only) | `OPENAI_CODEX_BASE_URL` | `gpt-6.1-sol` |
+
+- **OpenRouter:** `/auth` runs OAuth PKCE via a one-shot `127.0.0.1` listener
+  (or code paste under SSH) and stores an API key labeled `Clippi`. Resolution
+  order: stored `api_key` → `OPENROUTER_API_KEY`.
+- **ChatGPT:** `/auth` runs OAuth PKCE against `auth.openai.com` returning to
+  `http://localhost:1455/auth/callback` (or redirect-URL paste). Access tokens
+  auto-refresh with a lock beside `auth.json` (refresh tokens are single-use).
+  Usage counts against your ChatGPT plan per OpenAI's terms.
+- **Model catalogs:** `/model` queries the live catalog and caches metadata in
+  `~/.clippi/models/<provider>.json` (no compiled model table). Reasoning replay
+  is model-scoped; switching models mid-session drops prior encrypted reasoning.
+- `--logout <provider>` removes stored credentials.
+
+## Compaction, retries, and turn limit
+
+- **Auto-compaction:** Before each request, if context tokens (from provider
+  usage or byte estimate) exceed `contextWindow - reserveTokens`, Clippi folds
+  older turns into one summary while keeping `keepRecentTokens` verbatim
+  starting at a user turn (preserving tool call/result pairing). Summaries carry
+  cumulative `<read-files>` and `<modified-files>` lists from `read`/`write`/`edit`.
+  `/compact [instructions]` folds the whole branch on demand.
+- **Idle compaction:** In the TUI, after `cacheIdleMinutes` (default `10`,
+  `0` to disable) of inactivity after a prompt, Clippi compacts past
+  `keepRecentTokens` and (with memory on) launches a background dream.
+- **Retries:** Enabled by default (`maxRetries: 3`, `2s → 4s → 8s` backoff,
+  no jitter). Transport does not retry independently.
+- **Turn limit:** Stops after `maxTurns` (default `100`, `0` for unlimited)
+  unattended tool turns and asks to continue (stops cleanly in headless mode).
+  User steering resets the counter.
+
+## Permissions
+
+Select mode via `--permission-mode`, `/permissions`, or `Shift+Tab` in the TUI:
+
+- **Ask:** Allows inspection tools; prompts before writes, edits, shell, and
+  unknown tools.
+- **Auto** *(default)*: Also admits workspace-local writes/edits (excluding
+  `.git`, `.clippi`, `.agents`) and a narrow reversible shell allowlist. Other
+  bounded actions go to a cheap **reviewer** model on the active provider
+  (default `openai/gpt-6-luna` on OpenRouter, `gpt-6-luna` on ChatGPT;
+  configure via `/permissions model [<id>|default]` or `permissionReviewerModels`).
+  The reviewer sees only the tool name, exact action, and recent user text —
+  never tool output — and must call `permission_decision(allow|ask)`. Anything
+  ambiguous, oversized (> 2,048 bytes), outside-workspace file content, errored,
+  or cancelled **fails closed** to human approval (via `ask_user` with an opaque
+  request ID), or denies in headless mode. *Model judgment is not a sandbox or
+  calibrated safety guarantee.*
+- **Yolo:** Bypasses built-in prompts and reviewer, but not `PreToolUse` hooks.
+
+`Always for this session` grants live only in memory; `/permissions reset`
+clears them and restores Ask.
+
+## Lifecycle hooks
+
+Configured in `~/.clippi/hooks.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "notify.exe", "timeout": 10 }] }],
+    "PreToolUse": [{ "matcher": "read|write", "hooks": [{ "type": "command", "command": "audit.exe" }] }]
   }
 }
 ```
 
-`/compact` remains available and always folds the whole branch. It accepts
-optional one-shot instructions — `/compact keep only the API decisions` — which
-are appended to the summarization prompt for that compaction only. They are
-never persisted and never applied to automatic compaction.
+- **Events:** `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
+  `Stop`, `StopFailure`, `SessionEnd`. `matcher` is a `|`-separated exact tool
+  name list (or `*`/empty) for tool events only. `timeout` defaults to 10s.
+- **Payload (stdin JSON):** `hook_event_name`, `session_id`, `cwd`,
+  `transcript_path`, plus `tool_name`, `tool_call_id`, `tool_input` (omitted
+  with `"tool_input_omitted": true` if > 16 KiB), and `interactive` (`PreToolUse`
+  only). Commands run via the platform shell (`cmd.exe` on Windows — prefix
+  local scripts with `.\`).
+- **Reporting events** (all except `PreToolUse`) run asynchronously on a worker
+  thread in event order, ignore output/exit codes, and are skipped under
+  `--no-session`. `SessionEnd` runs synchronously on exit.
+- **`PreToolUse` gate** runs synchronously on the agent thread before any tool
+  in a batch starts (active even under `--no-session`), independent of built-in
+  permissions, first block wins, and **fails closed** on spawn/timeout/cancel/
+  > 64 KiB stdout errors. A JSON stdout object with boolean `block`
+  (`{"block": true, "reason": "...", "terminate": true}`) outranks the exit
+  code (`0` allows, non-zero blocks with stdout as reason; stderr is discarded).
 
-### Idle compaction
+## Memory wiki and dreaming
 
-Providers evict their prompt cache after a few minutes without requests, and
-the next request then pays for the whole prefix anyway. So when the TUI has
-been idle that long after a prompt, Clippi compacts while you are away: it
-folds everything beyond `keepRecentTokens`, exactly as automatic compaction
-would, and leaves smaller sessions alone. With the memory wiki on it also
-starts a background dream (see [MEMORY.md](MEMORY.md)). This is a deliberate
-divergence from pi, which compacts only near the context limit.
+Each repository shares a wiki keyed by its git common directory (shared across
+worktrees; non-git directories get their own):
 
-It happens at most once per idle stretch, only in the TUI, never while a draft
-is in the composer or a dialog is open, and never for a session you switched
-away from. Interrupt it like any turn. The wait comes from the provider (10
-minutes for OpenRouter and ChatGPT, the upper end of OpenAI's documented
-eviction window); override it, or turn the feature off with `0`:
-
-```json
-{
-  "cacheIdleMinutes": 10
-}
+```text
+~/.clippi/memory/<repo-key>/
+  pages/<slug>.md   # Obsidian-compatible pages with [[slug]] links
+  journal.jsonl     # append-only log written by Clippi (write/edit refused)
+  .dream/           # state, progress, inbox digests, snapshots (last 3), lock
 ```
 
-The value is whole minutes from 0 to 1440. `compaction.enabled: false` turns
-off idle compaction too, but not idle dreaming.
+Page header: `title`, `type` (`user|feedback|project|reference|topic`),
+`summary` (< 160 B), `pinned` (`true|false`). When `read` is enabled, startup
+and `/reload` inject a `<memory_wiki>` block (pinned bodies up to 4 KiB +
+generated catalog up to 200 lines / 25 KiB). `pages/` is an allowed writable
+root; saved pages are auto-linted. With memory on at startup, the `remember`
+tool records short notes (≤ 2,000 B) in `journal.jsonl` for the next dream.
+Disable with `"memory": false`, `--no-memory`, or `CLIPPI_NO_MEMORY=1`.
 
-## Retries
+**Dreaming** runs offline (automatically after `cacheIdleMinutes`, via `/dream`,
+`/dream watch`, or `clippi --dream`): locks `.dream/lock`, digests new session
+transcripts into `.dream/inbox/`, snapshots `pages/`, runs a headless agent
+confined to writing `pages/`, lints (up to 2 follow-up turns), and advances
+`.dream/state.json` on success. Customize its prompt via `~/.clippi/DREAM.md`
+or trusted `<repo>/.clippi/DREAM.md` (`{{inbox}}`, `{{pages}}`, `{{repo}}`,
+`{{page_limit}}`, `{{pinned_limit}}`). `/memory restore` rolls back to the
+latest snapshot.
 
-Provider requests that fail with a retryable error are retried by the agent
-loop. Retries are on by default: three attempts, 2 s base delay, doubling per
-attempt (2 s, 4 s, 8 s) with no jitter, capped at 8 s. Tune or disable in
-`~/.clippi/settings.json`:
+## Skills and prompt templates
 
-```json
-{
-  "retry": {
-    "enabled": true,
-    "maxRetries": 3,
-    "baseDelayMs": 2000,
-    "maxDelayMs": 8000
-  }
-}
-```
-
-Setting `maxRetries` to 0 or `enabled` to `false` fails on the first error. The
-HTTP transport underneath does not retry independently, so these numbers are
-the whole story.
-
-## Turn limit
-
-The agent loop keeps taking turns while the model keeps calling tools. A model
-that never stops would otherwise run until the context fills or you cancel it,
-so the loop carries a budget: after 100 consecutive turns with no input from
-you, it stops and asks whether to keep going.
-
-Answering *Continue* grants another full budget. Answering *Stop* — or
-dismissing the question — ends the run cleanly with a notice saying how many
-turns it took; the branch is intact and an ordinary follow-up prompt resumes
-from exactly where it stopped. Steering or a follow-up message you send mid-run
-also resets the budget, since the loop is no longer running unattended.
-
-```json
-{
-  "turnLimit": {
-    "enabled": true,
-    "maxTurns": 100
-  }
-}
-```
-
-```sh
-clippi --max-turns 25      # ask every 25 turns
-clippi --max-turns 0       # never ask; the loop is unbounded again
-```
-
-When nobody can answer — under `-p`, `--mode json`, or a non-interactive
-terminal — the run stops at the limit rather than blocking. Set `maxTurns` to
-`0` or `enabled` to `false` for the old unbounded behavior.
+- **Skills ([Agent Skills](https://agentskills.io/specification)):** `SKILL.md`
+  files with `name` and required `description` frontmatter (`disable-model-invocation: true`
+  hides from system prompt). Discovered in order (**first name wins**, matching
+  pi): `~/.clippi/skills/`, `~/.agents/skills/`, `.agents/skills/` (repo root to
+  cwd, trusted), `<cwd>/.clippi/skills/` (trusted), `settings.json` `skills`,
+  `--skill <path>`. When `read` is enabled, metadata enters `<available_skills>`;
+  run `/skill:<name> [instructions]` to invoke directly.
+- **Prompt templates:** Non-recursive `.md` files becoming `/<filename>` slash
+  commands (never enter the system prompt). Discovered in order (first wins):
+  `~/.clippi/prompts/`, `<cwd>/.clippi/prompts/` (trusted), `settings.json`
+  `promptTemplates`, `--prompt-template <path>`. Optional `description` and
+  `argument-hint` frontmatter. Built-in commands cannot be shadowed.
+  Placeholders: `$1`, `$2`, `$ARGUMENTS`/`$@`, `${1:-default}`,
+  `${ARGUMENTS:-default}`, `${@:2}`, `${@:2:3}` (`${1}` without a default is
+  literal).

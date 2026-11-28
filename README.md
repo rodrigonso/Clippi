@@ -89,25 +89,20 @@ clippi --help                                    # all options
 |---|---|
 | `~/.clippi/settings.json` | Provider, model, permissions, compaction, retries |
 | `~/.clippi/auth.json` | Stored credentials |
-| `~/.clippi/hooks.json` | [Lifecycle hooks](docs/HOOKS.md) |
+| `~/.clippi/hooks.json` | [Lifecycle hooks](docs/CONFIGURATION.md#lifecycle-hooks) |
 | `AGENTS.md`, `CLAUDE.md` | Project instructions, global and per directory |
-| `.agents/skills/`, `~/.clippi/skills/` | [Skills](docs/SKILLS.md) |
-| `~/.clippi/prompts/` | [Prompt templates](docs/SKILLS.md#prompt-templates) |
+| `.agents/skills/`, `~/.clippi/skills/` | [Skills](docs/CONFIGURATION.md#skills-and-prompt-templates) |
+| `~/.clippi/prompts/` | [Prompt templates](docs/CONFIGURATION.md#skills-and-prompt-templates) |
 
 ## Documentation
 
-- [Usage](docs/USAGE.md): command line, tools, TUI, JSON mode
+- [Usage](docs/USAGE.md): command line, tools, TUI, slash commands, JSON mode
 - [Configuration](docs/CONFIGURATION.md): prompts, project trust, providers,
-  authentication, compaction, retries
-- [Permissions](docs/PERMISSIONS.md): Ask, Auto, and Yolo modes and the Auto
-  reviewer
-- [Lifecycle hooks](docs/HOOKS.md): external commands and the `PreToolUse` gate
-- [Memory wiki](docs/MEMORY.md): per-repository memory and dreaming
-- [Skills and prompt templates](docs/SKILLS.md)
-- [Core SDK](docs/SDK.md): embedding the agent loop
-- [Architecture](docs/ARCHITECTURE.md), [UI library](docs/UI.md),
-  [Development](docs/DEVELOPMENT.md), [CI](docs/CI.md),
-  [Releasing](docs/RELEASING.md)
+  authentication, permissions, hooks, memory wiki, skills, and templates
+- [Architecture & Core SDK](docs/ARCHITECTURE.md): layout, TUI/markdown design,
+  and embedding `clippi_core`
+- [Development, CI & Releasing](docs/RELEASING.md): building, testing,
+  packaging, native CI, and release checklist
 
 ## Building from source
 
@@ -122,7 +117,7 @@ development with C++ workload on Windows, or Clang with Make or Ninja on macOS.
 bash tools/build.sh --test   # macOS
 ```
 
-The executable is written to `build/`. See [Development](docs/DEVELOPMENT.md)
+The executable is written to `build/`. See [Development & Releasing](docs/RELEASING.md)
 for build options, the dependency-free core SDK, and packaging.
 
 ## Safety

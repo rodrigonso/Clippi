@@ -1,114 +1,88 @@
-# Public-alpha releases
+# Development, CI, and Releasing
 
-Clippi ships standalone Windows/macOS executables, not an installer. libcurl
-and PCRE2 are statically linked; TLS and trust stores come from the OS. The
-Windows release CRT is static. The core SDK is distributed separately from
-runtime archives.
+## Building and testing
 
-## Native build matrix
-
-The [native workflow](../.github/workflows/native.yml) builds and exercises Windows x86_64, macOS Apple Silicon,
-and macOS Intel on their native runners. Each platform builds the CLI and
-dependency-free core in separate directories, runs the offline suites, and
-packages the CLI through the repository wrappers. macOS previews set
-`MACOSX_DEPLOYMENT_TARGET=15.0`; source builds are not automatically qualified
-for older systems just because they compile there.
-
-Runtime archives are extracted into a fresh location and started outside the
-source tree. Their checksums, required notices, executable, and distribution
-metadata are checked before being accepted as release artifacts. The native
-packaging policies reject unexpected runtime dependencies and architecture
-mismatches. These gates do not replace interactive terminal or minimum-OS
-qualification.
-
-Workflow changes in a local checkout do not run on GitHub until pushed to a
-configured remote with Actions enabled. Do not label macOS as qualified based
-only on Windows results or mocked macOS tooling.
-
-## Version tags and drafts
-
-Keep the root `VERSION` in sync with the intended release, using numeric
-`X.Y.Z` compatible with CMake's project version. Preview status is a GitHub
-prerelease flag, not a suffix in `VERSION`. A version tag must be exactly `v`
-followed by that file's value. Tagging the wrong version is a
-release error, not a reason to rename an existing binary.
-
-Branch pushes, pull requests, and manual workflow dispatch only build and
-exercise the project. **Only a matching version-tag push prepares a draft.**
-Manually dispatching on a tag still does not create a draft; rerun that tag's
-push workflow to repair an interrupted draft. Runner/action pins and local
-helper commands are documented in [CI.md](CI.md).
-
-The workflow prepares a **draft**, never an automatically public release.
-Every native build must succeed first. An already published release must not
-be overwritten by a rerun. Downloaded build artifacts must contain exactly
-the expected three platform archives and their three checksum files.
-
-Source attribution and the MIT project license are mandatory. The project
-license was already declared in the README; the root `LICENSE` formalizes it.
-`THIRD_PARTY_NOTICES.md` describes the retained pi notice and the embedded CLI
-dependencies.
-When adding or updating a dependency, review its license and update the
-notices in the same change.
-
-Review the draft and publish it manually only after the gates below are met.
-There is no signing or notarization configuration in this initial workflow;
-do not label its output as a signed release.
-
-## Before the first public publication
-
-1. Confirm the right to publish the project's original contributions and
-   preserve all applicable upstream notices. This repository's attribution
-   inventory is not a legal opinion or a claim of exhaustive source provenance.
-2. Before pushing to a public repository or changing repository visibility,
-   review both the working tree and the full history that will become public
-   for private configuration, personal data, credentials, and accidental
-   artifacts. This preparation has **not** supplied a history-wide clearance.
-   Do not paste findings into public issues or logs.
-3. Require successful native CI and manually exercise the TUI, first-run flow,
-   project trust, Ask-mode approval/cancellation, file tools, shell output,
-   session resume, and HTTPS on each advertised platform.
-4. Qualify the minimum OS versions, not only the newest hosted runner.
-   Windows previews target Windows 10+ x86_64; macOS previews target 15+ on
-   Intel and Apple Silicon. On Windows, exercise a non-ASCII profile and
-   workspace path.
-5. Decide whether an unsigned developer preview is acceptable. Otherwise
-   complete Windows signing and macOS signing/notarization through an approved
-   signing service before publishing. Do not ask users to disable OS-wide
-   security protections.
-6. Inspect the draft's filenames, notices, checksums, version, and release
-   notes. Publish it deliberately, then confirm the README's download
-   instructions match the actual public assets.
-
-Keep historical benchmark jobs, session logs, and build caches out of source
-archives. Existing ignore rules are not evidence that no such material entered
-older commits. Do not rewrite or delete shared history as part of a routine
-release; coordinate any required remediation separately.
-
-## Install scripts and upgrades
-
-`tools/install/install.ps1` and `install.sh` are served from `main` on
-raw.githubusercontent.com and download assets by name from
-`releases/download/vX.Y.Z/`, so the archive and checksum filenames are a
-public contract. They resolve "newest" through
-`GET /repos/{owner}/{repo}/releases?per_page=1`, which includes prereleases but
-not drafts: **publishing a draft makes it the version every new install and
-`clippi upgrade` receives.** The same query backs the in-app update notice.
-Native CI installs each fresh archive with its platform script, verifies the
-installed `--version` and notices, and reruns the script to confirm an
-upgrade to the same version is a no-op. Changes to the scripts take effect for
-users as soon as they reach `main`.
-
-## Local preview archives
+Requires CMake 3.28+ and a C++23 toolchain (Visual Studio Desktop C++ workload
+on Windows; Clang + Make/Ninja on macOS). Only Windows and macOS are supported.
+Windows Release builds link `/MT` statically; Debug links `/MDd`. The CLI
+fetches SHA256-pinned static libcurl 8.11.1 (`cmake/curl.cmake`, Schannel /
+SecureTransport) and PCRE2 10.48 (`cmake/pcre2.cmake`).
 
 ```powershell
-.\tools\build.ps1 -BuildDir out\release -Test -Package
+.\tools\build.ps1                                 # Release CLI -> build/clippi.exe
+.\tools\build.ps1 -Config Debug                   # Debug CLI
+.\tools\build.ps1 -Test                           # build + all offline suites
+.\tools\build.ps1 -Test -TestArgs session,tools   # named suites
+.\tools\build.ps1 -CoreOnly -Examples -Test       # dependency-free core SDK
+.\tools\build.ps1 -BuildDir out\release -Test -Package   # relocatable ZIP + SHA256
 ```
 
 ```sh
 MACOSX_DEPLOYMENT_TARGET=15.0 bash tools/build.sh --build-dir out/release --test --package
 ```
 
-The package scripts require the project license, source notices, and matching
-notices from the hash-pinned dependencies. They neither copy user profiles nor
-publish assets. Checksum files provide integrity, not authenticity.
+- Pass `-CurlArchive` / `-Pcre2Archive` (`--curl-archive` / `--pcre2-archive`)
+  for offline builds; hashes are verified on every configure.
+- `-Clean` / `--clean` rebuilds without removing `_deps/`. Use distinct build
+  directories across platforms/compilers (`-CoreOnly` defaults to `out/core`).
+- `clippi_tests` flags: `--list`, `<suite...>`, `--filter <substr>`, `--all`
+  (includes `network`-tagged suites like `http_live`), `--benchmark`.
+- Register new tests as `tests/test_*.cpp` + one row in `tests/suites.txt`
+  (`core` or `cli`).
+
+## Packaging and install scripts
+
+`-Package` / `--package` creates a runtime-only archive (`ZIP` on Windows,
+`TGZ` on macOS) + SHA256 sidecar under `<build-dir>/packages/`, bundling
+`LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/`, and
+`share/clippi/DISTRIBUTION.txt`. Packaging rejects Debug builds, missing
+notices, and non-system runtime DLLs (including VC runtime DLLs).
+
+`tools/install/install.ps1` and `install.sh` resolve the newest non-draft
+release via `GET /repos/{owner}/{repo}/releases?per_page=1` and download assets
+from `releases/download/vX.Y.Z/`. Archive and checksum filenames are therefore
+a public contract, and **publishing a draft immediately serves it to new
+installs and `clippi upgrade`**.
+
+## Native CI
+
+[`.github/workflows/native.yml`](../.github/workflows/native.yml) builds and
+tests both the core SDK (with example) and CLI on three native runners
+(`windows-2025-vs2026`, `macos-15`, `macos-15-intel` with
+`MACOSX_DEPLOYMENT_TARGET=15.0`), using commit-pinned GitHub Actions:
+
+- `actions/checkout` v7.0.1 (`3d3c42e5aac5ba805825da76410c181273ba90b1`)
+- `actions/upload-artifact` v7.0.1 (`043fb46d1a93c77aae656e7c1c64a875d1fc6a0a`)
+- `actions/download-artifact` v8.0.1 (`3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c`)
+- `actions/github-script` v9.0.0 (`3a2844b7e9c422d3c10d287c895573f7108da1b3`)
+
+Each job extracts its package outside the checkout, runs `--help`/`--version`
+with an isolated profile/PATH, exercises the platform install script via
+`CLIPPI_INSTALL_ARCHIVE` (fresh install + no-op rerun), and audits contents and
+notices via `tools/ci/package.cjs`. Build jobs hold `contents: read`; only a
+`v<VERSION>` tag push runs the draft-release job (`contents: write`), creating
+or updating a **draft prerelease only** and refusing published releases.
+
+Validate CI helpers locally (no npm dependencies):
+
+```powershell
+node --test tools\ci\ci.test.cjs
+```
+
+## Public-alpha release checklist
+
+Keep `VERSION` (`X.Y.Z`) and the git tag (`vX.Y.Z`) in sync. Preview status is
+a GitHub prerelease flag, not a `VERSION` suffix.
+
+Before publishing a draft manually:
+1. Confirm attribution, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses/`.
+2. Audit the working tree and git history for private config, credentials, or
+   session logs before making commits public.
+3. Require green native CI on all three targets (Windows x64, macOS arm64/x64)
+   and manually exercise TUI, first-run auth, project trust, Ask-mode
+   approval/cancel, file tools, shell output, session resume, and HTTPS on
+   target OS versions (Windows 10+ including a non-ASCII path; macOS 15+).
+4. Decide whether unsigned previews are acceptable or complete code signing /
+   notarization first. Do not advise disabling OS security protections.
+5. Verify draft filenames, checksums, notices, version, and release notes, then
+   publish and confirm README install commands match the live assets.
