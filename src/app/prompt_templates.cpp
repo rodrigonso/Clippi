@@ -1,5 +1,6 @@
 #include "app/prompt_templates.h"
 
+#include "app/command.h"
 #include "app/frontmatter.h"
 #include "tools/fs.h"
 
@@ -13,6 +14,18 @@ bool HasMarkdownSuffix(StrView name) {
 }
 
 bool IsDigit(char c) { return c >= '0' && c <= '9'; }
+
+bool IsBuiltInCommandName(StrView name) {
+  u32 count = AppCommandSpec_Count();
+  for (u32 i = 0; i < count; i++) {
+    const AppCommandSpec* spec = AppCommandSpec_At(i);
+    if (!spec) continue;
+    if (StrView_EqInsensitiveAscii(name, spec->Name)) return true;
+    if (spec->Alias.Length && StrView_EqInsensitiveAscii(name, spec->Alias))
+      return true;
+  }
+  return false;
+}
 
 StrView NameFromPath(StrView filePath) {
   StrView base = Fs_Base(filePath);
@@ -65,6 +78,17 @@ void LoadTemplateFile(LoadContext* ctx, Arena* scratch, StrView path) {
   if (!PromptTemplates_ParseFile(scratch, canonical, content, &parsed)) {
     LoadDiagnostic_Add(ctx->Mem, &ctx->Out->Diagnostics, canonical,
                   SVL("prompt template has no usable name"));
+    ArenaRestore(scratch, mark);
+    return;
+  }
+
+  if (IsBuiltInCommandName(parsed.Name)) {
+    StrBuf message = StrBuf_Make(scratch, 80 + parsed.Name.Length);
+    StrBuf_AppendCStr(&message, "prompt template '");
+    StrBuf_Append(&message, parsed.Name);
+    StrBuf_AppendCStr(&message, "' collides with a built-in command");
+    LoadDiagnostic_Add(ctx->Mem, &ctx->Out->Diagnostics, canonical,
+                       StrBuf_View(&message));
     ArenaRestore(scratch, mark);
     return;
   }

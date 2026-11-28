@@ -459,8 +459,18 @@ void HandleData(ResponsesParse* state, StrView data) {
 
 bool OnParseLine(void* user, StrView line) {
   ResponsesParse* state = (ResponsesParse*)user;
+  if (line.Length == 0) {
+    if (state->EventData.Length) {
+      HandleData(state, StrBuf_View(&state->EventData));
+      StrBuf_Clear(&state->EventData);
+    }
+    return true;
+  }
   StrView data = {};
-  if (Sse_DataPayload(line, &data)) HandleData(state, data);
+  if (Sse_DataPayload(line, &data)) {
+    if (state->EventData.Length) StrBuf_AppendChar(&state->EventData, '\n');
+    StrBuf_Append(&state->EventData, data);
+  }
   return true;
 }
 
@@ -685,6 +695,7 @@ void ResponsesParse_Init(ResponsesParse* state, Arena* arena, Message* message,
   state->Mem = arena;
   state->EventMem = ArenaCreate((usize)64 << 20);
   state->Buffer = StrBuf_Make(arena, 4096);
+  state->EventData = StrBuf_Make(arena, 512);
   state->Msg = message;
   state->Sink = sink;
   state->Slots = Array_Make<ResponsesSlot>(arena, 8);
@@ -699,6 +710,10 @@ void ResponsesParse_Feed(ResponsesParse* state, StrView chunk) {
 void ResponsesParse_Finish(ResponsesParse* state) {
   if (!state || state->Finished) return;
   state->Finished = true;
+  if (state->EventData.Length) {
+    HandleData(state, StrBuf_View(&state->EventData));
+    StrBuf_Clear(&state->EventData);
+  }
   if (state->Msg) {
     for (u32 i = 0; i < state->Slots.Count; i++)
       CloseSlot(state, &state->Slots.Data[i], nullptr);

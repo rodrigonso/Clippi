@@ -83,13 +83,17 @@ void RespondAndClose(LoopbackSocket s, u32 status, StrView html) {
 
 // Reads through the blank line so closing does not reset the connection while the browser has
 // bytes queued. `buf` holds REQUEST_HEAD_CAPACITY + 1 bytes.
-bool ReadHead(LoopbackSocket s, char* buf, StrView* out) {
+bool ReadHead(LoopbackSocket s, volatile i32* abort, char* buf, StrView* out) {
   u32 length = 0;
   u64 deadline = MonotonicMillis() + CLIENT_READ_TIMEOUT_MS;
   while (length < REQUEST_HEAD_CAPACITY) {
+    if (abort && Atomic_LoadI32(abort)) return false;
     u64 now = MonotonicMillis();
     if (now >= deadline) return false;
-    if (WaitReadable(s, (u32)(deadline - now)) <= 0) return false;
+    u64 remaining = deadline - now;
+    int ready = WaitReadable(s, remaining < POLL_MS ? (u32)remaining : POLL_MS);
+    if (ready < 0) return false;
+    if (ready == 0) continue;
     int n = (int)recv((NativeSocket)s, buf + length, (int)(REQUEST_HEAD_CAPACITY - length), 0);
     if (n <= 0) return false;
     length += (u32)n;
@@ -204,7 +208,11 @@ LoopbackWait LoopbackServer_Accept(LoopbackServer* server, Arena* arena,
     StrView head = {};
     bool isGet = false;
     StrView target = {};
-    if (!ReadHead(client, buf, &head) || !ParseRequestLine(head, &isGet, &target)) {
+    if (!ReadHead(client, abort, buf, &head) || !ParseRequestLine(head, &isGet, &target)) {
+      if (abort && Atomic_LoadI32(abort)) {
+        CloseSocket(client);
+        return LoopbackWait::Aborted;
+      }
       RespondAndClose(client, 400, SVL("Bad request."));
       continue;
     }

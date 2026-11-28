@@ -69,7 +69,7 @@ struct AgentHarness {
 
   // Access only via Atomic_StoreI32 / Atomic_LoadI32.
   volatile i32 AbortFlag;
-  bool Running;
+  volatile i32 Running;
   bool Faulted;
 
   AgentHarnessWatch* Watchers[AGENT_HARNESS_MAX_WATCHERS];

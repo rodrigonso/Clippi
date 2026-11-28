@@ -147,7 +147,6 @@ struct UiNodeOps {
 enum : u32 {
   UI_NODE_FOCUSABLE = 1u << 0,
   UI_NODE_DISABLED = 1u << 1,
-  UI_NODE_CLIP = 1u << 2,
   UI_NODE_HIDDEN = 1u << 3,
   UI_NODE_FOCUS_SCOPE = 1u << 4,
 };
@@ -231,7 +230,6 @@ struct UiContext {
   u32 SeedDepth;
 
   bool CursorRequested;
-  UiId CursorOwner;
   i32 CursorX;
   i32 CursorY;
 

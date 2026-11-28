@@ -300,6 +300,9 @@ static void TestOAuthCallbackParse() {
       state);
   CHECK_ALL(denied.Status == OAuthCallbackStatus::Denied,
             StrView_EqCStr(denied.Error, "User declined"));
+  CHECK(OAuthCallback_Parse(&a, SVL("/callback?error=access_denied&state=wrong"),
+                            path, state)
+            .Status == OAuthCallbackStatus::StateMismatch);
 
   StrView codexPath = SVL(OPENAI_CODEX_OAUTH_CALLBACK_PATH);
   OAuthCallback codex =

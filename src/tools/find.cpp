@@ -34,13 +34,19 @@ struct FindState {
   u32 TotalBytes;
   bool MatchPath;
   bool HitLimit;
+  bool GlobError;
 };
 
 static bool Find_Visit(void* user, StrView absPath, StrView relPath, const FsEntry& e) {
   (void)absPath;
   FindState* st = (FindState*)user;
   StrView candidate = st->MatchPath ? relPath : e.Name;
-  if (!Glob_Match(st->Pattern, candidate, false)) return true;
+  bool matched = false;
+  if (!Glob_MatchChecked(st->Pattern, candidate, false, &matched)) {
+    st->GlobError = true;
+    return false;
+  }
+  if (!matched) return true;
 
   StrView result;
   if (e.IsDir) {
@@ -93,6 +99,11 @@ static bool FindExec(void* ctx, Arena* arena, StrView id,
 
   bool matchPath = false;
   StrView effPattern = Find_AdjustPattern(arena, pattern, &matchPath);
+  bool probeMatched = false;
+  if (!Glob_MatchChecked(effPattern, SVL(""), false, &probeMatched)) {
+    StrBuf_AppendCStr(err, "invalid or overly complex glob pattern");
+    return false;
+  }
 
   FindState st = {};
   st.Mem = arena;
@@ -106,6 +117,10 @@ static bool FindExec(void* ctx, Arena* arena, StrView id,
   opts.IncludeDirs = true;
   opts.Abort = abort;
   if (!Fs_WalkChecked(arena, path, opts, Find_Visit, &st, err)) return false;
+  if (st.GlobError) {
+    StrBuf_AppendCStr(err, "glob pattern exceeded complexity limit");
+    return false;
+  }
 
   StrBuf raw = StrBuf_Make(arena, st.Results.Count ? st.Results.Count * 32u : 64u);
   if (st.Results.Count == 0) {

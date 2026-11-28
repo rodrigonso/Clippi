@@ -185,6 +185,13 @@ void TestJson() {
   Json_WriteValue(&readable, readableNumber);
   CHECK(StrView_EqCStr(StrBuf_View(&readable), "{\"n\":0.1}"));
 
+  JsonValue nonFinite = {};
+  nonFinite.Kind = JsonKind::Number;
+  nonFinite.Number = 1.0 / (readableNumber->MemberCount - 1.0);
+  StrBuf nfOut = StrBuf_Make(&a, 16);
+  Json_WriteValue(&nfOut, &nonFinite);
+  CHECK(StrView_EqCStr(StrBuf_View(&nfOut), "null"));
+
   JsonValue* invalid =
       Json_Parse(&a, SV("{\"count\":0,\"enabled\":true,\"items\":[]}"));
   StrBuf invalidErr = StrBuf_Make(&a, 128);

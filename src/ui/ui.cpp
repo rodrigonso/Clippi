@@ -85,7 +85,6 @@ void Ui_BeginFrame(UiContext* ui, Screen* target) {
   ui->BuildDepth = 0;
   ui->SeedDepth = 0;
   ui->CursorRequested = false;
-  ui->CursorOwner = 0;
   ui->CursorX = 0;
   ui->CursorY = 0;
   ui->HitRegions = Array_Make<UiHitRegion>(&ui->FrameMem, 64);

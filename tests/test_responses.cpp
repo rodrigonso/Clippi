@@ -401,6 +401,21 @@ void TestStreamEdgeCases() {
     ResponsesParse_Init(&state, &arena, &message, StreamSink{&log, OnEvent});
     ResponsesParse_Feed(
         &state,
+        SVL("data: {\"type\":\"response.completed\",\n"
+            "data: \"response\":{}}\n\n"));
+    ResponsesParse_Finish(&state);
+    CHECK_ALL(ResponsesParse_SawTerminal(&state), !state.SawError,
+              state.Stop == StopReason::Stop);
+    ArenaRelease(&arena);
+  }
+  {
+    Arena arena = ArenaCreate();
+    EventLog log = MakeLog(&arena);
+    Message message = Message_AssistantEmpty(&arena);
+    ResponsesParse state = {};
+    ResponsesParse_Init(&state, &arena, &message, StreamSink{&log, OnEvent});
+    ResponsesParse_Feed(
+        &state,
         SVL("data: {\"type\":\"response.output_item.added\",\"output_index\":0,"
             "\"item\":{\"type\":\"message\",\"id\":\"msg_mem\"}}\n\n"));
     usize before = arena.Used;

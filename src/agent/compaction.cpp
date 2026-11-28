@@ -16,6 +16,7 @@ u32 MessageContentBytes(const Message* message) {
       continue;
     }
     bytes = AddSaturated(bytes, content->Text.Length);
+    bytes = AddSaturated(bytes, content->Signature.Length);
     bytes = AddSaturated(bytes, content->ToolName.Length);
     bytes = AddSaturated(bytes, content->ToolArgsJson.Length);
   }

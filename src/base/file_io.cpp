@@ -8,10 +8,9 @@
 
 #if defined(_WIN32)
 #include <direct.h>
-#endif
-
-#if defined(_WIN32)
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 namespace {
@@ -145,6 +144,62 @@ FileIoResult File_WriteAll(Arena* arena, StrView path, StrView content) {
             fwrite(content.Data, 1, content.Length, file) == content.Length;
   if (fclose(file) != 0) ok = false;
   return ok ? FileIoResult::Success : FileIoResult::IoError;
+}
+
+static volatile i32 g_fileTempCounter;
+
+FileIoResult File_WriteAtomic(Arena* arena, StrView path, StrView content) {
+  // Preserve symlinks / reparse points by writing through them in place.
+#if defined(_WIN32)
+  wchar_t native[4096];
+  if (Win32_Path(path, native, 4096)) {
+    DWORD attrs = GetFileAttributesW(native);
+    if (attrs != INVALID_FILE_ATTRIBUTES &&
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+      return File_WriteAll(arena, path, content);
+  }
+  u32 pid = (u32)GetCurrentProcessId();
+  u32 seq = (u32)InterlockedIncrement((volatile LONG*)&g_fileTempCounter);
+#else
+  usize statMark = arena->Used;
+  const char* cpath = StrView_DupCStr(arena, path);
+  struct stat st = {};
+  bool existed = lstat(cpath, &st) == 0;
+  ArenaRestore(arena, statMark);
+  if (existed && S_ISLNK(st.st_mode)) return File_WriteAll(arena, path, content);
+  u32 pid = (u32)getpid();
+  u32 seq = (u32)__atomic_add_fetch(&g_fileTempCounter, 1, __ATOMIC_RELAXED);
+#endif
+
+  usize mark = arena->Used;
+  StrBuf tmp = StrBuf_Make(arena, path.Length + 48);
+  StrBuf_Append(&tmp, path);
+  StrBuf_AppendCStr(&tmp, ".clippi-tmp-");
+  StrBuf_AppendU64(&tmp, pid);
+  StrBuf_AppendChar(&tmp, '-');
+  StrBuf_AppendU64(&tmp, seq);
+  StrView tmpPath = StrBuf_View(&tmp);
+
+  FILE* file = nullptr;
+  FileIoResult opened = File_Open(arena, tmpPath, "wb", &file);
+  if (opened != FileIoResult::Success) {
+    ArenaRestore(arena, mark);
+    return File_WriteAll(arena, path, content);
+  }
+#if !defined(_WIN32)
+  if (existed) (void)fchmod(fileno(file), st.st_mode & 0777);
+#endif
+  bool ok = !content.Length ||
+            fwrite(content.Data, 1, content.Length, file) == content.Length;
+  if (ok && fflush(file) != 0) ok = false;
+  if (fclose(file) != 0) ok = false;
+  if (!ok || !File_Replace(arena, tmpPath, path)) {
+    File_Remove(arena, tmpPath);
+    ArenaRestore(arena, mark);
+    return FileIoResult::IoError;
+  }
+  ArenaRestore(arena, mark);
+  return FileIoResult::Success;
 }
 
 bool File_Remove(Arena* arena, StrView path) {

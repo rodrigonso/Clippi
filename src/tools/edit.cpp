@@ -455,7 +455,7 @@ bool EditExec(void* ctx, Arena* arena, StrView id, const ToolArgs* args,
       StrBuf_AppendCStr(err, "aborted");
       goto done;
     }
-    if (File_WriteAll(&scratch, path, writeBytes) != FileIoResult::Success) {
+    if (File_WriteAtomic(&scratch, path, writeBytes) != FileIoResult::Success) {
       Edit_AppendPathErr(err, "Could not edit file: ", path, ".");
       goto done;
     }

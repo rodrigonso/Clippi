@@ -7,7 +7,7 @@
 namespace {
 
 constexpr u32 HOOK_QUEUE_CAPACITY = 64;
-constexpr u32 HOOK_TOOL_NAME_CAPACITY = 64;
+constexpr u32 HOOK_TOOL_NAME_CAPACITY = 256;
 constexpr u32 HOOK_SHUTDOWN_DRAIN_MS = 5000;
 
 struct HookQueueItem {
@@ -200,11 +200,12 @@ void HookRunner_SetSession(HookRunner* runner, const HookSessionInfo* session) {
 
 void HookRunner_Dispatch(HookRunner* runner, HookEvent event, StrView toolName) {
   if (!runner || !runner->Started) return;
+  // Never truncate a tool name into a shorter prefix that could match the wrong hook.
+  if (toolName.Length >= HOOK_TOOL_NAME_CAPACITY) return;
 
   HookQueueItem item = {};
   item.Event = event;
-  item.ToolNameLength = toolName.Length < HOOK_TOOL_NAME_CAPACITY ? toolName.Length
-                                                                 : HOOK_TOOL_NAME_CAPACITY - 1;
+  item.ToolNameLength = toolName.Length;
   if (item.ToolNameLength) memcpy(item.ToolName, toolName.Data, item.ToolNameLength);
   item.ToolName[item.ToolNameLength] = '\0';
 

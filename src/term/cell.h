@@ -54,3 +54,4 @@ u32 Utf8Decode(StrView s, u32* i);
 inline bool Utf8IsControl(u32 cp) { return cp < 0x20 || (cp >= 0x7F && cp <= 0x9F); }
 
 u32 TextWidth(StrView s);
+u32 TextCellWidth(StrView s);

@@ -10,7 +10,12 @@ static Term* g_active = nullptr;
 static bool g_atexitArmed = false;
 
 void Term_Write(const char* data, u32 len) {
-  fwrite(data, 1, len, stdout);
+  u32 written = 0;
+  while (written < len) {
+    size_t n = fwrite(data + written, 1, len - written, stdout);
+    if (n == 0) break;
+    written += (u32)n;
+  }
   fflush(stdout);
 }
 

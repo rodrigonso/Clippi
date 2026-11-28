@@ -117,17 +117,16 @@ void UiCanvas_TransformStyles(UiCanvas* canvas, UiRect rect,
 
 void UiCanvas_SetCursor(UiCanvas* canvas, UiId owner, bool visible, i32 x,
                         i32 y) {
+  (void)owner;
   if (!canvas || !canvas->Ui) return;
   if (!visible) {
     canvas->Ui->CursorRequested = false;
-    canvas->Ui->CursorOwner = owner;
     return;
   }
   i32 screenX = canvas->Bounds.X + x;
   i32 screenY = canvas->Bounds.Y + y;
   if (!Ui_RectContains(canvas->Clip, screenX, screenY)) return;
   canvas->Ui->CursorRequested = true;
-  canvas->Ui->CursorOwner = owner;
   canvas->Ui->CursorX = screenX;
   canvas->Ui->CursorY = screenY;
 }
@@ -135,7 +134,6 @@ void UiCanvas_SetCursor(UiCanvas* canvas, UiId owner, bool visible, i32 x,
 void Ui_Paint(UiContext* ui) {
   FFI(!ui || ui->Building || !ui->Target);
   ui->CursorRequested = false;
-  ui->CursorOwner = 0;
   PaintNode(ui, 0);
   if (ui->CursorRequested)
     Screen_SetCursor(ui->Target, true, (u16)ui->CursorX, (u16)ui->CursorY);

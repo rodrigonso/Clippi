@@ -1,4 +1,5 @@
 #include "base/thread.h"
+#include "json/json.h"
 #include "llm/responses.h"
 #include "net/http.h"
 
@@ -139,8 +140,21 @@ bool Responses_Stream(void* ctx, Arena* arena, const Model* model,
       StrBuf_AppendCStr(&error, "HTTP ");
       StrBuf_AppendI64(&error, result.Status);
       if (result.Body.Length) {
+        StrView detail = {};
+        usize mark = arena->Used;
+        JsonValue* root = Json_ParseCopy(arena, result.Body);
+        if (Json_IsObject(root)) {
+          JsonValue* errObj = Json_Get(root, "error");
+          if (Json_IsObject(errObj)) detail = Json_GetStr(errObj, "message");
+          else if (Json_IsString(errObj)) detail = errObj->Str;
+          if (!detail.Length) detail = Json_GetStr(root, "message");
+        }
+        StrView shown = detail.Length
+                            ? StrView_Dup(arena, detail)
+                            : StrView_ClampUtf8(result.Body, 512);
+        if (!detail.Length) ArenaRestore(arena, mark);
         StrBuf_AppendCStr(&error, ": ");
-        StrBuf_Append(&error, result.Body);
+        StrBuf_Append(&error, shown);
       }
     } else if (result.Error.Length) {
       StrBuf_Append(&error, result.Error);

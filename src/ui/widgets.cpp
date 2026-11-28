@@ -280,12 +280,7 @@ void CancelScrollbar(void* persistent) {
   if (state) state->Dragging = false;
 }
 
-u32 InputTextWidth(StrView text) {
-  u32 width = 0;
-  u32 offset = 0;
-  while (offset < text.Length) width += CharCellWidth(Utf8Decode(text, &offset));
-  return width;
-}
+u32 InputTextWidth(StrView text) { return TextCellWidth(text); }
 
 struct InputData {
   UiTextInputProps Props;

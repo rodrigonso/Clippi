@@ -20,11 +20,11 @@ bool BridgeRequestCancel(void* user) {
   return SessionResult_IsOk(AgentHarness_RequestCancel(harness));
 }
 
-// Deliberately unsynchronized: StateLock here would nest under the TUI lock
+// Lock-free atomic read: StateLock here would nest under the TUI lock
 // during a clear. Advisory; the caller re-checks under its own lock.
 bool BridgeIsBusy(void* user) {
   AgentHarness* harness = (AgentHarness*)user;
-  return harness && harness->Running;
+  return harness && Atomic_LoadI32(&harness->Running) != 0;
 }
 
 TuiPermissionMode BridgeCyclePermission(void* user) {

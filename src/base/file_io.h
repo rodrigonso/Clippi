@@ -29,6 +29,8 @@ FileIoResult File_ReadAll(Arena* arena, StrView path, StrView* out,
 
 // Truncates in place. Configuration files must use ConfigFile_WriteAtomic.
 FileIoResult File_WriteAll(Arena* arena, StrView path, StrView content);
+// Writes via a sibling temp file and replaces atomically; falls back to in-place for symlinks.
+FileIoResult File_WriteAtomic(Arena* arena, StrView path, StrView content);
 
 // Narrow CRT calls take the ANSI code page on Windows, which cannot name every path.
 bool File_Remove(Arena* arena, StrView path);

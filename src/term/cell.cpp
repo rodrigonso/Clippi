@@ -86,3 +86,12 @@ u32 TextWidth(StrView s) {
   }
   return w;
 }
+
+u32 TextCellWidth(StrView s) {
+  u32 i = 0, w = 0;
+  while (i < s.Length) {
+    u32 cp = Utf8Decode(s, &i);
+    w += CharCellWidth(cp);
+  }
+  return w;
+}

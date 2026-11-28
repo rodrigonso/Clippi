@@ -47,10 +47,14 @@ bool NextLine(StrView text, u32* pos, StrView* line) {
 
 StrView ScalarValue(StrView raw) {
   raw = StrView_Trim(raw);
-  if (raw.Length >= 2) {
+  if (raw.Length >= 2 && (raw.Data[0] == '"' || raw.Data[0] == '\'')) {
     char quote = raw.Data[0];
-    if ((quote == '"' || quote == '\'') && raw.Data[raw.Length - 1] == quote)
-      return StrView{raw.Data + 1, raw.Length - 2};
+    for (u32 i = 1; i < raw.Length; i++) {
+      if (raw.Data[i] != quote) continue;
+      StrView rest = StrView_Trim(StrView{raw.Data + i + 1, raw.Length - i - 1});
+      if (rest.Length == 0 || rest.Data[0] == '#')
+        return StrView{raw.Data + 1, i - 1};
+    }
   }
   for (u32 i = 1; i < raw.Length; i++) {
     if (raw.Data[i] == '#' && (raw.Data[i - 1] == ' ' || raw.Data[i - 1] == '\t'))
@@ -85,6 +89,13 @@ bool Frontmatter_ParseBool(StrView value) {
   return StrView_EqInsensitiveAscii(value, SVL("true")) ||
          StrView_EqInsensitiveAscii(value, SVL("yes")) ||
          StrView_EqInsensitiveAscii(value, SVL("on"));
+}
+
+bool Frontmatter_HasHeader(StrView content) {
+  if (content.Length < 4 || memcmp(content.Data, "---", 3) != 0) return false;
+  if (content.Data[3] != '\n' && content.Data[3] != '\r') return false;
+  StrView rest = {content.Data + 3, content.Length - 3};
+  return StrView_Contains(rest, "\n---");
 }
 
 void Frontmatter_Parse(Arena* arena, StrView content, FrontmatterField* fields,

@@ -28,13 +28,6 @@ WikiPageType ParseType(StrView text) {
   return WikiPageType::Unknown;
 }
 
-bool HasHeader(StrView content) {
-  if (content.Length < 4 || memcmp(content.Data, "---", 3) != 0) return false;
-  if (content.Data[3] != '\n' && content.Data[3] != '\r') return false;
-  StrView rest = {content.Data + 3, content.Length - 3};
-  return StrView_Contains(rest, "\n---");
-}
-
 void AppendOneLine(StrBuf* out, StrView text) {
   for (u32 i = 0; i < text.Length; i++) {
     char c = text.Data[i];
@@ -182,7 +175,7 @@ void Wiki_ParseLinks(Arena* arena, StrView body, Array<StrView>* out) {
 void Wiki_ParsePage(Arena* arena, StrView slug, StrView content, WikiPage* out) {
   *out = {};
   out->Slug = slug;
-  out->HasFrontmatter = HasHeader(content);
+  out->HasFrontmatter = Frontmatter_HasHeader(content);
   FrontmatterField fields[] = {
       {SVL("title"), {}}, {SVL("type"), {}}, {SVL("summary"), {}}, {SVL("pinned"), {}}};
   StrView body = {};

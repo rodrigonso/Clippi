@@ -839,10 +839,13 @@ DreamRestoreResult Dream_RestoreLatestSnapshot(Arena* arena,
   *snapshot = snapshots.Data[snapshots.Count - 1];
   // Staged beside the pages so a failed copy leaves the live wiki untouched.
   StrView staging = Fs_Join(arena, location->DreamDir, SVL("restoring"));
+  StrView rollback = Fs_Join(arena, location->DreamDir, SVL("rollback"));
   Fs_RemoveTree(arena, staging);
+  Fs_RemoveTree(arena, rollback);
   u32 copied = 0;
   bool ok = CopyPages(arena, Fs_Join(arena, paths.Snapshots, *snapshot), staging, &copied) &&
-            Fs_MkdirP(arena, location->Pages);
+            Fs_MkdirP(arena, location->Pages) &&
+            CopyPages(arena, location->Pages, rollback, nullptr);
   Array<StrView> staged = ok ? SortedNames(arena, staging, false) : Array<StrView>{};
   for (u32 i = 0; ok && i < staged.Count; i++)
     ok = File_Replace(arena, Fs_Join(arena, staging, staged.Data[i]),
@@ -854,7 +857,21 @@ DreamRestoreResult Dream_RestoreLatestSnapshot(Arena* arena,
       kept = StrView_Eq(current.Data[i], staged.Data[k]);
     if (!kept) ok = Fs_Remove(arena, Fs_Join(arena, location->Pages, current.Data[i]));
   }
+  if (!ok && Fs_Exists(rollback)) {
+    Array<StrView> backup = SortedNames(arena, rollback, false);
+    for (u32 i = 0; i < backup.Count; i++)
+      File_Replace(arena, Fs_Join(arena, rollback, backup.Data[i]),
+                   Fs_Join(arena, location->Pages, backup.Data[i]));
+    Array<StrView> live = SortedNames(arena, location->Pages, false);
+    for (u32 i = 0; i < live.Count; i++) {
+      bool wasBackedUp = false;
+      for (u32 k = 0; !wasBackedUp && k < backup.Count; k++)
+        wasBackedUp = StrView_Eq(live.Data[i], backup.Data[k]);
+      if (!wasBackedUp) Fs_Remove(arena, Fs_Join(arena, location->Pages, live.Data[i]));
+    }
+  }
   Fs_RemoveTree(arena, staging);
+  Fs_RemoveTree(arena, rollback);
   if (ok) *restored = copied;
   ProcessFileLock_Release(&lock, paths.Lock);
   return ok ? DreamRestoreResult::Restored : DreamRestoreResult::Failed;

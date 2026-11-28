@@ -136,6 +136,16 @@ void TestKeys() {
         NextKind(&d, KeyKind::PasteEnd));
   CHECK(!KeyDecoder_Next(&d, &k));
 
+  // CRLF in paste (same chunk or split across chunks) collapses to a single Newline.
+  KeyDecoder_Init(&d);
+  Push(&d, "\x1b[200~a\r\nb\r");
+  CHECK(NextKind(&d, KeyKind::PasteStart) && NextCodepoint(&d, 'a') &&
+        NextKind(&d, KeyKind::Newline) && NextCodepoint(&d, 'b') &&
+        NextKind(&d, KeyKind::Newline));
+  Push(&d, "\nc\x1b[201~");
+  CHECK(NextCodepoint(&d, 'c') && NextKind(&d, KeyKind::PasteEnd));
+  CHECK(!KeyDecoder_Next(&d, &k));
+
   KeyDecoder_Init(&d);
   Push(&d, "\x1b[13;2u");
   Key kittyShiftEnter = Next(&d);

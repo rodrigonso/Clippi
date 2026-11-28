@@ -19,7 +19,7 @@ static bool Write_DoLocked(Arena* arena, StrView path, StrView content, volatile
     return false;
   }
 
-  FileIoResult written = File_WriteAll(arena, path, content);
+  FileIoResult written = File_WriteAtomic(arena, path, content);
   if (written != FileIoResult::Success) {
     StrBuf_AppendCStr(err, written == FileIoResult::IoError
                              ? "failed to write file: " : "cannot open file for writing: ");

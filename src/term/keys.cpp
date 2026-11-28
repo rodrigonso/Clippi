@@ -288,6 +288,12 @@ bool KeyDecoder_Next(KeyDecoder* d, Key* out) {
   unsigned char c = (unsigned char)d->Buf[0];
 
   if (d->InPaste) {
+    if (d->PasteLastCr && c == '\n') {
+      d->PasteLastCr = false;
+      Consume(d, 1);
+      return KeyDecoder_Next(d, out);
+    }
+    d->PasteLastCr = false;
     if (c == 0x1b) {
       if (StartsWithOrPrefix(d, "\x1b[201~", 6)) {
         if (d->Len < 6) return false;
@@ -300,7 +306,17 @@ bool KeyDecoder_Next(KeyDecoder* d, Key* out) {
       out->Kind = KeyKind::None;
       return true;
     }
-    if (c == '\r' || c == '\n') {
+    if (c == '\r') {
+      if (d->Len >= 2 && d->Buf[1] == '\n') {
+        Consume(d, 2);
+      } else {
+        Consume(d, 1);
+        d->PasteLastCr = true;
+      }
+      out->Kind = KeyKind::Newline;
+      return true;
+    }
+    if (c == '\n') {
       Consume(d, 1);
       out->Kind = KeyKind::Newline;
       return true;

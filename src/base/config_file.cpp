@@ -11,7 +11,15 @@
 #include <unistd.h>
 #endif
 
-static u32 g_configTempCounter;
+static volatile i32 g_configTempCounter;
+
+static u32 NextConfigTempCounter() {
+#if defined(_WIN32)
+  return (u32)InterlockedIncrement((volatile LONG*)&g_configTempCounter);
+#else
+  return (u32)__atomic_add_fetch(&g_configTempCounter, 1, __ATOMIC_RELAXED);
+#endif
+}
 
 ConfigFileReadResult ConfigFile_ReadAll(Arena* a, StrView path, StrView* out) {
   FileIoResult result = File_ReadAll(a, path, out);
@@ -41,7 +49,7 @@ bool ConfigFile_WriteAtomic(Arena* a, StrView path, StrView content) {
   StrBuf_AppendU64(&temporary, (u64)(u32)getpid());
 #endif
   StrBuf_AppendChar(&temporary, '-');
-  StrBuf_AppendU64(&temporary, ++g_configTempCounter);
+  StrBuf_AppendU64(&temporary, NextConfigTempCounter());
   StrView temporaryPath = StrBuf_View(&temporary);
 
   FILE* f = nullptr;

@@ -12,6 +12,7 @@ struct Thread {
   alignas(16) unsigned char Storage[16];
   ThreadFn Fn;
   void* Arg;
+  bool Started;
 };
 
 bool Thread_Start(Thread* t, ThreadFn fn, void* arg);

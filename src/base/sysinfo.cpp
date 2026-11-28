@@ -93,7 +93,13 @@ StrView DupCStr(Arena* a, StrView s) {
 
 StrView StripTrailingSep(StrView p) {
   u32 e = p.Length;
-  while (e > 0 && IsSep(p.Data[e - 1])) e--;
+  while (e > 0 && IsSep(p.Data[e - 1])) {
+    if (e == 1) break;
+#if defined(_WIN32)
+    if (e == 3 && p.Data[1] == ':') break;
+#endif
+    e--;
+  }
   return StrView{p.Data, e};
 }
 

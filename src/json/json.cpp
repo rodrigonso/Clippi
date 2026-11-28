@@ -437,7 +437,7 @@ void Json_WriteString(StrBuf* b, StrView s) {
 }
 
 u32 Json_FormatNumber(char* dst, u32 cap, f64 value) {
-  if (!dst || cap == 0) return 0;
+  if (!dst || cap == 0 || !isfinite(value)) return 0;
   char candidate[64] = {};
   u32 length = 0;
   for (i32 precision = 1; precision <= 17; precision++) {
@@ -499,6 +499,10 @@ void Json_WriteValue(StrBuf* b, const JsonValue* value) {
       StrBuf_AppendCStr(b, value->Bool ? "true" : "false");
       break;
     case JsonKind::Number: {
+      if (!isfinite(value->Number)) {
+        StrBuf_AppendCStr(b, "null");
+        break;
+      }
       char number[64];
       u32 n = Json_FormatNumber(number, (u32)sizeof(number), value->Number);
       if (n) StrBuf_Append(b, StrView{number, n});

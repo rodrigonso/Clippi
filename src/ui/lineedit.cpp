@@ -280,6 +280,7 @@ void LineEdit_Delete(LineEdit* e) {
   if (e->Cursor >= e->Text.Length) return;
   u32 ne = NextCharEnd(LineEdit_Text(e), e->Cursor);
   TextDelete(&e->Text, e->Cursor, ne - e->Cursor);
+  SyncDesired(e);
 }
 
 void LineEdit_Left(LineEdit* e, bool extend) {

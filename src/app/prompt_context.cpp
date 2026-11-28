@@ -317,11 +317,11 @@ void DiscoverMemory(PromptContext* context, const PromptContextOptions* options)
                    options->WorkingDirectory, &location))
     return;
   context->MemoryPages = location.Pages;
+  // pi exposes skills only when the model can read files; wiki pages likewise.
+  if (!HasTool(options, SVL("read"))) return;
   Wiki wiki = {};
   Wiki_Scan(&context->Mem, location.Pages, &wiki);
   context->MemoryPageCount = wiki.Pages.Count;
-  // pi exposes skills only when the model can read files; wiki pages likewise.
-  if (!HasTool(options, SVL("read"))) return;
 
   bool writable = HasTool(options, SVL("write")) || HasTool(options, SVL("edit"));
   StrBuf block = StrBuf_Make(&context->Mem, 4096);

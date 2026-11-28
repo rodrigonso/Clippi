@@ -22,8 +22,11 @@ static void* PoolTrampoline(void* context) {
 bool Thread_Start(Thread* t, ThreadFn fn, void* arg) {
   t->Fn = fn;
   t->Arg = arg;
+  t->Started = false;
   pthread_t* th = (pthread_t*)t->Storage;
-  return pthread_create(th, nullptr, Trampoline, t) == 0;
+  if (pthread_create(th, nullptr, Trampoline, t) != 0) return false;
+  t->Started = true;
+  return true;
 }
 
 bool ThreadPool_Submit(ThreadPoolTask* task, ThreadFn fn, void* arg) {
@@ -39,8 +42,10 @@ bool ThreadPool_Submit(ThreadPoolTask* task, ThreadFn fn, void* arg) {
 }
 
 void Thread_Join(Thread* t) {
+  if (!t || !t->Started) return;
   pthread_t* th = (pthread_t*)t->Storage;
   pthread_join(*th, nullptr);
+  t->Started = false;
 }
 
 void Mutex_Init(Mutex* m) { pthread_mutex_init((pthread_mutex_t*)m->Storage, nullptr); }

@@ -261,7 +261,12 @@ bool WriteAll(FILE* file, StrView bytes) {
     if (n == 0) return false;
     written += (u32)n;
   }
-  return fflush(file) == 0;
+  if (fflush(file) != 0) return false;
+#if defined(_WIN32)
+  return _commit(_fileno(file)) == 0;
+#else
+  return fsync(fileno(file)) == 0;
+#endif
 }
 
 // No file until the first user message, so abandoned launches leave no log.
@@ -555,6 +560,16 @@ SessionResult AppendBatch(void* context, SessionRecord* input, u32 count) {
         return opened;
       }
     }
+    i64 previousEnd = -1;
+    if (!authored) {
+#if defined(_WIN32)
+      if (_fseeki64(handle->AppendFile, 0, SEEK_END) == 0)
+        previousEnd = _ftelli64(handle->AppendFile);
+#else
+      if (fseeko(handle->AppendFile, 0, SEEK_END) == 0)
+        previousEnd = (i64)ftello(handle->AppendFile);
+#endif
+    }
     if (!WriteAll(handle->AppendFile, StrBuf_View(&bytes))) {
       if (authored) {
         // No zero-length orphan; dropping back to buffered keeps the append retryable.
@@ -563,6 +578,15 @@ SessionResult AppendBatch(void* context, SessionRecord* input, u32 count) {
         handle->Flushed = false;
         File_Remove(&scratch, handle->Path);
       } else {
+        // Roll back any partially written bytes so recovery never commits a failed append.
+        if (previousEnd >= 0) {
+          fflush(handle->AppendFile);
+#if defined(_WIN32)
+          _chsize_s(_fileno(handle->AppendFile), previousEnd);
+#else
+          (void)ftruncate(fileno(handle->AppendFile), (off_t)previousEnd);
+#endif
+        }
         handle->Faulted = true;
       }
       ArenaRelease(&scratch);

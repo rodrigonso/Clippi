@@ -270,6 +270,33 @@ StrView Fs_RealPath(Arena* arena, StrView path) {
   const char* in = StrView_DupCStr(arena, path);
   char resolved[4096];
   if (realpath(in, resolved)) return StrView_Dup(arena, SV(resolved));
+  // For nonexistent targets, resolve the deepest existing ancestor so relative and absolute
+  // spellings produce the same canonical key.
+  StrView normalized = Fs_NormalizedCopy(arena, path);
+  StrView probe = normalized;
+  u32 split = normalized.Length;
+  for (;;) {
+    StrView parent = Fs_Parent(probe);
+    if (parent.Length == 0 || parent.Length == probe.Length) {
+      if (realpath(".", resolved)) {
+        StrView base = SV(resolved);
+        return normalized.Length && normalized.Data[0] == '/'
+                   ? normalized
+                   : Fs_Join(arena, base, normalized);
+      }
+      break;
+    }
+    split = parent.Length;
+    const char* parentCStr = StrView_DupCStr(arena, parent);
+    if (realpath(parentCStr, resolved)) {
+      u32 tailStart = split;
+      while (tailStart < normalized.Length && Fs_IsSep(normalized.Data[tailStart])) tailStart++;
+      StrView tail = {normalized.Data + tailStart, normalized.Length - tailStart};
+      return tail.Length ? Fs_Join(arena, SV(resolved), tail) : StrView_Dup(arena, SV(resolved));
+    }
+    probe = parent;
+  }
+  return normalized;
 #endif
   return Fs_NormalizedCopy(arena, path);
 }

@@ -321,7 +321,7 @@ void CompleteAgentTurnLocked(AgentHarness* harness, AgentTurnKind turn,
   ArenaTrim(&harness->Work, WORK_ARENA_KEEP_BYTES);
   ArenaReset(&harness->RunMem);
   ArenaTrim(&harness->RunMem, WORK_ARENA_KEEP_BYTES);
-  harness->Running = false;
+  Atomic_StoreI32(&harness->Running, 0);
 }
 
 void ApplyAcceptedCancellationLocked(AgentHarness* harness,
@@ -864,7 +864,7 @@ SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt) {
     ScopedLock lock(&harness->StateLock);
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
     if (!SessionResult_IsOk(idle)) return idle;
-    harness->Running = true;
+    Atomic_StoreI32(&harness->Running, 1);
     ResetLastResultLocked(harness);
     Atomic_StoreI32(&harness->AbortFlag, 0);
   }
@@ -933,7 +933,7 @@ SessionResult AgentHarness_Compact(AgentHarness* harness, StrView instructions) 
     ScopedLock lock(&harness->StateLock);
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
     if (!SessionResult_IsOk(idle)) return idle;
-    harness->Running = true;
+    Atomic_StoreI32(&harness->Running, 1);
     ResetLastResultLocked(harness);
     Atomic_StoreI32(&harness->AbortFlag, 0);
   }
@@ -958,7 +958,7 @@ SessionResult AgentHarness_CompactIdle(AgentHarness* harness, bool* outCompacted
     ScopedLock lock(&harness->StateLock);
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
     if (!SessionResult_IsOk(idle)) return idle;
-    harness->Running = true;
+    Atomic_StoreI32(&harness->Running, 1);
     ResetLastResultLocked(harness);
     Atomic_StoreI32(&harness->AbortFlag, 0);
   }
@@ -976,7 +976,7 @@ SessionResult AgentHarness_CompactIdle(AgentHarness* harness, bool* outCompacted
     } else {
       ArenaReset(&harness->Work);
       ArenaTrim(&harness->Work, WORK_ARENA_KEEP_BYTES);
-      harness->Running = false;
+      Atomic_StoreI32(&harness->Running, 0);
     }
   }
   *outCompacted = started && SessionResult_IsOk(result);
@@ -990,7 +990,7 @@ SessionResult AgentHarness_Navigate(AgentHarness* harness, DurableId targetEntry
     ScopedLock lock(&harness->StateLock);
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
     if (!SessionResult_IsOk(idle)) return idle;
-    harness->Running = true;
+    Atomic_StoreI32(&harness->Running, 1);
     ResetLastResultLocked(harness);
     Atomic_StoreI32(&harness->AbortFlag, 0);
   }
@@ -1032,7 +1032,7 @@ SessionResult AgentHarness_Navigate(AgentHarness* harness, DurableId targetEntry
     ArenaTrim(&harness->Work, WORK_ARENA_KEEP_BYTES);
     ArenaReset(&harness->RunMem);
     ArenaTrim(&harness->RunMem, WORK_ARENA_KEEP_BYTES);
-    harness->Running = false;
+    Atomic_StoreI32(&harness->Running, 0);
   }
   return result;
 }
@@ -1045,8 +1045,8 @@ SessionResult AgentHarness_LabelBranch(AgentHarness* harness, StrView label) {
     ScopedLock lock(&harness->StateLock);
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is running"));
     if (!SessionResult_IsOk(idle)) return idle;
-    harness->Running = true;
-    ArenaReset(&harness->LastResult);
+    Atomic_StoreI32(&harness->Running, 1);
+    ResetLastResultLocked(harness);
     head = harness->Reduction.HeadId;
   }
   SessionRecord branchLabel = {};
@@ -1059,7 +1059,7 @@ SessionResult AgentHarness_LabelBranch(AgentHarness* harness, StrView label) {
     ScopedLock lock(&harness->StateLock);
     if (result.Message.Length)
       result.Message = StrView_Dup(&harness->LastResult, result.Message);
-    harness->Running = false;
+    Atomic_StoreI32(&harness->Running, 0);
   }
   return result;
 }
@@ -1070,8 +1070,8 @@ SessionResult AgentHarness_SetName(AgentHarness* harness, StrView name) {
     ScopedLock lock(&harness->StateLock);
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is running"));
     if (!SessionResult_IsOk(idle)) return idle;
-    harness->Running = true;
-    ArenaReset(&harness->LastResult);
+    Atomic_StoreI32(&harness->Running, 1);
+    ResetLastResultLocked(harness);
   }
   SessionRecord record = {};
   record.EntryId = DurableId_Generate();
@@ -1082,7 +1082,7 @@ SessionResult AgentHarness_SetName(AgentHarness* harness, StrView name) {
     ScopedLock lock(&harness->StateLock);
     if (result.Message.Length)
       result.Message = StrView_Dup(&harness->LastResult, result.Message);
-    harness->Running = false;
+    Atomic_StoreI32(&harness->Running, 0);
   }
   return result;
 }
@@ -1099,8 +1099,8 @@ SessionResult AgentHarness_SetModel(AgentHarness* harness, Model model, Provider
     ScopedLock lock(&harness->StateLock);
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is running"));
     if (!SessionResult_IsOk(idle)) return idle;
-    harness->Running = true;
-    ArenaReset(&harness->LastResult);
+    Atomic_StoreI32(&harness->Running, 1);
+    ResetLastResultLocked(harness);
     head = harness->Reduction.HeadId;
   }
   SessionRecord setting = {};
@@ -1120,7 +1120,7 @@ SessionResult AgentHarness_SetModel(AgentHarness* harness, Model model, Provider
     }
     if (result.Message.Length)
       result.Message = StrView_Dup(&harness->LastResult, result.Message);
-    harness->Running = false;
+    Atomic_StoreI32(&harness->Running, 0);
   }
   return result;
 }
@@ -1139,14 +1139,14 @@ SessionResult AgentHarness_Fork(Arena* arena, AgentHarness* harness,
   StrView workingDirectory;
   {
     ScopedLock lock(&harness->StateLock);
-    if (harness->Running)
+    if (Atomic_LoadI32(&harness->Running))
       return SessionResult_Error(SessionStatus::Busy, SVL("agent harness is running"));
     if (harness->Records.Count == 0)
       return SessionResult_Error(SessionStatus::InvalidState, SVL("agent harness has no session root"));
     // The repository may read the live source log until Fork returns. Keep
     // its head and lifetime stable, while allowing read-only snapshots.
-    harness->Running = true;
-    ArenaReset(&harness->LastResult);
+    Atomic_StoreI32(&harness->Running, 1);
+    ResetLastResultLocked(harness);
     const SessionRecord* root = &harness->Records.Data[0];
     sessionId = root->SessionId;
     headId = DurableId_IsSet(sourceHeadId) ? sourceHeadId : harness->Reduction.HeadId;
@@ -1166,7 +1166,7 @@ SessionResult AgentHarness_Fork(Arena* arena, AgentHarness* harness,
     ScopedLock lock(&harness->StateLock);
     if (result.Message.Length)
       result.Message = StrView_Dup(&harness->LastResult, result.Message);
-    harness->Running = false;
+    Atomic_StoreI32(&harness->Running, 0);
   }
   return result;
 }

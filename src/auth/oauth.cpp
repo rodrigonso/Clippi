@@ -127,8 +127,12 @@ OAuthCallback OAuthCallback_Parse(Arena* arena, StrView target, StrView path,
   OAuthQuery_Find(arena, query, "error", &error);
   OAuthQuery_Find(arena, query, "error_description", &errorDescription);
 
-  // A denial carries no state to verify; it ends the attempt but grants nothing.
+  // Denials may omit state; if state is present it must match.
   if (error.Length) {
+    if (hasState && !StrView_Eq(state, expectedState)) {
+      result.Status = OAuthCallbackStatus::StateMismatch;
+      return result;
+    }
     result.Status = OAuthCallbackStatus::Denied;
     result.Error = errorDescription.Length ? errorDescription : error;
     return result;

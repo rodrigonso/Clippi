@@ -1,6 +1,10 @@
 #include <curl/curl.h>
 #include <stdlib.h>
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 #include "base/str.h"
 #include "base/thread.h"
 #include "net/http.h"
@@ -10,7 +14,18 @@ namespace {
 // Reuse one serialized easy handle to retain connection, DNS, and TLS caches.
 CURL* g_curl;
 Mutex g_lock;
-bool g_initialized;
+// 0 = uninitialized, 1 = transitioning, 2 = ready.
+volatile i32 g_initState;
+
+bool CasState(volatile i32* target, i32 expected, i32 desired) {
+#if defined(_WIN32)
+  return InterlockedCompareExchange((volatile LONG*)target, (LONG)desired,
+                                    (LONG)expected) == (LONG)expected;
+#else
+  return __atomic_compare_exchange_n(target, &expected, desired, false,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+#endif
+}
 
 StrView Trim(StrView s) {
   while (s.Length && (s.Data[0] == ' ' || s.Data[0] == '\t')) {
@@ -146,30 +161,59 @@ void HttpRetryMeta_ParseHeaderLine(HttpRetryMeta* meta, StrView line) {
   } else if (StrView_EqInsensitiveAscii(name, SVL("retry-after"))) {
     if (meta->RetryAfterMs < 0) {  // retry-after-ms already claimed priority
       u64 secs;
-      if (ParseU64(value, &secs))
+      if (ParseU64(value, &secs)) {
         meta->RetryAfterMs =
             secs > (u64)INT64_MAX / 1000 ? INT64_MAX : (i64)(secs * 1000);
+      } else if (value.Length > 0 && value.Length < 64) {
+        char dateBuf[64];
+        memcpy(dateBuf, value.Data, value.Length);
+        dateBuf[value.Length] = '\0';
+        time_t target = curl_getdate(dateBuf, nullptr);
+        if (target != (time_t)-1) {
+          u64 nowSec = NowMillis() / 1000ull;
+          u64 delta = (u64)target > nowSec ? (u64)target - nowSec : 0;
+          meta->RetryAfterMs =
+              delta > (u64)INT64_MAX / 1000 ? INT64_MAX : (i64)(delta * 1000);
+        }
+      }
     }
   }
 }
 
 void Http_GlobalInit() {
-  if (g_initialized) return;
-  curl_global_init(CURL_GLOBAL_DEFAULT);
-  Mutex_Init(&g_lock);
-  g_curl = curl_easy_init();
-  g_initialized = true;
+  for (;;) {
+    i32 state = Atomic_LoadI32(&g_initState);
+    if (state == 2) return;
+    if (state == 0 && CasState(&g_initState, 0, 1)) {
+      if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+        Atomic_StoreI32(&g_initState, 0);
+        return;
+      }
+      Mutex_Init(&g_lock);
+      g_curl = curl_easy_init();
+      Atomic_StoreI32(&g_initState, 2);
+      return;
+    }
+    Sleep_Ms(1);
+  }
 }
 
 void Http_GlobalShutdown() {
-  if (!g_initialized) return;
-  if (g_curl) {
-    curl_easy_cleanup(g_curl);
-    g_curl = nullptr;
+  for (;;) {
+    i32 state = Atomic_LoadI32(&g_initState);
+    if (state == 0) return;
+    if (state == 2 && CasState(&g_initState, 2, 1)) {
+      if (g_curl) {
+        curl_easy_cleanup(g_curl);
+        g_curl = nullptr;
+      }
+      Mutex_Destroy(&g_lock);
+      curl_global_cleanup();
+      Atomic_StoreI32(&g_initState, 0);
+      return;
+    }
+    Sleep_Ms(1);
   }
-  Mutex_Destroy(&g_lock);
-  curl_global_cleanup();
-  g_initialized = false;
 }
 
 HttpResult Http_Stream(Arena* arena, const HttpRequest* req, HttpStreamSink sink, volatile i32* abort) {

@@ -1,5 +1,11 @@
 #include "auth/store.h"
 
+#if defined(_WIN32)
+#include <windows.h>
+#include <aclapi.h>
+#include "base/win32_utf8.h"
+#endif
+
 #include "base/array.h"
 #include "base/config_file.h"
 #include "base/sysinfo.h"
@@ -135,6 +141,39 @@ bool LoadEntries(Arena* a, StrView path, Array<Entry>* entries) {
   return true;
 }
 
+#if defined(_WIN32)
+void RestrictFileToCurrentUser(StrView path) {
+  wchar_t native[4096];
+  if (!Win32_Path(path, native, 4096)) return;
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return;
+  DWORD size = 0;
+  GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+  if (size > 0 && size <= 1024) {
+    alignas(TOKEN_USER) byte buffer[1024];
+    if (GetTokenInformation(token, TokenUser, buffer, size, &size)) {
+      TOKEN_USER* user = (TOKEN_USER*)buffer;
+      EXPLICIT_ACCESSW ea = {};
+      ea.grfAccessPermissions = GENERIC_ALL;
+      ea.grfAccessMode = SET_ACCESS;
+      ea.grfInheritance = NO_INHERITANCE;
+      ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+      ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+      ea.Trustee.ptstrName = (LPWSTR)user->User.Sid;
+      PACL acl = nullptr;
+      if (SetEntriesInAclW(1, &ea, nullptr, &acl) == ERROR_SUCCESS && acl) {
+        SetNamedSecurityInfoW(native, SE_FILE_OBJECT,
+                              DACL_SECURITY_INFORMATION |
+                                  PROTECTED_DACL_SECURITY_INFORMATION,
+                              nullptr, nullptr, acl, nullptr);
+        LocalFree(acl);
+      }
+    }
+  }
+  CloseHandle(token);
+}
+#endif
+
 bool WriteEntries(Arena* a, StrView path, const Array<Entry>* entries) {
   StrBuf out = StrBuf_Make(a, 512);
   StrBuf_AppendChar(&out, '{');
@@ -146,7 +185,11 @@ bool WriteEntries(Arena* a, StrView path, const Array<Entry>* entries) {
   }
   StrBuf_AppendChar(&out, '}');
 
-  return ConfigFile_WriteAtomic(a, path, StrBuf_View(&out));
+  if (!ConfigFile_WriteAtomic(a, path, StrBuf_View(&out))) return false;
+#if defined(_WIN32)
+  RestrictFileToCurrentUser(path);
+#endif
+  return true;
 }
 
 }

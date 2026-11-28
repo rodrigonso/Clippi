@@ -88,7 +88,7 @@ void TestFrontmatter(Arena* scratch) {
 
   Skill hidden = ParseOne(scratch, "/root/h/SKILL.md",
                           "---\nname: hidden-skill\ndescription: User only\n"
-                          "disable-model-invocation: true\n---\nBody",
+                          "disable-model-invocation: \"true\" # inline comment\n---\nBody",
                           &ok, &warnings);
   CHECK_ALL(ok, hidden.DisableModelInvocation);
 
