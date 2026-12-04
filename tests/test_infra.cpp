@@ -6,8 +6,6 @@
 #include "base/str.h"
 #include "base/thread.h"
 #include "check.h"
-#include "tools/diff.h"
-#include "tools/filelock.h"
 #include "tools/fs.h"
 #include "tools/glob.h"
 #include "tools/truncate.h"
@@ -76,53 +74,6 @@ static void TestGlob() {
   }
   pattern[160] = 'b';
   CHECK(!Glob_MatchChecked(SV(pattern), SV(path), false, &matched));
-}
-
-static void TestDiff(Arena* a) {
-  DiffResult d = Diff_Make(a, SVL("f.txt"), SVL("a\nb\nc\n"), SVL("a\nB\nc\n"), 4);
-  CHECK_ALL(d.FirstChangedLine == 2, StrView_Contains(d.Patch, "-b"),
-            StrView_Contains(d.Patch, "+B"));
-
-  DiffResult same = Diff_Make(a, SVL("f.txt"), SVL("x\n"), SVL("x\n"), 4);
-  CHECK(same.FirstChangedLine == -1);
-
-  DiffResult noPatch =
-      Diff_Make(a, SVL("f.txt"), SVL("a\nb\nc\n"), SVL("a\nB\nc\n"), 4, false);
-  CHECK_ALL(noPatch.FirstChangedLine == 2, noPatch.Patch.Length == 0,
-            StrView_Contains(noPatch.Display, "+2 B"));
-
-  // Large localized edit (4000 lines) and full rewrite exceeding DP cap both stay bounded.
-  StrBuf oldBig = StrBuf_Make(a, 40000);
-  StrBuf newBig = StrBuf_Make(a, 40000);
-  for (u32 i = 0; i < 4000; i++) {
-    StrBuf_AppendCStr(&oldBig, "same ");
-    StrBuf_AppendU64(&oldBig, i);
-    StrBuf_AppendChar(&oldBig, '\n');
-    StrBuf_AppendCStr(&newBig, i == 2000 ? "changed " : "same ");
-    StrBuf_AppendU64(&newBig, i);
-    StrBuf_AppendChar(&newBig, '\n');
-  }
-  DiffResult localized =
-      Diff_Make(a, SVL("big.txt"), StrBuf_View(&oldBig), StrBuf_View(&newBig), 2, false);
-  CHECK_ALL(localized.FirstChangedLine == 2001,
-            StrView_Contains(localized.Display, "-2001 same 2000"),
-            StrView_Contains(localized.Display, "+2001 changed 2000"));
-
-  StrBuf oldRewrite = StrBuf_Make(a, 30000);
-  StrBuf newRewrite = StrBuf_Make(a, 30000);
-  for (u32 i = 0; i < 2500; i++) {
-    StrBuf_AppendCStr(&oldRewrite, "old ");
-    StrBuf_AppendU64(&oldRewrite, i);
-    StrBuf_AppendChar(&oldRewrite, '\n');
-    StrBuf_AppendCStr(&newRewrite, "new ");
-    StrBuf_AppendU64(&newRewrite, i);
-    StrBuf_AppendChar(&newRewrite, '\n');
-  }
-  DiffResult rewrite = Diff_Make(a, SVL("rw.txt"), StrBuf_View(&oldRewrite),
-                                 StrBuf_View(&newRewrite), 2, false);
-  CHECK_ALL(rewrite.FirstChangedLine == 1,
-            StrView_Contains(rewrite.Display, "-1    old 0"),
-            StrView_Contains(rewrite.Display, "+1    new 0"));
 }
 
 static void TestTruncate(Arena* a) {
@@ -256,251 +207,12 @@ static void TestIgnoreRules(Arena* a, StrView root) {
             !Fs_IsIgnored(&rules, SVL("sub/deep/keep.tmp"), false));
 }
 
-struct InfraWalk {
-  Arena* Mem;
-  Array<StrView> Paths;
-  volatile i32* Cancel;
-  bool Stop;
-  bool RemoveDirectory;
-};
-
-static bool Infra_Visit(void* user, StrView abs, StrView rel, const FsEntry& entry) {
-  InfraWalk* state = (InfraWalk*)user;
-  Array_Push(&state->Paths, StrView_Dup(state->Mem, rel));
-  if (state->Cancel) *state->Cancel = 1;
-  if (state->RemoveDirectory && entry.IsDir)
-    CHECK(Infra_RemoveDir(StrView_DupCStr(state->Mem, abs)) == 0);
-  return !state->Stop;
-}
-
-static bool Infra_Has(const InfraWalk& state, StrView path) {
-  for (u32 i = 0; i < state.Paths.Count; i++)
-    if (StrView_Eq(state.Paths.Data[i], path)) return true;
-  return false;
-}
-
-static void TestCheckedWalk(Arena* a, StrView root) {
-  Infra_Write(a, root, SVL(".git"), SVL("gitdir: elsewhere\n"));
-  Infra_Write(a, root, SVL(".gitignore"), SVL(
-      "*.log\n!keep.log\nblocked/\n!blocked/keep.txt\nanchor/file.txt\n"
-      "parent-only.txt\n!priority.txt\n!nested/priority.txt\n"));
-  Infra_Write(a, root, SVL(".ignore"), SVL("priority.txt\n!rescue.log\n!cross.log\n"));
-  Infra_Write(a, root, SVL("nested/.gitignore"),
-              SVL("/local.txt\ninner/item?.[ch]\ncross.log\n"));
-  Infra_Write(a, root, SVL("nested/.ignore"), SVL("!priority.txt\n"));
-  struct WalkCase {
-    StrView Path;
-    bool Included;
-  };
-  WalkCase files[] = {
-      {SVL("keep.log"), true}, {SVL("hidden.log"), false},
-      {SVL("rescue.log"), true}, {SVL("priority.txt"), false},
-      {SVL("blocked/keep.txt"), false}, {SVL("anchor/file.txt"), false},
-      {SVL("other/anchor/file.txt"), true}, {SVL("nested/cross.log"), true},
-      {SVL("nested/priority.txt"), true}, {SVL("nested/local.txt"), false},
-      {SVL("nested/deep/local.txt"), true}, {SVL("nested/inner/item1.c"), false},
-      {SVL("nested/deep/inner/item1.c"), true}, {SVL("nested/parent-only.txt"), false},
-      {SVL("nested/anchor/file.txt"), true}, {SVL("sibling/local.txt"), true},
-  };
-  for (const WalkCase& file : files) Infra_Write(a, root, file.Path);
-  CHECK_ALL(Fs_Stat(Fs_Join(a, root, SVL("keep.log"))).IsRegular,
-            !Fs_Stat(root).IsRegular);
-  FsWalkOptions opts = {};
-  opts.RespectGitignore = true;
-  opts.RespectIgnoreFiles = true;
-  opts.SkipLinks = true;
-  opts.LoadParentIgnores = true;
-  InfraWalk state = {};
-  state.Mem = a;
-  state.Paths = Array_Make<StrView>(a);
-  StrBuf err = StrBuf_Make(a);
-  CHECK(Fs_WalkChecked(a, root, opts, Infra_Visit, &state, &err));
-  CHECK(err.Length == 0);
-  for (const WalkCase& file : files) CHECK(Infra_Has(state, file.Path) == file.Included);
-  CHECK(!Infra_Has(state, SVL(".git")));
-
-  Array_Clear(&state.Paths);
-  StrView nested = Fs_Join(a, root, SVL("nested"));
-  CHECK(Fs_WalkChecked(a, nested, opts, Infra_Visit, &state, &err));
-  CHECK_ALL(!Infra_Has(state, SVL("parent-only.txt")), Infra_Has(state, SVL("cross.log")),
-            Infra_Has(state, SVL("priority.txt")), Infra_Has(state, SVL("anchor/file.txt")),
-            !Infra_Has(state, SVL("local.txt")), Infra_Has(state, SVL("deep/local.txt")));
-  opts.LoadParentIgnores = false;
-  Array_Clear(&state.Paths);
-  CHECK(Fs_WalkChecked(a, nested, opts, Infra_Visit, &state, &err));
-  CHECK_ALL(Infra_Has(state, SVL("parent-only.txt")), !Infra_Has(state, SVL("cross.log")));
-  opts.LoadParentIgnores = true;
-  Array_Clear(&state.Paths);
-  CHECK(Fs_WalkChecked(a, Fs_Join(a, root, SVL("blocked")), opts, Infra_Visit, &state, &err));
-  CHECK(state.Paths.Count == 0);
-
-  Infra_Write(a, root, SVL("nested/.git"));
-  Array_Clear(&state.Paths);
-  CHECK(Fs_WalkChecked(a, nested, opts, Infra_Visit, &state, &err));
-  CHECK_ALL(Infra_Has(state, SVL("parent-only.txt")), !Infra_Has(state, SVL("cross.log")),
-            !Infra_Has(state, SVL(".git")));
-
-  CHECK(remove(StrView_DupCStr(a, Fs_Join(a, root, SVL(".git")))) == 0);
-  Infra_Write(a, root, SVL(".git/config"));
-  opts.IncludeDirs = true;
-  Array_Clear(&state.Paths);
-  CHECK(Fs_WalkChecked(a, root, opts, Infra_Visit, &state, &err));
-  CHECK_ALL(!Infra_Has(state, SVL(".git")), !Infra_Has(state, SVL(".git/config")));
-
-  volatile i32 abort = 1;
-  opts.Abort = &abort;
-  Array_Clear(&state.Paths);
-  CHECK(!Fs_WalkChecked(a, root, opts, Infra_Visit, &state, &err));
-  CHECK_ALL(state.Paths.Count == 0, StrView_Contains(StrBuf_View(&err), "cancelled"));
-  abort = 0;
-  state.Cancel = &abort;
-  StrBuf_Clear(&err);
-  CHECK(!Fs_WalkChecked(a, root, opts, Infra_Visit, &state, &err));
-  CHECK_ALL(state.Paths.Count == 1, StrView_Contains(StrBuf_View(&err), "cancelled"));
-  opts.Abort = nullptr;
-  state.Cancel = nullptr;
-  state.Stop = true;
-  Array_Clear(&state.Paths);
-  StrBuf_Clear(&err);
-  CHECK(Fs_WalkChecked(a, root, opts, Infra_Visit, &state, &err));
-  CHECK_ALL(state.Paths.Count == 1, err.Length == 0);
-  state.Stop = false;
-
-  StrBuf_Clear(&err);
-  CHECK(!Fs_WalkChecked(a, Fs_Join(a, root, SVL("missing")), opts, Infra_Visit, &state, &err));
-  CHECK(err.Length != 0);
-  StrBuf_Clear(&err);
-  CHECK(!Fs_WalkChecked(a, Fs_Join(a, root, SVL("keep.log")), opts, Infra_Visit, &state, &err));
-  CHECK(err.Length != 0);
-  StrView io = Fs_Join(a, root, SVL("io"));
-  CHECK(Fs_MkdirP(a, Fs_Join(a, io, SVL("vanish"))));
-  opts = FsWalkOptions{};
-  opts.IncludeDirs = true;
-  state.RemoveDirectory = true;
-  StrBuf_Clear(&err);
-  CHECK(!Fs_WalkChecked(a, io, opts, Infra_Visit, &state, &err));
-  CHECK(StrView_Contains(StrBuf_View(&err), "directory"));
-  state.RemoveDirectory = false;
-
-  CHECK(Fs_MkdirP(a, Fs_Join(a, io, SVL(".gitignore"))));
-  opts.RespectGitignore = true;
-  StrBuf_Clear(&err);
-  CHECK(!Fs_WalkChecked(a, io, opts, Infra_Visit, &state, &err));
-  CHECK(StrView_Contains(StrBuf_View(&err), "not a regular file"));
-  CHECK(Infra_RemoveDir(StrView_DupCStr(a, Fs_Join(a, io, SVL(".gitignore")))) == 0);
-  StrBuf pattern = StrBuf_Make(a);
-  StrBuf filename = StrBuf_Make(a);
-  for (u32 i = 0; i < 80; i++) {
-    StrBuf_AppendCStr(&pattern, "*a");
-    StrBuf_AppendChar(&filename, 'a');
-  }
-  StrBuf_AppendChar(&pattern, 'b');
-  Infra_Write(a, io, SVL(".gitignore"), StrBuf_View(&pattern));
-  Infra_Write(a, io, StrBuf_View(&filename));
-  StrBuf_Clear(&err);
-  CHECK(!Fs_WalkChecked(a, io, opts, Infra_Visit, &state, &err));
-  CHECK(StrView_Contains(StrBuf_View(&err), "complexity limit"));
-
-  StrBuf longPath = StrBuf_Make(a, 4102);
-  for (u32 i = 0; i < 4100; i++) StrBuf_AppendChar(&longPath, 'a');
-  StrBuf_Clear(&err);
-  CHECK(!Fs_WalkChecked(a, StrBuf_View(&longPath), opts, Infra_Visit, &state, &err));
-  CHECK(StrView_Contains(StrBuf_View(&err), "overlong"));
-}
-
-#if !defined(_WIN32)
-static void TestWalkSpecialFiles(Arena* a, StrView root) {
-  Infra_Write(a, root, SVL("regular.txt"));
-  StrView pipe = Fs_Join(a, root, SVL("pipe"));
-  CHECK(mkfifo(StrView_DupCStr(a, pipe), 0600) == 0);
-  StrView loop = Fs_Join(a, root, SVL("loop"));
-  StrView link = Fs_Join(a, root, SVL("link"));
-  CHECK(symlink(".", StrView_DupCStr(a, loop)) == 0);
-  CHECK(symlink("regular.txt", StrView_DupCStr(a, link)) == 0);
-  CHECK_ALL(!Fs_Stat(pipe).IsRegular, Fs_Stat(link).IsRegular, Fs_Stat(loop).IsDir);
-  bool ok = false;
-  Array<FsEntry> entries = Fs_ListDir(a, root, &ok);
-  CHECK_ALL(ok, entries.Count == 4);
-  for (u32 i = 0; i < entries.Count; i++) {
-    const FsEntry& e = entries.Data[i];
-    if (StrView_Eq(e.Name, SVL("pipe"))) CHECK_ALL(!e.IsRegular, !e.IsDir, !e.IsSymlink);
-    if (StrView_Eq(e.Name, SVL("link")) || StrView_Eq(e.Name, SVL("loop")))
-      CHECK_ALL(e.IsSymlink, !e.IsRegular);
-    if (StrView_Eq(e.Name, SVL("regular.txt"))) CHECK_ALL(e.IsRegular, !e.IsSymlink);
-  }
-  InfraWalk state = {};
-  state.Mem = a;
-  state.Paths = Array_Make<StrView>(a);
-  FsWalkOptions opts = {};
-  StrBuf err = StrBuf_Make(a);
-  CHECK(Fs_WalkChecked(a, root, opts, Infra_Visit, &state, &err));
-  CHECK(state.Paths.Count == 4);
-  Array_Clear(&state.Paths);
-  opts.SkipLinks = true;
-  CHECK(Fs_WalkChecked(a, root, opts, Infra_Visit, &state, &err));
-  CHECK_ALL(state.Paths.Count == 2, !Infra_Has(state, SVL("loop")), !Infra_Has(state, SVL("link")));
-  Infra_Write(a, root, SVL(".ignore"), SVL("ignored\n"));
-  const char* ignore = StrView_DupCStr(a, Fs_Join(a, root, SVL(".ignore")));
-  if (geteuid() != 0) {
-    CHECK(chmod(ignore, 0000) == 0);
-    opts.RespectIgnoreFiles = true;
-    StrBuf_Clear(&err);
-    CHECK(!Fs_WalkChecked(a, root, opts, Infra_Visit, &state, &err));
-    CHECK(err.Length != 0);
-    CHECK(chmod(ignore, 0600) == 0);
-  }
-  StrView deep = root;
-  for (u32 i = 0; i < 129; i++) {
-    deep = Fs_Join(a, deep, SVL("d"));
-    CHECK(Fs_MkdirP(a, deep));
-  }
-  StrBuf_Clear(&err);
-  CHECK(!Fs_WalkChecked(a, root, opts, Infra_Visit, &state, &err));
-  CHECK(StrView_Contains(StrBuf_View(&err), "depth limit"));
-}
-#endif
-
-static void TestFilesystemTraversal(Arena* a) {
+static void TestIgnoreFiles(Arena* a) {
   StrBuf root = StrBuf_Make(a);
-  StrBuf_AppendCStr(&root, "out/clippi-infra-walk-");
+  StrBuf_AppendCStr(&root, "out/clippi-infra-ignore-");
   StrBuf_AppendU64(&root, MonotonicMillis());
-  StrView rules = Fs_Join(a, StrBuf_View(&root), SVL("rules"));
-  TestIgnoreRules(a, rules);
-  TestCheckedWalk(a, Fs_Join(a, StrBuf_View(&root), SVL("walk")));
-#if !defined(_WIN32)
-  TestWalkSpecialFiles(a, Fs_Join(a, StrBuf_View(&root), SVL("special")));
-#endif
+  TestIgnoreRules(a, StrBuf_View(&root));
   Infra_RemoveTree(a, StrBuf_View(&root));
-}
-
-struct FileLockContender {
-  volatile i32 Acquired;
-};
-
-static void FileLock_AcquireOtherCase(void* user) {
-  FileLockToken token = FileLock_Acquire(SVL("LockPath\\Case/FOO.cpp"));
-  Atomic_StoreI32(&((FileLockContender*)user)->Acquired, 1);
-  FileLock_Release(token);
-}
-
-static void TestFileLock() {
-  FileLock_Init();
-  FileLockToken t1 = FileLock_Acquire(SVL("lockpath/one"));
-  FileLock_Release(t1);
-  FileLockToken t2 = FileLock_Acquire(SVL("lockpath/one"));
-  FileLock_Release(t2);
-  FileLockToken t3 = FileLock_Acquire(SVL("lockpath/two"));
-  FileLock_Release(t3);
-
-  FileLockToken held = FileLock_Acquire(SVL("lockpath/case/foo.cpp"));
-  FileLockContender contender = {0};
-  Thread thread = {};
-  CHECK(Thread_Start(&thread, FileLock_AcquireOtherCase, &contender));
-  Sleep_Ms(100);
-  CHECK(!Atomic_LoadI32(&contender.Acquired));
-  FileLock_Release(held);
-  Thread_Join(&thread);
-  CHECK(Atomic_LoadI32(&contender.Acquired));
 }
 
 static void TestProcessFileLockProbe(Arena* a) {
@@ -524,11 +236,9 @@ static void TestProcessFileLockProbe(Arena* a) {
 void TestInfra() {
   Arena a = ArenaCreate();
   TestGlob();
-  TestDiff(&a);
   TestTruncate(&a);
   TestFsPaths(&a);
-  TestFilesystemTraversal(&a);
-  TestFileLock();
+  TestIgnoreFiles(&a);
   TestProcessFileLockProbe(&a);
   ArenaRelease(&a);
 }

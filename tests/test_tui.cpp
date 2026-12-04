@@ -392,10 +392,10 @@ StrView RepeatText(Arena* arena, StrView part, u32 count) {
   return StrView{data, length};
 }
 
-StrView LargeReadArgs(Arena* arena) {
+StrView LargeShellArgs(Arena* arena) {
   StrView padding = RepeatText(arena, SVL("x"), 320u << 10);
   StrBuf args = StrBuf_Make(arena, padding.Length + 64);
-  StrBuf_AppendCStr(&args, "{\"path\":\"owned.txt\",\"padding\":\"");
+  StrBuf_AppendCStr(&args, "{\"command\":\"owned.txt\",\"padding\":\"");
   StrBuf_Append(&args, padding);
   StrBuf_AppendCStr(&args, "\"}");
   return StrBuf_View(&args);
@@ -403,7 +403,7 @@ StrView LargeReadArgs(Arena* arena) {
 
 void TestToolPayloadOwnership(Arena* outer) {
   Arena input = ArenaCreate();
-  StrView args = LargeReadArgs(&input);
+  StrView args = LargeShellArgs(&input);
   StrView result = RepeatText(&input, SVL("line\n"), 65536);
   Tui t;
   InitHeadlessTui(&t, outer, false);
@@ -411,10 +411,10 @@ void TestToolPayloadOwnership(Arena* outer) {
   usize committed = t.SessionMem.Committed;
   for (u32 i = 0; i < 16; i++) {
     StrBuf id = StrBuf_Make(&input, 32);
-    StrBuf_AppendCStr(&id, "large-read-");
+    StrBuf_AppendCStr(&id, "large-shell-");
     StrBuf_AppendU64(&id, i);
     usize beforeQueue = t.SessionMem.Used;
-    Tui_ToolStarted(&t, StrBuf_View(&id), SVL("read"), args);
+    Tui_ToolStarted(&t, StrBuf_View(&id), SVL("shell"), args);
     Tui_ToolEnded(&t, StrBuf_View(&id), result, false);
     CHECK(t.SessionMem.Used == beforeQueue);
     CHECK_ALL(t.DisplayFirst != nullptr, t.DisplayLast != t.DisplayFirst);
@@ -424,7 +424,7 @@ void TestToolPayloadOwnership(Arena* outer) {
     ToolEntry& tool = t.Model.Entries.Data[i].Tool;
     CHECK_ALL(tool.Done, !tool.Error,
               StrView_Eq(StrBuf_View(&tool.View.Detail), SVL("owned.txt")),
-              StrView_Eq(StrBuf_View(&tool.View.Outcome), SVL("65536 lines")),
+              StrView_Eq(StrBuf_View(&tool.View.Outcome), SVL("exit 0 \xc2\xb7 65536 lines")),
               StrView_Eq(StrBuf_View(&tool.Preview), StrView{result.Data, 1500}));
   }
   CHECK_ALL(t.SessionMem.Used <= baseline + (128u << 10),
@@ -451,13 +451,13 @@ void TestDisplayBatchOwnership(Arena* outer) {
   CHECK(DisplayStorageIdle(&t));
   CHECK(Tui_ClearSession(&t));
 
-  StrView args = LargeReadArgs(&input);
+  StrView args = LargeShellArgs(&input);
   StrView body = RepeatText(&input, SVL("stream \xc3\xa9 "), 128);
   auto enqueue = [&](u32 number) {
     StrBuf id = StrBuf_Make(&input, 32);
     StrBuf_AppendCStr(&id, "continuous-");
     StrBuf_AppendU64(&id, number);
-    Tui_ToolStarted(&t, StrBuf_View(&id), SVL("read"), args);
+    Tui_ToolStarted(&t, StrBuf_View(&id), SVL("shell"), args);
     Tui_ToolEnded(&t, StrBuf_View(&id), SVL("one line"), false);
     Tui_AppendAssistantText(&t, body);
     Tui_AssistantMessageEnded(&t, StopReason::Stop, Usage{}, {});
@@ -475,7 +475,7 @@ void TestDisplayBatchOwnership(Arena* outer) {
     }
     CHECK_ALL(t.Model.Entries.Count == targetEntries,
               t.State == TuiState::Tool,
-              StrView_Eq(t.StateTool.Text, SVL("read")));
+              StrView_Eq(t.StateTool.Text, SVL("shell")));
     usize used = 0;
     usize committed = 0;
     for (const TuiDisplayBatch* batch = t.DisplayFirst; batch; batch = batch->Next) {
@@ -490,7 +490,7 @@ void TestDisplayBatchOwnership(Arena* outer) {
       CHECK_ALL(spare->Used <= (64u << 10), spare->Committed <= (64u << 10),
                 !t.DisplaySpare->Next, !t.DisplaySpare->Count);
       memset(spare->Base + spare->Used, 0xa5, spare->Committed - spare->Used);
-      CHECK(StrView_Eq(t.StateTool.Text, SVL("read")));
+      CHECK(StrView_Eq(t.StateTool.Text, SVL("shell")));
     }
     enqueue(turn + 2);
   }
@@ -725,7 +725,7 @@ void TestTransientStatusOwnership(Arena* outer) {
 
 void TestHydrationPayloadOwnership(Arena* outer) {
   Arena input = ArenaCreate();
-  StrView args = LargeReadArgs(&input);
+  StrView args = LargeShellArgs(&input);
   StrView resultPart = RepeatText(&input, SVL("line\n"), 40000);
   StrView userPart = RepeatText(&input, SVL("user "), 14000);
   for (u32 multipart = 0; multipart < 2; multipart++) {
@@ -749,9 +749,9 @@ void TestHydrationPayloadOwnership(Arena* outer) {
       StrBuf_AppendCStr(&id, "hydrated-");
       StrBuf_AppendU64(&id, i);
       Message call = Message_AssistantEmpty(&input);
-      Array_Push(&call.Content, Content_ToolCall(StrBuf_View(&id), SVL("read"), args));
+      Array_Push(&call.Content, Content_ToolCall(StrBuf_View(&id), SVL("shell"), args));
       Array_Push(&messages, call);
-      Message result = Message_ToolResult(&input, StrBuf_View(&id), SVL("read"),
+      Message result = Message_ToolResult(&input, StrBuf_View(&id), SVL("shell"),
                                          resultPart, false);
       Array_Push(&result.Content, Content_Text(resultPart));
       Array_Push(&messages, result);
@@ -767,7 +767,7 @@ void TestHydrationPayloadOwnership(Arena* outer) {
       ToolEntry& tool = t.Model.Entries.Data[i].Tool;
       CHECK_ALL(t.Model.Entries.Data[i].Kind == EntryKind::Tool, tool.Done, !tool.Error,
                 StrView_Eq(StrBuf_View(&tool.View.Detail), SVL("owned.txt")),
-                StrView_Eq(StrBuf_View(&tool.View.Outcome), SVL("80001 lines")),
+                StrView_Eq(StrBuf_View(&tool.View.Outcome), SVL("exit 0 \xc2\xb7 80001 lines")),
                 StrView_Eq(StrBuf_View(&tool.Preview), StrView{resultPart.Data, 1500}));
     }
     usize rowStorage = (usize)2 * t.Model.Lines.Capacity * sizeof(SpanLine);
@@ -1504,17 +1504,10 @@ void TestTui() {
 
   ev = {};
   ev.Kind = AgentHarnessEventKind::TransientTurnEnd;
-  ev.Turn.Kind = AgentTurnKind::Compaction;
-  ev.Turn.Outcome = AgentTurnOutcome::Failed;
-  TuiBridge_HarnessEvent(&t, &ev);
-  CHECK(t.ContextTokens == 27);
   ev.Turn.Kind = AgentTurnKind::Run;
   ev.Turn.Outcome = AgentTurnOutcome::Succeeded;
   TuiBridge_HarnessEvent(&t, &ev);
   CHECK(t.ContextTokens == 27);
-  ev.Turn.Kind = AgentTurnKind::Compaction;
-  TuiBridge_HarnessEvent(&t, &ev);
-  CHECK(t.ContextTokens == 0);
 
   ev = {};
   ev.Kind = AgentHarnessEventKind::TransientAgentEnd;

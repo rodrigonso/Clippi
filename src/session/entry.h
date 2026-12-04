@@ -16,7 +16,6 @@ enum class SessionRecordKind : u8 {
   Model,
   Thinking,
   Tools,
-  Compaction,
   BranchLabel,
   SessionName,
   Leaf,
@@ -51,20 +50,6 @@ struct ToolsEntryData {
   Array<StrView> ToolNames;
 };
 
-struct CompactionEntryData {
-  DurableId ParentId;
-  // Inclusive span on ParentId's ancestry; may overlap earlier compactions.
-  DurableId BaseEntryId;
-  DurableId ThroughEntryId;
-  DurableId SourceHeadId;
-  Message Summary;
-  bool HasUsage;
-  Usage Use;
-  // Sorted, deduplicated, cumulative; a modified path is never in ReadFiles.
-  Array<StrView> ReadFiles;
-  Array<StrView> ModifiedFiles;
-};
-
 struct BranchLabelEntryData {
   DurableId ParentId;
   StrView Label;
@@ -93,7 +78,6 @@ struct SessionRecord {
     ModelEntryData ModelEntry;
     ThinkingEntryData ThinkingEntry;
     ToolsEntryData ToolsEntry;
-    CompactionEntryData CompactionEntry;
     BranchLabelEntryData BranchLabelEntry;
     SessionNameEntryData SessionNameEntry;
     LeafEntryData LeafEntry;

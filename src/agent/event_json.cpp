@@ -4,8 +4,8 @@
 
 namespace {
 
-StrView TurnKindName(AgentTurnKind kind) {
-  return kind == AgentTurnKind::Compaction ? SVL("compaction") : SVL("run");
+StrView TurnKindName(AgentTurnKind) {
+  return SVL("run");
 }
 
 StrView OutcomeName(AgentTurnOutcome outcome) {

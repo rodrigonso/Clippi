@@ -13,7 +13,6 @@ const notices = [
   'share/clippi/licenses/clippi/LICENSE',
   'share/clippi/licenses/pi/LICENSE',
   'share/clippi/licenses/curl/COPYING',
-  'share/clippi/licenses/pcre2/LICENCE.md',
 ];
 
 function readNonempty(file) {
@@ -118,7 +117,7 @@ function verifyExtracted(prefix, source, version, platform) {
   const [os, arch] = platform.split('-');
   assert.equal(metadata.split(/\r?\n/)[0], `Clippi ${version} - ${os} ${arch}`);
   for (const text of ['libcurl 8.11.1 is statically linked',
-    'PCRE2 10.48 (8-bit) is statically linked', 'unsigned', 'corruption, not publisher identity',
+    'unsigned', 'corruption, not publisher identity',
     os === 'Windows' ? 'native Schannel' : 'native SecureTransport']) {
     assert(metadata.includes(text), `Missing distribution metadata: ${text}`);
   }

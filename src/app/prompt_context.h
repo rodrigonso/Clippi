@@ -40,8 +40,10 @@ struct PromptContextOptions {
   u32 PromptTemplatePathCount;
   const StrView* SettingsPromptTemplatePaths;
   u32 SettingsPromptTemplatePathCount;
-  // Empty disables memory, leaving the prompt byte-identical.
+  // Empty disables memory.
   StrView MemoryStore;
+  // Optional path to editable working context file described in the default prompt.
+  StrView ContextPath;
 };
 
 struct PromptContext {

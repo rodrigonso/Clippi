@@ -38,7 +38,7 @@ SessionResult SessionReducer_Ancestry(const SessionReduction* reduction, Arena* 
 SessionResult SessionReducer_Context(Arena* arena, const SessionReduction* reduction,
                                      DurableId headId, Array<Message>* outMessages);
 
-// Compactions appended after `throughId` still apply; unset means whole branch.
+// Unset `throughId` means the whole branch.
 SessionResult SessionReducer_ContextThrough(Arena* arena, const SessionReduction* reduction,
                                             DurableId headId, DurableId throughId,
                                             Array<Message>* outMessages);

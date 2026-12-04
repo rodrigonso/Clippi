@@ -387,21 +387,6 @@ void WriteStringArray(StrBuf* out, const Array<StrView>* values) {
   StrBuf_AppendChar(out, ']');
 }
 
-// A missing key yields an empty array so older records stay readable.
-bool ReadOptionalStringArray(Arena* arena, const JsonValue* payload, const char* key,
-                             Array<StrView>* out) {
-  *out = Array_Make<StrView>(arena, 1);
-  JsonValue* values = Json_Get(payload, key);
-  if (!values) return true;
-  if (!Json_IsArray(values)) return false;
-  if (values->Count) *out = Array_Make<StrView>(arena, values->Count);
-  for (u32 i = 0; i < values->Count; i++) {
-    if (!Json_IsString(values->Items[i]) || values->Items[i]->Str.Length == 0) return false;
-    Array_Push(out, values->Items[i]->Str);
-  }
-  return true;
-}
-
 void WritePayload(StrBuf* out, const SessionRecord* record) {
   JsonWriter w;
   JsonWrite_Begin(&w, out);
@@ -431,26 +416,6 @@ void WritePayload(StrBuf* out, const SessionRecord* record) {
       WriteId(&w, "parentId", record->ToolsEntry.ParentId);
       JsonWrite_Key(&w, "toolNames");
       WriteStringArray(out, &record->ToolsEntry.ToolNames);
-      break;
-    case SessionRecordKind::Compaction:
-      WriteId(&w, "parentId", record->CompactionEntry.ParentId);
-      WriteId(&w, "baseEntryId", record->CompactionEntry.BaseEntryId);
-      WriteId(&w, "throughEntryId", record->CompactionEntry.ThroughEntryId);
-      WriteId(&w, "sourceHeadId", record->CompactionEntry.SourceHeadId);
-      JsonWrite_Key(&w, "summary");
-      WriteMessage(out, &record->CompactionEntry.Summary);
-      if (record->CompactionEntry.HasUsage) {
-        JsonWrite_Key(&w, "usage");
-        WriteUsage(out, &record->CompactionEntry.Use);
-      }
-      if (record->CompactionEntry.ReadFiles.Count) {
-        JsonWrite_Key(&w, "readFiles");
-        WriteStringArray(out, &record->CompactionEntry.ReadFiles);
-      }
-      if (record->CompactionEntry.ModifiedFiles.Count) {
-        JsonWrite_Key(&w, "modifiedFiles");
-        WriteStringArray(out, &record->CompactionEntry.ModifiedFiles);
-      }
       break;
     case SessionRecordKind::BranchLabel:
       WriteId(&w, "parentId", record->BranchLabelEntry.ParentId);
@@ -501,28 +466,6 @@ bool DecodePayload(Arena* arena, const JsonValue* payload, SessionRecord* record
       }
       return true;
     }
-    case SessionRecordKind::Compaction: {
-      if (!ReadRequiredId(payload, "parentId", &record->CompactionEntry.ParentId) ||
-          !ReadRequiredId(payload, "baseEntryId",
-                          &record->CompactionEntry.BaseEntryId) ||
-          !ReadRequiredId(payload, "throughEntryId",
-                          &record->CompactionEntry.ThroughEntryId) ||
-          !ReadRequiredId(payload, "sourceHeadId",
-                          &record->CompactionEntry.SourceHeadId) ||
-          !DecodeMessage(arena, Json_Get(payload, "summary"),
-                        &record->CompactionEntry.Summary)) {
-        return false;
-      }
-      JsonValue* usage = Json_Get(payload, "usage");
-      if (usage) {
-        record->CompactionEntry.HasUsage = true;
-        if (!DecodeUsage(usage, &record->CompactionEntry.Use)) return false;
-      }
-      return ReadOptionalStringArray(arena, payload, "readFiles",
-                                     &record->CompactionEntry.ReadFiles) &&
-             ReadOptionalStringArray(arena, payload, "modifiedFiles",
-                                     &record->CompactionEntry.ModifiedFiles);
-    }
     case SessionRecordKind::BranchLabel:
       return ReadRequiredId(payload, "parentId", &record->BranchLabelEntry.ParentId) &&
              ReadRequiredString(payload, "label", false, &record->BranchLabelEntry.Label);
@@ -541,7 +484,6 @@ DurableId ParentIdFor(const SessionRecord* record) {
     case SessionRecordKind::Model: return record->ModelEntry.ParentId;
     case SessionRecordKind::Thinking: return record->ThinkingEntry.ParentId;
     case SessionRecordKind::Tools: return record->ToolsEntry.ParentId;
-    case SessionRecordKind::Compaction: return record->CompactionEntry.ParentId;
     case SessionRecordKind::BranchLabel: return record->BranchLabelEntry.ParentId;
     default: return DurableId{};
   }
@@ -560,7 +502,6 @@ StrView SessionRecordKind_Name(SessionRecordKind kind) {
     case SessionRecordKind::Model: return SVL("model");
     case SessionRecordKind::Thinking: return SVL("thinking");
     case SessionRecordKind::Tools: return SVL("tools");
-    case SessionRecordKind::Compaction: return SVL("compaction");
     case SessionRecordKind::BranchLabel: return SVL("branch_label");
     case SessionRecordKind::SessionName: return SVL("session_name");
     case SessionRecordKind::Leaf: return SVL("leaf");
@@ -608,19 +549,6 @@ SessionResult SessionRecord_PrepareForkCopy(
     case SessionRecordKind::Tools: copy.ToolsEntry.ParentId = parent; break;
     case SessionRecordKind::BranchLabel:
       copy.BranchLabelEntry.ParentId = parent;
-      break;
-    case SessionRecordKind::Compaction:
-      copy.CompactionEntry.ParentId = parent;
-      copy.CompactionEntry.BaseEntryId = RemapId(
-          oldIds, newIds, copy.CompactionEntry.BaseEntryId);
-      copy.CompactionEntry.ThroughEntryId = RemapId(
-          oldIds, newIds, copy.CompactionEntry.ThroughEntryId);
-      copy.CompactionEntry.SourceHeadId = RemapId(
-          oldIds, newIds, copy.CompactionEntry.SourceHeadId);
-      if (!DurableId_IsSet(copy.CompactionEntry.BaseEntryId) ||
-          !DurableId_IsSet(copy.CompactionEntry.ThroughEntryId) ||
-          !DurableId_IsSet(copy.CompactionEntry.SourceHeadId))
-        return SessionResult_Corrupt("fork compaction could not be remapped");
       break;
     default:
       return SessionResult_Corrupt("fork branch contains a non-tree record");
@@ -677,20 +605,6 @@ SessionResult SessionRecord_Validate(const SessionRecord* record) {
       for (u32 i = 0; i < record->ToolsEntry.ToolNames.Count; i++)
         if (record->ToolsEntry.ToolNames.Data[i].Length == 0)
           return SessionResult_Invalid("tool names cannot be empty");
-      break;
-    case SessionRecordKind::Compaction:
-      if (!DurableId_IsSet(record->CompactionEntry.ParentId) ||
-          !DurableId_IsSet(record->CompactionEntry.BaseEntryId) ||
-          !DurableId_IsSet(record->CompactionEntry.ThroughEntryId) ||
-          !DurableId_IsSet(record->CompactionEntry.SourceHeadId) ||
-          !MessageValid(&record->CompactionEntry.Summary))
-        return SessionResult_Invalid("compaction entry is invalid");
-      for (u32 i = 0; i < record->CompactionEntry.ReadFiles.Count; i++)
-        if (record->CompactionEntry.ReadFiles.Data[i].Length == 0)
-          return SessionResult_Invalid("compaction file paths cannot be empty");
-      for (u32 i = 0; i < record->CompactionEntry.ModifiedFiles.Count; i++)
-        if (record->CompactionEntry.ModifiedFiles.Data[i].Length == 0)
-          return SessionResult_Invalid("compaction file paths cannot be empty");
       break;
     case SessionRecordKind::BranchLabel:
       if (!DurableId_IsSet(record->BranchLabelEntry.ParentId) ||
@@ -791,14 +705,6 @@ SessionResult SessionRecord_Clone(Arena* arena, const SessionRecord* source,
       clone.ToolsEntry.ToolNames = CloneStringArray(arena, names);
       break;
     }
-    case SessionRecordKind::Compaction:
-      clone.CompactionEntry.Summary =
-          CloneMessage(arena, source->CompactionEntry.Summary);
-      clone.CompactionEntry.ReadFiles =
-          CloneStringArray(arena, source->CompactionEntry.ReadFiles);
-      clone.CompactionEntry.ModifiedFiles =
-          CloneStringArray(arena, source->CompactionEntry.ModifiedFiles);
-      break;
     case SessionRecordKind::BranchLabel:
       clone.BranchLabelEntry.Label = StrView_Dup(arena, source->BranchLabelEntry.Label);
       break;

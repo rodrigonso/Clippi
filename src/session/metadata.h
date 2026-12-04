@@ -53,7 +53,6 @@ struct SessionInfo {
   u32 AssistantMessageCount;
   u32 ToolResultMessageCount;
   u32 ToolCallCount;
-  u32 CompactionCount;
 
   bool Busy;
 };

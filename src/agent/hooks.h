@@ -20,7 +20,7 @@ struct AgentToolGateDecision {
 // Model-visible; byte-for-byte parity with pi.
 constexpr StrView AGENT_TOOL_BLOCKED_FALLBACK = SVL("Tool execution was blocked");
 
-enum class AgentTurnKind : u8 { Run, Compaction };
+enum class AgentTurnKind : u8 { Run };
 
 enum class AgentTurnOutcome : u8 { Succeeded, Failed, Aborted };
 
@@ -42,7 +42,7 @@ struct AgentTurnContext {
 };
 
 // Overrides expire with the run. A replacement Context keeps growing with
-// later appends (as pi's currentContext) and is dropped if compaction fires.
+// later appends.
 struct AgentNextTurnUpdate {
   bool HasContext;
   Array<Message> Context;
@@ -94,8 +94,6 @@ struct AgentHarnessHooks {
                                        Array<Message>* outMessages);
   SessionResult (*GetFollowUpMessages)(void* user, Arena* arena,
                                        Array<Message>* outMessages);
-  SessionResult (*BeforeCompaction)(void* user, Arena* arena,
-                                    DurableId headId);
   SessionResult (*BeforeNavigation)(void* user, Arena* arena,
                                     DurableId* ioTargetEntryId);
   SessionResult (*AfterTurn)(void* user, Arena* arena,

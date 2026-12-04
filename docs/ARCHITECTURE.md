@@ -9,12 +9,12 @@ src/
   json/     arena DOM parser, writer, Pi-compatible JSON Schema validator
   crypto/   base64/base64url, OS CSPRNG, SHA-256
   session/  append-only v2 tree, reducer, metadata, memory + JSONL repositories
-  agent/    AgentHarness, turn driver, compaction, permissions, hook chain, event JSON
+  agent/    AgentHarness, turn driver, permissions, hook chain, event JSON
   prompts/  {{placeholder}} expansion for build-time embedded prompts/*.md
   llm/      model types, OpenAI Responses builder + SSE parser, retry policy
   net/      libcurl streaming/fetch HTTP client, one-shot OAuth loopback server
   auth/     auth.json store, token cache/resolver, OpenRouter & ChatGPT OAuth PKCE
-  tools/    read/write/edit/ls/find/grep/shell/ask_user, process exec, PCRE2, fs/glob/diff
+  tools/    shell/ask_user, process exec/sandbox, fs/glob/truncate
   term/     raw terminal (Win32/POSIX), key decoder, cells/width, screen diff, sanitizer
   ui/       arena-backed layout tree, canvas, events/focus, widgets, multiline LineEdit
   tui/      transcript LineModel, markdown renderer, stream reveal, modals, selection, TUI
@@ -31,7 +31,7 @@ tests/      single offline-by-default test runner (registered in tests/suites.tx
   traps invariant violations. CLI dependencies are statically linked libcurl
   (Schannel / SecureTransport) and PCRE2 8-bit.
 - **Durable append-only sessions.** v2 JSONL logs store a branchable tree of
-  model-visible records (messages, compactions, model changes, names, labels).
+  model-visible records (messages, model changes, names, labels).
   `--no-session` uses the identical in-memory repository. Missing tool results
   after a crash synthesize a transient error on replay without re-running tools.
 - **Parallel tool execution & hook composition.** One `Provider` streams a turn;
@@ -40,7 +40,7 @@ tests/      single offline-by-default test runner (registered in tests/suites.tx
   `BeforeContext`, `ConvertToLlm`, `BeforeProvider`, `AfterProvider`,
   `RewriteToolArguments`, `BeforeTool`, `AfterTool`, `PrepareNextTurn`,
   `ShouldStopAfterTurn`, `GetSteeringMessages`, `GetFollowUpMessages`,
-  `BeforeCompaction`, `BeforeNavigation`, `AfterTurn`), composed by
+  `BeforeNavigation`, `AfterTurn`), composed by
   `AgentHookChain` and app extensions (`src/app/extensions.h`).
 - **Single chat wire protocol.** Only OpenAI's Responses API (`POST /v1/responses`),
   with `ResponsesDialect` for backend differences (ChatGPT Codex). Providers are
@@ -77,9 +77,9 @@ widgets) → `tui` (transcript, modals, command palette, agent controller).
 
 ## Core SDK
 
-`clippi_core` packages the dependency-free agent loop, permissions, compaction,
+`clippi_core` packages the dependency-free agent loop, permissions,
 JSON/Schema, session repositories, crypto, and base utilities — **no libcurl,
-PCRE2, or network dependencies**.
+or network dependencies**.
 
 ```powershell
 .\tools\build.ps1 -CoreOnly -Examples -Test -InstallPrefix .\out\sdk
@@ -90,7 +90,7 @@ bash tools/build.sh --core-only --examples --test --install-prefix "$PWD/out/sdk
 ```
 
 Installs `include/clippi/` and `lib/clippi_core.lib` (`clippi_cored.lib` Debug)
-or `lib/libclippi_core.a` (`libclippi_cored.a` Debug), with 15 core test suites
+or `lib/libclippi_core.a` (`libclippi_cored.a` Debug), with 14 core test suites
 and [`examples/core/main.cpp`](../examples/core/main.cpp).
 
 Compile a consumer against the installed SDK (Windows x64 VS Developer Prompt,
@@ -113,12 +113,12 @@ cc out/consumer.o out/sdk/lib/libclippi_core.a -pthread -lm -o out/consumer
 ### Embedding contracts
 
 - Source-level C++23 API (no stable ABI); rebuild SDK and consumer together.
-- Embedding defaults differ from CLI: compaction and turn limits start off,
+- Embedding defaults differ from CLI: turn limits start off,
   permissions start in Yolo unless configured.
 - Provider `Stream` allocates returned messages in its `arena` argument;
   close the harness before its repository and release arenas afterward.
 - Read APIs: `AgentHarness_Snapshot` (metadata/tree),
-  `AgentHarness_SnapshotTranscript` (compaction-aware transcript suffix),
+  `AgentHarness_SnapshotTranscript` (transcript suffix),
   `AgentHarness_Watch` (future events only), `AgentHarness_WatchTranscript`
   (atomic snapshot + watch at one cursor). Presentation watches may coalesce/drop
   and report lag; `AgentHarnessConfig.Events` observes every event synchronously

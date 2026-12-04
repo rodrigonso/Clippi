@@ -124,29 +124,10 @@ void AppendLogicalRow(Arena* rowsMem, Array<SpanLine>* out, u16 width, StrView l
   WrapSpanLine(rowsMem, &logical, width, out);
 }
 
-StrView DiffBody(StrView text) {
-  if (!StrView_StartsWith(text, SVL("Successfully replaced "))) return text;
-  for (u32 i = 0; i + 1 < text.Length; i++) {
-    if (text.Data[i] == '\n' && text.Data[i + 1] == '\n')
-      return StrView{text.Data + i + 2, text.Length - i - 2};
-  }
-  return text;
-}
-
-// The digit check keeps prose that merely starts with '-' neutral, as CountDiffLines does.
-Style PreviewLineStyle(const LineModel* m, StrView line, bool diff, Style base) {
-  if (!diff || line.Length < 2 || line.Data[1] < '0' || line.Data[1] > '9') return base;
-  if (line.Data[0] == '+') return LStyle(m, DIFF_ADD_FG, ATTR_NONE);
-  if (line.Data[0] == '-') return LStyle(m, DIFF_DEL_FG, ATTR_NONE);
-  return base;
-}
-
 void AppendToolPreviewRows(const LineModel* m, Arena* rowsMem, Array<SpanLine>* out,
                            const Entry* entry, StrView indent) {
   const ToolEntry& tool = entry->Tool;
   StrView text = BufView(tool.Preview);
-  bool diff = tool.Done && !tool.Error && tool.View.Kind == ToolViewKind::Edit;
-  if (diff) text = DiffBody(text);
   while (text.Length &&
          (text.Data[text.Length - 1] == '\n' || text.Data[text.Length - 1] == '\r'))
     text.Length--;
@@ -157,8 +138,7 @@ void AppendToolPreviewRows(const LineModel* m, Arena* rowsMem, Array<SpanLine>* 
     u32 start = i;
     while (i < text.Length && text.Data[i] != '\n') i++;
     StrView line{text.Data + start, i - start};
-    AppendLogicalRow(rowsMem, out, m->Width, line, PreviewLineStyle(m, line, diff, base),
-                     indent, indent);
+    AppendLogicalRow(rowsMem, out, m->Width, line, base, indent, indent);
     i++;
   }
   if (!tool.Done && out->Count - first > LIVE_TAIL_ROWS) {
@@ -438,9 +418,7 @@ void BuildTool(LineModel* m, const Entry* entry, bool expandPreview) {
     u32 outcomeWidth = LineTextWidth(outcome);
     u32 targetCells = available > outcomeWidth + 2 ? available - outcomeWidth - 2 : 0;
     if (!outcomeWidth) targetCells = available;
-    bool path = tool.View.Kind == ToolViewKind::Read || tool.View.Kind == ToolViewKind::Edit ||
-                tool.View.Kind == ToolViewKind::Write || tool.View.Kind == ToolViewKind::Ls;
-    target = ClipToolText(&m->RowsMem, target, targetCells, path);
+    target = ClipToolText(&m->RowsMem, target, targetCells, false);
   }
   if (name.Length) Array_Push(&logical.Spans, Span{name, label});
   if (target.Length) {

@@ -389,18 +389,11 @@ SessionResult LoadRecords(Arena* arena, StrView path, bool repair,
 // Must keep every field folding and append validation read; drops content.
 SessionResult RetainRecord(Arena* arena, const SessionRecord* source,
                            bool envelope, SessionRecord* out) {
-  if (!envelope || (source->Kind != SessionRecordKind::Message &&
-                    source->Kind != SessionRecordKind::Compaction))
+  if (!envelope || source->Kind != SessionRecordKind::Message)
     return SessionRecord_Clone(arena, source, out);
   SessionRecord kept = *source;
-  if (source->Kind == SessionRecordKind::Message) {
-    kept.MessageEntry.Value = Message{};
-    kept.MessageEntry.Value.Kind = source->MessageEntry.Value.Kind;
-  } else {
-    kept.CompactionEntry.Summary = Message{};
-    kept.CompactionEntry.ReadFiles = Array<StrView>{};
-    kept.CompactionEntry.ModifiedFiles = Array<StrView>{};
-  }
+  kept.MessageEntry.Value = Message{};
+  kept.MessageEntry.Value.Kind = source->MessageEntry.Value.Kind;
   *out = kept;
   return SessionResult_Ok(source->Seq);
 }

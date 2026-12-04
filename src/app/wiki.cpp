@@ -3,80 +3,17 @@
 #include <string.h>
 
 #include "app/config_paths.h"
-#include "app/frontmatter.h"
 #include "base/file_io.h"
 #include "base/sysinfo.h"
 #include "json/json.h"
-#include "prompts/prompts.h"
 #include "session/metadata.h"
 #include "tools/fs.h"
 
 namespace {
 
-const StrView kTypeNames[] = {SVL(""),        SVL("user"),      SVL("feedback"),
-                              SVL("project"), SVL("reference"), SVL("topic")};
-constexpr u32 kTypeCount = sizeof(kTypeNames) / sizeof(kTypeNames[0]);
-
-constexpr u64 kMaxReadBytes = (u64)1 << 20;
-constexpr u64 kMaxScanTotalReadBytes = (u64)8 << 20;
 constexpr u64 kMaxJournalReadBytes = (u64)8 << 20;
-constexpr u32 kCatalogSummaryMaxBytes = 240;
 
-WikiPageType ParseType(StrView text) {
-  for (u32 i = 1; i < kTypeCount; i++)
-    if (StrView_Eq(text, kTypeNames[i])) return (WikiPageType)i;
-  return WikiPageType::Unknown;
-}
-
-void AppendOneLine(StrBuf* out, StrView text) {
-  for (u32 i = 0; i < text.Length; i++) {
-    char c = text.Data[i];
-    StrBuf_AppendChar(out, c == '\n' || c == '\r' || c == '\t' ? ' ' : c);
-  }
-}
-
-void AddIssue(Array<WikiIssue>* out, WikiIssueKind kind, StrView slug,
-              StrView message, bool error) {
-  WikiIssue issue = {};
-  issue.Kind = kind;
-  issue.Slug = slug;
-  issue.Message = message;
-  issue.Error = error;
-  Array_Push(out, issue);
-}
-
-StrView SizeMessage(Arena* arena, const char* prefix, u64 value,
-                    const char* suffix) {
-  StrBuf message = StrBuf_Make(arena, 96);
-  StrBuf_AppendCStr(&message, prefix);
-  StrBuf_AppendU64(&message, value);
-  StrBuf_AppendCStr(&message, suffix);
-  return StrBuf_View(&message);
-}
-
-StrView LinkMessage(Arena* arena, const char* prefix, StrView slug,
-                    const char* suffix) {
-  StrBuf message = StrBuf_Make(arena, slug.Length + 64);
-  StrBuf_AppendCStr(&message, prefix);
-  StrBuf_Append(&message, slug);
-  StrBuf_AppendCStr(&message, suffix);
-  return StrBuf_View(&message);
-}
-
-Array<u32> CatalogOrder(Arena* arena, const Wiki* wiki) {
-  u32 count = wiki->Pages.Count;
-  Array<u32> order = Array_Make<u32>(arena, count ? count : 1);
-  for (u32 i = 0; i < count; i++) Array_Push(&order, i);
-  const WikiPage* pages = wiki->Pages.Data;
-  Array_Sort(&order, [pages](u32 x, u32 y) {
-    const WikiPage* a = &pages[x];
-    const WikiPage* b = &pages[y];
-    if (a->Pinned != b->Pinned) return a->Pinned;
-    if (a->ModifiedMs != b->ModifiedMs) return a->ModifiedMs > b->ModifiedMs;
-    return StrView_Compare(a->Slug, b->Slug) < 0;
-  });
-  return order;
-}
+const StrView kJournalKinds[] = {SVL(""), SVL("session"), SVL("dream")};
 
 }
 
@@ -106,321 +43,75 @@ bool Wiki_Locate(Arena* arena, StrView store, StrView workingDirectory,
   return true;
 }
 
-bool Wiki_ValidSlug(StrView slug) {
-  if (!slug.Length || slug.Length > WIKI_SLUG_MAX_BYTES) return false;
-  if (slug.Data[0] == '-' || slug.Data[slug.Length - 1] == '-') return false;
-  for (u32 i = 0; i < slug.Length; i++) {
-    char c = slug.Data[i];
-    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
-  }
-  return true;
-}
-
-void Wiki_ParseLinks(Arena* arena, StrView body, Array<StrView>* out) {
-  bool fenced = false;
-  bool inSpan = false;
-  u32 i = 0;
-  while (i < body.Length) {
-    bool lineStart = i == 0 || body.Data[i - 1] == '\n';
-    if (lineStart) {
-      u32 j = i;
-      while (j < body.Length && (body.Data[j] == ' ' || body.Data[j] == '\t')) j++;
-      if (j + 3 <= body.Length && (memcmp(body.Data + j, "```", 3) == 0 ||
-                                   memcmp(body.Data + j, "~~~", 3) == 0)) {
-        fenced = !fenced;
-        while (i < body.Length && body.Data[i] != '\n') i++;
-        continue;
-      }
-      inSpan = false;
-    }
-    char c = body.Data[i];
-    if (fenced) {
-      i++;
-      continue;
-    }
-    if (c == '`') {
-      inSpan = !inSpan;
-      i++;
-      continue;
-    }
-    if (inSpan || c != '[' || i + 1 >= body.Length || body.Data[i + 1] != '[') {
-      i++;
-      continue;
-    }
-    u32 start = i + 2;
-    u32 end = start;
-    while (end + 1 < body.Length && body.Data[end] != '\n' &&
-           !(body.Data[end] == ']' && body.Data[end + 1] == ']'))
-      end++;
-    if (end + 1 >= body.Length || body.Data[end] != ']') {
-      i = start;
-      continue;
-    }
-    StrView target = {body.Data + start, end - start};
-    for (u32 k = 0; k < target.Length; k++) {
-      if (target.Data[k] == '|' || target.Data[k] == '#') {
-        target.Length = k;
-        break;
-      }
-    }
-    target = StrView_Trim(target);
-    bool seen = false;
-    for (u32 k = 0; k < out->Count && !seen; k++)
-      seen = StrView_Eq(out->Data[k], target);
-    if (target.Length && !seen) Array_Push(out, StrView_Dup(arena, target));
-    i = end + 2;
-  }
-}
-
-void Wiki_ParsePage(Arena* arena, StrView slug, StrView content, WikiPage* out) {
+void Wiki_CountPages(Arena* arena, StrView pagesDir, MemoryStats* out) {
   *out = {};
-  out->Slug = slug;
-  out->HasFrontmatter = Frontmatter_HasHeader(content);
-  FrontmatterField fields[] = {
-      {SVL("title"), {}}, {SVL("type"), {}}, {SVL("summary"), {}}, {SVL("pinned"), {}}};
-  StrView body = {};
-  Frontmatter_Parse(arena, content, fields, sizeof(fields) / sizeof(fields[0]), &body);
-  if (out->HasFrontmatter) {
-    out->Title = StrView_Trim(fields[0].Value);
-    out->TypeText = StrView_Trim(fields[1].Value);
-    out->Type = ParseType(out->TypeText);
-    out->Summary = StrView_Trim(fields[2].Value);
-    out->Pinned = fields[3].Value.Length && Frontmatter_ParseBool(fields[3].Value);
-  }
-  out->Body = body;
-  out->Bytes = content.Length;
-  out->Links = Array_Make<StrView>(arena, 8);
-  Wiki_ParseLinks(arena, body, &out->Links);
-}
-
-void Wiki_Scan(Arena* arena, StrView pagesDir, Wiki* out) {
-  *out = {};
-  out->Pages = Array_Make<WikiPage>(arena, 16);
+  if (!arena || !pagesDir.Length) return;
   bool listed = false;
   Array<FsEntry> entries = Fs_ListDir(arena, pagesDir, &listed);
   if (!listed) return;
-  u64 readBytes = 0;
-  for (u32 i = 0; i < entries.Count && out->Pages.Count < WIKI_MAX_PAGES; i++) {
-    const FsEntry& entry = entries.Data[i];
-    if (entry.IsDir || entry.Name.Length <= 3 || entry.Name.Data[0] == '.' ||
-        !StrView_EndsWith(entry.Name, SVL(".md")))
-      continue;
-    StrView slug = {entry.Name.Data, entry.Name.Length - 3};
-    StrView path = Fs_Join(arena, pagesDir, entry.Name);
-    FsStat stat = Fs_Stat(path);
-    StrView content = {};
-    if (stat.Size <= kMaxReadBytes &&
-        readBytes <= kMaxScanTotalReadBytes &&
-        stat.Size <= kMaxScanTotalReadBytes - readBytes) {
-      if (File_ReadAll(arena, path, &content, kMaxReadBytes) !=
-          FileIoResult::Success)
-        continue;
-      readBytes += content.Length;
-    }
-    WikiPage page = {};
-    Wiki_ParsePage(arena, StrView_Dup(arena, slug), content, &page);
-    page.Bytes = stat.Size;
-    page.ModifiedMs = stat.ModifiedMs;
-    out->TotalBytes += page.Bytes;
-    if (page.Pinned) {
-      out->PinnedPages++;
-      out->PinnedBytes += page.Body.Length;
-    }
-    Array_Push(&out->Pages, page);
-  }
-}
-
-const WikiPage* Wiki_Find(const Wiki* wiki, StrView slug) {
-  for (u32 i = 0; wiki && i < wiki->Pages.Count; i++)
-    if (StrView_Eq(wiki->Pages.Data[i].Slug, slug)) return &wiki->Pages.Data[i];
-  return nullptr;
-}
-
-void Wiki_LintPage(Arena* arena, const Wiki* wiki, const WikiPage* page,
-                   Array<WikiIssue>* out) {
-  if (!Wiki_ValidSlug(page->Slug))
-    AddIssue(out, WikiIssueKind::InvalidSlug, page->Slug,
-             SVL("the file name must be a lowercase-kebab-case slug of at most 64 "
-                 "characters, ending in .md"),
-             true);
-  if (!page->HasFrontmatter) {
-    AddIssue(out, WikiIssueKind::MissingFrontmatter, page->Slug,
-             SVL("has no --- header with title, type, summary, and pinned"), true);
-  } else {
-    if (!page->Title.Length)
-      AddIssue(out, WikiIssueKind::MissingTitle, page->Slug,
-               SVL("the header has no title"), true);
-    if (page->Type == WikiPageType::Unknown)
-      AddIssue(out, WikiIssueKind::InvalidType, page->Slug,
-               SVL("type must be one of user, feedback, project, reference, or topic"),
-               true);
-    if (!page->Summary.Length)
-      AddIssue(out, WikiIssueKind::MissingSummary, page->Slug,
-               SVL("the header has no summary"), true);
-    else if (page->Summary.Length > WIKI_SUMMARY_MAX_BYTES)
-      AddIssue(out, WikiIssueKind::LongSummary, page->Slug,
-               SizeMessage(arena, "the summary is ", page->Summary.Length,
-                           " bytes; keep it under 160"),
-               true);
-  }
-  if (page->Bytes > WIKI_PAGE_MAX_BYTES)
-    AddIssue(out, WikiIssueKind::PageTooLarge, page->Slug,
-             SizeMessage(arena, "the page is ", page->Bytes,
-                         " bytes; keep pages under 8 KB by splitting or tightening"),
-             true);
-  for (u32 i = 0; i < page->Links.Count; i++)
-    if (!Wiki_Find(wiki, page->Links.Data[i]))
-      AddIssue(out, WikiIssueKind::BrokenLink, page->Slug,
-               LinkMessage(arena, "links to [[", page->Links.Data[i],
-                           "]], which does not exist"),
-               true);
-}
-
-void Wiki_Lint(Arena* arena, const Wiki* wiki, Array<WikiIssue>* out) {
-  for (u32 i = 0; i < wiki->Pages.Count; i++)
-    Wiki_LintPage(arena, wiki, &wiki->Pages.Data[i], out);
-  if (wiki->TotalBytes > WIKI_TOTAL_MAX_BYTES)
-    AddIssue(out, WikiIssueKind::WikiTooLarge, StrView{},
-             SizeMessage(arena, "the wiki is ", wiki->TotalBytes,
-                         " bytes; keep it under 200 KB by merging and pruning"),
-             true);
-  if (wiki->PinnedBytes > WIKI_PINNED_MAX_BYTES)
-    AddIssue(out, WikiIssueKind::PinnedTooLarge, StrView{},
-             SizeMessage(arena, "pinned pages total ", wiki->PinnedBytes,
-                         " bytes; keep them under 4096"),
-             true);
-
-  for (u32 i = 0; wiki->Pages.Count > 1 && i < wiki->Pages.Count; i++) {
-    const WikiPage* page = &wiki->Pages.Data[i];
-    bool linked = page->Pinned;
-    for (u32 j = 0; j < wiki->Pages.Count && !linked; j++) {
-      if (i == j) continue;
-      const WikiPage* other = &wiki->Pages.Data[j];
-      for (u32 k = 0; k < other->Links.Count && !linked; k++)
-        linked = StrView_Eq(other->Links.Data[k], page->Slug);
-    }
-    if (!linked)
-      AddIssue(out, WikiIssueKind::Orphan, page->Slug,
-               SVL("no other page links here"), false);
-  }
-  for (u32 i = 0; i < wiki->Pages.Count; i++) {
-    const WikiPage* page = &wiki->Pages.Data[i];
-    for (u32 j = 0; j < i && page->Title.Length; j++) {
-      const WikiPage* earlier = &wiki->Pages.Data[j];
-      if (!StrView_EqInsensitiveAscii(page->Title, earlier->Title)) continue;
-      AddIssue(out, WikiIssueKind::DuplicateTitle, page->Slug,
-               LinkMessage(arena, "shares its title with [[", earlier->Slug,
-                           "]]; merge them if they cover one subject"),
-               false);
-      break;
+  for (u32 i = 0; i < entries.Count; i++) {
+    const FsEntry& e = entries.Data[i];
+    if (e.IsDir || !e.IsRegular || !StrView_EndsWith(e.Name, SVL(".md"))) continue;
+    FsStat st = Fs_Stat(Fs_Join(arena, pagesDir, e.Name));
+    if (!st.Exists || st.IsDir) continue;
+    out->FileCount++;
+    out->TotalBytes += st.Size;
+    if (StrView_EqInsensitiveAscii(e.Name, SVL("INDEX.md"))) {
+      out->HasIndex = true;
+      out->IndexBytes = st.Size;
     }
   }
 }
 
-u32 Wiki_ErrorCount(const Array<WikiIssue>* issues) {
-  u32 count = 0;
-  for (u32 i = 0; issues && i < issues->Count; i++)
-    if (issues->Data[i].Error) count++;
-  return count;
-}
-
-void Wiki_AppendIssues(StrBuf* out, const Array<WikiIssue>* issues) {
-  for (u32 i = 0; issues && i < issues->Count; i++) {
-    const WikiIssue& issue = issues->Data[i];
-    StrBuf_AppendCStr(out, issue.Error ? "- error: " : "- warning: ");
-    if (issue.Slug.Length) {
-      StrBuf_Append(out, issue.Slug);
-      StrBuf_AppendCStr(out, ".md: ");
+void Wiki_AppendPromptBlock(Arena* arena, StrBuf* out, StrView pagesDir) {
+  StrView posixDir = Fs_ToPosix(arena, pagesDir);
+  StrView indexPath = Fs_Join(arena, pagesDir, SVL("INDEX.md"));
+  StrView indexContent = {};
+  bool hasIndex = false;
+  bool truncated = false;
+  if (File_ReadAll(arena, indexPath, &indexContent, (u64)64 << 10) ==
+      FileIoResult::Success) {
+    StrView trimmed = StrView_Trim(indexContent);
+    if (trimmed.Length) {
+      hasIndex = true;
+      if (trimmed.Length > MEMORY_INDEX_MAX_BYTES) {
+        indexContent = StrView_ClampUtf8(trimmed, MEMORY_INDEX_MAX_BYTES);
+        truncated = true;
+      } else {
+        indexContent = trimmed;
+      }
     }
-    StrBuf_Append(out, issue.Message);
+  }
+
+  StrBuf_AppendCStr(out, "\n\n<memory path=\"");
+  StrBuf_Append(out, posixDir);
+  StrBuf_AppendCStr(out, "\">\n");
+  if (hasIndex) {
+    StrBuf_AppendCStr(
+        out,
+        "Persistent cross-session memory for this repository lives as plain "
+        "Markdown files under `");
+    StrBuf_Append(out, posixDir);
+    StrBuf_AppendCStr(
+        out,
+        "`. Read or edit them directly via `shell` when relevant, keeping "
+        "`INDEX.md` under 4 KB as a concise table of contents.\n\n");
+    StrBuf_Append(out, indexContent);
+    if (truncated) StrBuf_AppendCStr(out, "\n[INDEX.md truncated at 4 KB]");
     StrBuf_AppendChar(out, '\n');
+  } else {
+    StrBuf_AppendCStr(
+        out,
+        "Persistent cross-session memory for this repository lives as plain "
+        "Markdown files under `");
+    StrBuf_Append(out, posixDir);
+    StrBuf_AppendCStr(
+        out,
+        "` (currently empty). Create `INDEX.md` (<=4 KB) and topic `.md` files "
+        "via `shell` when you learn durable facts worth keeping across "
+        "sessions.\n");
   }
-}
-
-void Wiki_AppendCatalog(Arena* arena, StrBuf* out, const Wiki* wiki,
-                        WikiCatalogStats* stats) {
-  WikiCatalogStats local = {};
-  if (!stats) stats = &local;
-  Array<u32> order = CatalogOrder(arena, wiki);
-  u32 start = out->Length;
-  const u32 kReserve = 96;
-  StrBuf line = StrBuf_Make(arena, 512);
-  for (u32 i = 0; i < order.Count; i++) {
-    const WikiPage* page = &wiki->Pages.Data[order.Data[i]];
-    StrBuf_Clear(&line);
-    StrBuf_AppendCStr(&line, "- [[");
-    StrBuf_Append(&line, page->Slug);
-    StrBuf_AppendCStr(&line, "]] (");
-    StrBuf_Append(&line, page->TypeText.Length ? page->TypeText : SVL("untyped"));
-    StrBuf_AppendCStr(&line, ") ");
-    StrView summary = page->Summary.Length ? page->Summary
-                      : page->Title.Length ? page->Title
-                                           : SVL("(no summary)");
-    AppendOneLine(&line, StrView_ClampUtf8(summary, kCatalogSummaryMaxBytes));
-    StrBuf_AppendChar(&line, '\n');
-    if (stats->Listed + 1 >= WIKI_CATALOG_MAX_LINES ||
-        out->Length - start + line.Length + kReserve > WIKI_CATALOG_MAX_BYTES)
-      break;
-    StrBuf_Append(out, StrBuf_View(&line));
-    stats->Listed++;
-  }
-  stats->Omitted = order.Count - stats->Listed;
-  if (stats->Omitted) {
-    StrBuf_AppendCStr(out, "- ");
-    StrBuf_AppendU64(out, stats->Omitted);
-    StrBuf_AppendCStr(out, stats->Omitted == 1
-                               ? " more page is not listed; search the folder with grep.\n"
-                               : " more pages are not listed; search the folder with grep.\n");
-  }
-}
-
-void Wiki_AppendPromptBlock(Arena* arena, StrBuf* out, const Wiki* wiki,
-                            StrView pagesDir, bool writable,
-                            WikiCatalogStats* stats) {
-  StrBuf_AppendCStr(out, "\n\n<memory_wiki path=\"");
-  StrBuf_AppendXmlEscaped(out, pagesDir);
-  StrBuf_AppendCStr(out, "\">\n\n");
-  StrBuf_Append(out, PROMPT_MEMORY_READ);
-  if (writable) {
-    StrBuf_AppendCStr(out, "\n\n");
-    StrBuf_Append(out, PROMPT_MEMORY_WRITE);
-  }
-  StrBuf_AppendChar(out, '\n');
-
-  Array<u32> order = CatalogOrder(arena, wiki);
-  u64 pinnedBytes = 0;
-  bool pinnedOpen = false;
-  for (u32 i = 0; i < order.Count; i++) {
-    const WikiPage* page = &wiki->Pages.Data[order.Data[i]];
-    if (!page->Pinned) break;
-    StrView body = StrView_Trim(page->Body);
-    if (pinnedBytes + body.Length > WIKI_PINNED_MAX_BYTES) continue;
-    if (!pinnedOpen) {
-      StrBuf_AppendCStr(out, "\n<pinned_pages>\n");
-      pinnedOpen = true;
-    }
-    StrBuf_AppendCStr(out, "<page slug=\"");
-    StrBuf_AppendXmlEscaped(out, page->Slug);
-    StrBuf_AppendCStr(out, "\">\n");
-    StrBuf_Append(out, body);
-    StrBuf_AppendCStr(out, "\n</page>\n");
-    pinnedBytes += body.Length;
-  }
-  if (pinnedOpen) StrBuf_AppendCStr(out, "</pinned_pages>\n");
-
-  StrBuf_AppendCStr(out, "\n<pages>\n");
-  if (wiki->Pages.Count)
-    Wiki_AppendCatalog(arena, out, wiki, stats);
-  else
-    StrBuf_AppendCStr(out, "(none yet)\n");
-  StrBuf_AppendCStr(out, "</pages>\n</memory_wiki>\n");
-}
-
-namespace {
-
-const StrView kJournalKinds[] = {SVL(""), SVL("session"), SVL("page"), SVL("dream"),
-                                 SVL("note")};
-
+  StrBuf_AppendCStr(out, "</memory>\n");
 }
 
 bool WikiJournal_Append(Arena* scratch, StrView journalPath,
@@ -440,10 +131,7 @@ bool WikiJournal_Append(Arena* scratch, StrView journalPath,
     JsonWrite_String(&w, "cwd", entry->WorkingDirectory);
   if (entry->TranscriptPath.Length)
     JsonWrite_String(&w, "transcript", entry->TranscriptPath);
-  if (entry->Slug.Length) JsonWrite_String(&w, "slug", entry->Slug);
-  if (entry->ToolCallId.Length) JsonWrite_String(&w, "toolCallId", entry->ToolCallId);
   if (entry->Status.Length) JsonWrite_String(&w, "status", entry->Status);
-  if (entry->Text.Length) JsonWrite_String(&w, "text", entry->Text);
   if (entry->Kind == WikiJournalKind::Dream)
     JsonWrite_U64(&w, "pagesChanged", entry->PagesChanged);
   JsonWrite_End(&w);
@@ -525,10 +213,7 @@ void WikiJournal_Read(Arena* arena, StrView journalPath, u64 offset,
     entry.ProjectKey = StrView_Dup(arena, Json_GetStr(root, "projectKey"));
     entry.WorkingDirectory = StrView_Dup(arena, Json_GetStr(root, "cwd"));
     entry.TranscriptPath = StrView_Dup(arena, Json_GetStr(root, "transcript"));
-    entry.Slug = StrView_Dup(arena, Json_GetStr(root, "slug"));
-    entry.ToolCallId = StrView_Dup(arena, Json_GetStr(root, "toolCallId"));
     entry.Status = StrView_Dup(arena, Json_GetStr(root, "status"));
-    entry.Text = StrView_Dup(arena, Json_GetStr(root, "text"));
     i64 changed = Json_GetInt(root, "pagesChanged", 0);
     entry.PagesChanged = changed > 0 ? (u32)changed : 0;
     Array_Push(out, entry);

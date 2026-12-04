@@ -257,7 +257,6 @@ void TestRuntimePersistSettings() {
   rt.Spec = ProviderRegistry_At(0);
   CHECK(rt.Spec != nullptr);
   AgentHarness harness = {};
-  harness.Config.Compaction = AgentCompactionPolicy_Default();
   rt.Harness = &harness;
   rt.CurrentModel.Id = rt.Spec->DefaultModel;
   rt.SettingsPath = SV(path);
@@ -367,7 +366,7 @@ void TestRuntimePermissionCommandEdges() {
           (command->Kind == AppCommandKind::Auth ||
            command->Kind == AppCommandKind::Permissions));
     if (command->Kind == AppCommandKind::Permissions)
-      CHECK(catalogIndex == 12);
+      CHECK(catalogIndex == 11);
     catalogIndex++;
   }
 

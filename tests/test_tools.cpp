@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "agent/permissions.h"
 #include "base/arena.h"
 #include "base/file_io.h"
 #include "base/str.h"
@@ -12,7 +13,6 @@
 #include "tools/exec.h"
 #include "tools/fs.h"
 #include "tools/imagemime.h"
-#include "tools/search_regex.h"
 #include "tools/shell_capture.h"
 #include "tools/tools.h"
 #include "tools/truncate.h"
@@ -24,20 +24,9 @@
 #define CLIPPI_RMDIR _rmdir
 #else
 #include <errno.h>
-#include <fcntl.h>
-#include <sys/ioctl.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #define CLIPPI_RMDIR rmdir
 #endif
-
-static void MakeFile(const char* path, const char* content) {
-  FILE* f = fopen(path, "wb");
-  if (f) {
-    fwrite(content, 1, strlen(content), f);
-    fclose(f);
-  }
-}
 
 static StrView Slurp(Arena* a, const char* path) {
   FILE* f = fopen(path, "rb");
@@ -77,16 +66,6 @@ static bool CaptureChunk(void* user, StrView chunk) {
   return true;
 }
 
-static StrView Args1(Arena* a, const char* k, const char* v) {
-  StrBuf b = StrBuf_Make(a, 64);
-  StrBuf_AppendCStr(&b, "{\"");
-  StrBuf_AppendCStr(&b, k);
-  StrBuf_AppendCStr(&b, "\":\"");
-  StrBuf_AppendCStr(&b, v);
-  StrBuf_AppendCStr(&b, "\"}");
-  return StrBuf_View(&b);
-}
-
 static bool DescribeToolPermission(Arena* a, const Tool& tool,
                                    StrView argsJson, StrView workingDirectory,
                                    ToolPermissionInfo* out, StrBuf* err,
@@ -107,209 +86,17 @@ static bool DescribeToolPermission(Arena* a, const Tool& tool,
   return tool.DescribePermission(tool.Ctx, a, &args, &scope, out, err);
 }
 
-static FsPermissionTarget ResolveTarget(Arena* a, StrView workingDirectory,
-                                        StrView target, StrView writableRoot = {}) {
-  ToolPermissionScope scope = {};
-  scope.WorkingDirectory = workingDirectory;
-  scope.WritableRoots = writableRoot.Length ? &writableRoot : nullptr;
-  scope.WritableRootCount = writableRoot.Length ? 1 : 0;
-  return Fs_ResolvePermissionTarget(a, &scope, target);
-}
-
-static StrView WriteArgs(Arena* a, StrView path) {
-  StrBuf json = StrBuf_Make(a, path.Length + 48);
-  StrBuf_AppendCStr(&json, "{\"path\":");
-  Json_WriteString(&json, path);
-  StrBuf_AppendCStr(&json, ",\"content\":\"x\"}");
-  return StrBuf_View(&json);
-}
-
-static void TestWritableRootPermissions(Arena* a, const Tool& write,
-                                        StrView workingDirectory) {
-  Fs_MkdirP(a, SV("clippi_tool_permission_memory/pages"));
-  StrView memory = Fs_RealPath(a, SV("clippi_tool_permission_memory"));
-  StrView inside = Fs_Join(a, memory, SV("pages/note.md"));
-  StrView escape = Fs_Join(a, memory, SV("../escape.txt"));
-  StrView sibling = Fs_Join(a, Fs_Parent(memory),
-                            SV("clippi_tool_permission_memory-evil/x.md"));
-
-  ToolPermissionInfo info = {};
-  StrBuf err = StrBuf_Make(a, 64);
-  CHECK(DescribeToolPermission(a, write, WriteArgs(a, inside), workingDirectory,
-                               &info, &err));
-  CHECK(!info.AutoAllow);
-  info = {};
-  CHECK(DescribeToolPermission(a, write, WriteArgs(a, inside), workingDirectory,
-                               &info, &err, memory));
-  CHECK(info.AutoAllow);
-  info = {};
-  CHECK(DescribeToolPermission(a, write, WriteArgs(a, escape), workingDirectory,
-                               &info, &err, memory));
-  CHECK(!info.AutoAllow);
-  info = {};
-  CHECK(DescribeToolPermission(a, write, WriteArgs(a, sibling), workingDirectory,
-                               &info, &err, memory));
-  CHECK(!info.AutoAllow);
-  info = {};
-  StrView missing = Fs_Join(a, memory, SV("not-created"));
-  CHECK(DescribeToolPermission(a, write,
-                               WriteArgs(a, Fs_Join(a, missing, SV("x.md"))),
-                               workingDirectory, &info, &err, missing));
-  CHECK(!info.AutoAllow);
-
-  CLIPPI_RMDIR("clippi_tool_permission_memory/pages");
-  CLIPPI_RMDIR("clippi_tool_permission_memory");
-}
-
 static void TestToolPermissions(Arena* a) {
-  Tool read = ReadTool();
-  Tool ls = LsTool();
-  Tool find = FindTool();
-  Tool grep = GrepTool();
   Tool ask = AskUserTool();
-  CHECK_ALL(read.PermissionEffect == ToolPermissionEffect::Inspection,
-            ls.PermissionEffect == ToolPermissionEffect::Inspection,
-            find.PermissionEffect == ToolPermissionEffect::Inspection,
-            grep.PermissionEffect == ToolPermissionEffect::Inspection,
-            ask.PermissionEffect == ToolPermissionEffect::UserInteraction);
+  CHECK(ask.PermissionEffect == ToolPermissionEffect::UserInteraction);
 
   const char* root = "clippi_tool_permission_root";
   Fs_MkdirP(a, SV("clippi_tool_permission_root/sub"));
   StrView workingDirectory = Fs_RealPath(a, SV(root));
 
-  Tool write = WriteTool();
-  Tool edit = EditTool();
-  CHECK_ALL(write.PermissionEffect == ToolPermissionEffect::Sensitive,
-            edit.PermissionEffect == ToolPermissionEffect::Sensitive,
-            write.DescribePermission != nullptr,
-            edit.DescribePermission != nullptr);
-
-  ToolPermissionInfo inside = {};
-  StrBuf insideErr = StrBuf_Make(a, 64);
-  CHECK(DescribeToolPermission(
-      a, write, SV("{\"path\":\"sub/../new.txt\",\"content\":\"x\"}"),
-      workingDirectory, &inside, &insideErr));
-  CHECK_ALL(inside.AutoAllow, inside.Action.Length > 0,
-            inside.Action.Length <= 2048, inside.GrantKey.Length > 0,
-            inside.GrantKey.Length <= 8192);
-
-  ToolPermissionInfo sameTarget = {};
-  StrBuf sameTargetErr = StrBuf_Make(a, 64);
-  CHECK(DescribeToolPermission(
-      a, write, SV("{\"path\":\"./new.txt\",\"content\":\"different\"}"),
-      workingDirectory, &sameTarget, &sameTargetErr));
-  CHECK(StrView_Eq(inside.GrantKey, sameTarget.GrantKey));
-
-  ToolPermissionInfo missingTail = {};
-  StrBuf missingTailErr = StrBuf_Make(a, 64);
-  CHECK(DescribeToolPermission(
-      a, edit, SV("{\"path\":\"new/dir/file.txt\",\"edits\":[]}"),
-      workingDirectory, &missingTail, &missingTailErr));
-  CHECK(missingTail.AutoAllow);
-
-  ToolPermissionInfo outside = {};
-  StrBuf outsideErr = StrBuf_Make(a, 64);
-  CHECK(DescribeToolPermission(
-      a, write, SV("{\"path\":\"../outside.txt\",\"content\":\"x\"}"),
-      workingDirectory, &outside, &outsideErr));
-  CHECK_ALL(!outside.AutoAllow, outside.ReviewIncomplete);
-  TestWritableRootPermissions(a, write, workingDirectory);
-
-  const char* protectedPaths[] = {
-      ".git/config", ".GIT/hooks/pre-commit", "sub/.git/config",
-      ".clippi/hooks.json", ".Clippi/settings.json",
-      ".agents/skills/x/SKILL.md", ".git",
-  };
-  for (u32 i = 0; i < (u32)(sizeof(protectedPaths) / sizeof(protectedPaths[0])); i++) {
-    FsPermissionTarget target =
-        ResolveTarget(a, workingDirectory, SV(protectedPaths[i]));
-    CHECK_ALL(target.Contained, target.Protected);
-    StrBuf json = StrBuf_Make(a, 128);
-    StrBuf_AppendCStr(&json, "{\"path\":\"");
-    StrBuf_AppendCStr(&json, protectedPaths[i]);
-    StrBuf_AppendCStr(&json, "\",\"content\":\"x\"}");
-    ToolPermissionInfo info = {};
-    StrBuf infoErr = StrBuf_Make(a, 64);
-    CHECK(DescribeToolPermission(a, write, StrBuf_View(&json), workingDirectory,
-                                 &info, &infoErr));
-    CHECK(!info.AutoAllow);
-  }
-#if defined(_WIN32)
-  const char* aliases[] = {".git./config", ".git /config",
-                           ".git::$INDEX_ALLOCATION/config"};
-  for (u32 i = 0; i < (u32)(sizeof(aliases) / sizeof(aliases[0])); i++) {
-    FsPermissionTarget target =
-        ResolveTarget(a, workingDirectory, SV(aliases[i]));
-    CHECK(!target.Contained || target.Protected);
-  }
-#endif
-  const char* ordinaryPaths[] = {".github/workflows/ci.yml", ".gitignore",
-                                 "my.git/x", "agents/x", ".clippirc"};
-  for (u32 i = 0; i < (u32)(sizeof(ordinaryPaths) / sizeof(ordinaryPaths[0])); i++) {
-    FsPermissionTarget target =
-        ResolveTarget(a, workingDirectory, SV(ordinaryPaths[i]));
-    CHECK_ALL(target.Contained, !target.Protected);
-  }
-  StrView gitRoot = Fs_Join(a, workingDirectory, SVL("sub/.git"));
-  Fs_MkdirP(a, gitRoot);
-  FsPermissionTarget insideGitRoot =
-      ResolveTarget(a, Fs_RealPath(a, gitRoot), SVL("file.txt"));
-  CHECK_ALL(insideGitRoot.Contained, !insideGitRoot.Protected);
-  CLIPPI_RMDIR("clippi_tool_permission_root/sub/.git");
-  Fs_MkdirP(a, SV("clippi_tool_permission_root/.clippi/memory"));
-  StrView grantedRoot =
-      Fs_RealPath(a, SV("clippi_tool_permission_root/.clippi/memory"));
-  FsPermissionTarget granted = ResolveTarget(
-      a, workingDirectory, SVL(".clippi/memory/pages/a.md"), grantedRoot);
-  CHECK_ALL(granted.Contained, !granted.Protected);
-  FsPermissionTarget grantedGit = ResolveTarget(
-      a, workingDirectory, SVL(".clippi/memory/.git/config"), grantedRoot);
-  CHECK_ALL(grantedGit.Contained, grantedGit.Protected);
-  CLIPPI_RMDIR("clippi_tool_permission_root/.clippi/memory");
-  CLIPPI_RMDIR("clippi_tool_permission_root/.clippi");
-#if defined(_WIN32)
-  Fs_MkdirP(a, SV("clippi_tool_permission_root/longdirectoryname"));
-  StrView longRoot =
-      Fs_RealPath(a, SV("clippi_tool_permission_root/longdirectoryname"));
-  wchar_t longNative[4096];
-  wchar_t shortNative[4096];
-  DWORD shortLength = Win32_Path(longRoot, longNative, 4096)
-                          ? GetShortPathNameW(longNative, shortNative, 4096)
-                          : 0;
-  StrView shortRoot = {};
-  if (shortLength && shortLength < 4096)
-    Win32_Utf8(a, shortNative, shortLength, &shortRoot);
-  if (shortRoot.Length && !Fs_PathEquals(shortRoot, longRoot)) {
-    FsPermissionTarget viaShort =
-        ResolveTarget(a, Fs_Join(a, workingDirectory, SVL("sub")),
-                      Fs_Join(a, shortRoot, SVL("new.md")), longRoot);
-    CHECK_ALL(viaShort.Contained,
-              StrView_Contains(viaShort.Path, "longdirectoryname"));
-  }
-  CLIPPI_RMDIR("clippi_tool_permission_root/longdirectoryname");
-
-  Fs_MkdirP(a, SV("clippi_tool_permission_outside"));
-  StrView outsideRoot = Fs_RealPath(a, SV("clippi_tool_permission_outside"));
-  StrView junction = Fs_Join(a, workingDirectory, SVL("escape"));
-  StrBuf mklink = StrBuf_Make(a, junction.Length + outsideRoot.Length + 32);
-  StrBuf_AppendCStr(&mklink, "mklink /J \"");
-  StrBuf_Append(&mklink, junction);
-  StrBuf_AppendCStr(&mklink, "\" \"");
-  StrBuf_Append(&mklink, outsideRoot);
-  StrBuf_AppendCStr(&mklink, "\" >nul");
-  CHECK(system(StrBuf_CStr(&mklink)) == 0);
-  // Windows may refuse a junction a non-administrator created (ERROR_UNTRUSTED_MOUNT_POINT).
-  if (Fs_Stat(junction).Exists) {
-    CHECK(!ResolveTarget(a, workingDirectory, SVL("escape/new.txt")).Contained);
-    ToolPermissionInfo throughJunction = {};
-    StrBuf junctionErr = StrBuf_Make(a, 64);
-    CHECK(DescribeToolPermission(a, write, WriteArgs(a, SVL("escape/new.txt")),
-                                 workingDirectory, &throughJunction, &junctionErr));
-    CHECK(!throughJunction.AutoAllow);
-  }
-  CLIPPI_RMDIR("clippi_tool_permission_root/escape");
-  CLIPPI_RMDIR("clippi_tool_permission_outside");
-#endif
+  StrView normalized = Fs_PermissionPath(a, workingDirectory, SVL("sub/../new.txt"));
+  StrView sameTarget = Fs_PermissionPath(a, workingDirectory, SVL("./new.txt"));
+  CHECK_ALL(normalized.Length != 0, StrView_Eq(normalized, sameTarget));
 
   CHECK(Fs_PathContained(workingDirectory, workingDirectory));
   CHECK(Fs_PathContained(workingDirectory,
@@ -394,8 +181,7 @@ static void TestToolPermissions(Arena* a) {
   CLIPPI_RMDIR(root);
 }
 
-static void TestRead(Arena* a) {
-  CHECK(Fs_MkdirP(a, SVL("out")));
+static void TestImageMime() {
   const struct {
     StrView Extension;
     StrView Mime;
@@ -408,476 +194,6 @@ static void TestRead(Arena* a) {
   };
   for (u32 i = 0; i < sizeof(images) / sizeof(images[0]); i++)
     CHECK(StrView_Eq(Img_MimeForExt(images[i].Extension), images[i].Mime));
-
-  const char* path = "out/clippi_tool_read_test.txt";
-  MakeFile(path, "line1\nline2\n");
-
-  Tool rt = ReadTool();
-  ToolResult out = {};
-  StrBuf err = StrBuf_Make(a, 32);
-  bool ok = RunTool(rt, a, Args1(a, "path", path), &out, &err);
-  CHECK_ALL(ok, out.Content.Count == 1,
-            StrView_EqCStr(out.Content.Data[0].Text, "line1\nline2"));
-  remove(path);
-
-  ToolResult o2 = {};
-  StrBuf e2 = StrBuf_Make(a, 32);
-  CHECK(!RunTool(rt, a, SV("{}"), &o2, &e2));
-  ToolResult o3 = {};
-  StrBuf e3 = StrBuf_Make(a, 32);
-  CHECK(!RunTool(rt, a, SV("{\"path\":\"no_such_file_xyz.txt\"}"), &o3, &e3));
-
-  ToolResult directoryResult = {};
-  StrBuf directoryError = StrBuf_Make(a, 64);
-  CHECK(!RunTool(rt, a, SVL("{\"path\":\".\"}"), &directoryResult, &directoryError));
-  CHECK_ALL(directoryResult.Content.Count == 0, directoryError.Length > 0);
-
-  const char* p2 = "out/clippi_tool_read_ol.txt";
-  MakeFile(p2, "l1\nl2\nl3\nl4\nl5\n");
-  ToolResult o4 = {};
-  StrBuf e4 = StrBuf_Make(a, 32);
-  CHECK(RunTool(rt, a, SV("{\"path\":\"out/clippi_tool_read_ol.txt\",\"offset\":2,\"limit\":2}"), &o4, &e4));
-  CHECK_ALL(StrView_Contains(o4.Content.Data[0].Text, "l2"),
-            StrView_Contains(o4.Content.Data[0].Text, "l3"),
-            !StrView_Contains(o4.Content.Data[0].Text, "l5"),
-            StrView_Contains(o4.Content.Data[0].Text, "more lines in file"));
-  remove(p2);
-
-  const char* pimg = "out/clippi_tool_read.gif";
-  unsigned char png[12] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13};
-  {
-    FILE* f = fopen(pimg, "wb");
-    if (f) {
-      fwrite(png, 1, sizeof(png), f);
-      fclose(f);
-    }
-  }
-  ToolResult o5 = {};
-  StrBuf e5 = StrBuf_Make(a, 32);
-  CHECK(RunTool(rt, a, Args1(a, "path", pimg), &o5, &e5));
-  CHECK_ALL(o5.Content.Count == 2,
-            StrView_Contains(o5.Content.Data[0].Text, "image/png"),
-            o5.Content.Data[1].Kind == ContentKind::Image,
-            StrView_EqCStr(o5.Content.Data[1].ImageMimeType, "image/png"),
-            StrView_EqCStr(o5.Content.Data[1].ImageData, "iVBORw0KGgoAAAAN"));
-  remove(pimg);
-}
-
-static void TestReadStreamCancellation();
-
-static void TestReadTruncation(Arena* a) {
-  struct ReadCase {
-    u32 LineBytes;
-    u32 Lines;
-    u32 Offset;
-    u32 Limit;
-    u32 KeptBytes;
-    const char* Notice;
-  };
-  const ReadCase cases[] = {
-      {1, 2001, 1, 0, 4000,
-       "\n\n[Showing lines 1-2000 of 2001. Use offset=2001 to continue.]"},
-      {1023, 60, 2, 0, 51200,
-       "\n\n[Showing lines 2-51 of 60 (50.0KB limit). Use offset=52 to continue.]"},
-      {61440, 3, 2, 1, 51200,
-       "\n\n[Line 2 is 60.0KB, exceeds 50.0KB limit. Use shell: sed -n '2p' "
-       "out/clippi_tool_read_truncation.txt | head -c 51200]"},
-  };
-  const char* path = "out/clippi_tool_read_truncation.txt";
-  for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-    const ReadCase& test = cases[i];
-    StrBuf input = StrBuf_Make(a, (test.LineBytes + 1) * test.Lines + 1);
-    for (u32 line = 0; line < test.Lines; line++) {
-      for (u32 column = 0; column < test.LineBytes; column++)
-        StrBuf_AppendChar(&input, 'x');
-      StrBuf_AppendChar(&input, '\n');
-    }
-    MakeFile(path, input.Data);
-    StrBuf args = StrBuf_Make(a, 128);
-    StrBuf_AppendCStr(&args, "{\"path\":\"out/clippi_tool_read_truncation.txt\",\"offset\":");
-    StrBuf_AppendU64(&args, test.Offset);
-    StrBuf_AppendCStr(&args, ",\"limit\":");
-    StrBuf_AppendU64(&args, test.Limit);
-    StrBuf_AppendChar(&args, '}');
-    ToolResult out = {};
-    StrBuf err = StrBuf_Make(a, 64);
-    CHECK(RunTool(ReadTool(), a, StrBuf_View(&args), &out, &err));
-    CHECK(out.Content.Count == 1);
-    if (out.Content.Count == 1) {
-      StrView text = out.Content.Data[0].Text;
-      CHECK(text.Length == test.KeptBytes + strlen(test.Notice));
-      if (text.Length >= test.KeptBytes) {
-        CHECK(StrView_Eq(StrView{text.Data, test.KeptBytes},
-                         StrView{input.Data + (test.Offset - 1) * (test.LineBytes + 1),
-                                 test.KeptBytes}));
-        CHECK(StrView_EqCStr(StrView{text.Data + test.KeptBytes,
-                                    text.Length - test.KeptBytes}, test.Notice));
-      }
-    }
-    remove(path);
-  }
-
-  auto oracle = [](Arena* memory, StrView input, StrView file, i64 offset,
-                   i64 limit, StrBuf* expected) {
-    u32 total = Trunc_CountLines(input);
-    u64 start = offset > 0 ? (u64)(offset - 1) : 0;
-    if (total && start >= total) {
-      StrBuf_AppendCStr(expected, "Offset ");
-      StrBuf_AppendI64(expected, offset);
-      StrBuf_AppendCStr(expected, " is beyond end of file (");
-      StrBuf_AppendU64(expected, total);
-      StrBuf_AppendCStr(expected, " lines total)");
-      return false;
-    }
-    u64 end = limit > 0 ? ClippiMin(start + (u64)limit, (u64)total) : total;
-    auto lineStart = [](StrView content, u64 line) {
-      if (!line) return 0u;
-      for (u32 i = 0; i < content.Length; i++)
-        if (content.Data[i] == '\n' && !--line) return i + 1u;
-      return content.Length;
-    };
-    u32 beginByte = lineStart(input, start);
-    u32 endByte = lineStart(input, end);
-    if (endByte && input.Data[endByte - 1] == '\n') endByte--;
-    if (endByte < beginByte) endByte = beginByte;
-    StrView selected{input.Data + beginByte, endByte - beginByte};
-    TruncResult tr = Trunc_Head(memory, selected, TRUNC_MAX_LINES, TRUNC_MAX_BYTES);
-    StrBuf_Append(expected, tr.Content);
-    if (tr.Truncated) {
-      u32 first = 0;
-      if (tr.ByBytes && tr.OutputLines <= 1)
-        while (first < selected.Length && selected.Data[first] != '\n') first++;
-      if (expected->Length) StrBuf_AppendCStr(expected, "\n\n");
-      if (first > TRUNC_MAX_BYTES) {
-        StrBuf_AppendCStr(expected, "[Line ");
-        StrBuf_AppendU64(expected, start + 1);
-        StrBuf_AppendCStr(expected, " is ");
-        Trunc_AppendKb(expected, first);
-        StrBuf_AppendCStr(expected, ", exceeds 50.0KB limit. Use shell: sed -n '");
-        StrBuf_AppendU64(expected, start + 1);
-        StrBuf_AppendCStr(expected, "p' ");
-        StrBuf_Append(expected, file);
-        StrBuf_AppendCStr(expected, " | head -c 51200]");
-      } else {
-        StrBuf_AppendCStr(expected, "[Showing lines ");
-        StrBuf_AppendU64(expected, start + 1);
-        StrBuf_AppendChar(expected, '-');
-        StrBuf_AppendU64(expected, start + tr.OutputLines);
-        StrBuf_AppendCStr(expected, " of ");
-        StrBuf_AppendU64(expected, total);
-        if (tr.ByBytes) StrBuf_AppendCStr(expected, " (50.0KB limit)");
-        StrBuf_AppendCStr(expected, ". Use offset=");
-        StrBuf_AppendU64(expected, start + 1 + tr.OutputLines);
-        StrBuf_AppendCStr(expected, " to continue.]");
-      }
-    } else if (limit > 0 && start + (u64)limit < total) {
-      if (expected->Length) StrBuf_AppendCStr(expected, "\n\n");
-      StrBuf_AppendChar(expected, '[');
-      StrBuf_AppendU64(expected, total - start - (u64)limit);
-      StrBuf_AppendCStr(expected, " more lines in file. Use offset=");
-      StrBuf_AppendU64(expected, start + (u64)limit + 1);
-      StrBuf_AppendCStr(expected, " to continue.]");
-    }
-    return true;
-  };
-
-  const char* boundedPath = "out/clippi_tool_read_bounded.txt";
-  auto checkText = [&](StrView input, i64 offset, i64 limit) {
-    FILE* file = fopen(boundedPath, "wb");
-    CHECK(file != nullptr);
-    if (!file) return;
-    CHECK(fwrite(input.Data, 1, input.Length, file) == input.Length);
-    CHECK(fclose(file) == 0);
-    Arena reference = ArenaCreate();
-    StrBuf expected = StrBuf_Make(&reference, TRUNC_MAX_BYTES + 512);
-    bool expectedOk = oracle(&reference, input, SV(boundedPath), offset, limit, &expected);
-    Arena actual = ArenaCreate(256u * 1024u);
-    StrBuf args = StrBuf_Make(&actual, 256);
-    StrBuf_AppendCStr(&args, "{\"path\":\"out/clippi_tool_read_bounded.txt\",\"offset\":");
-    StrBuf_AppendI64(&args, offset);
-    StrBuf_AppendCStr(&args, ",\"limit\":");
-    StrBuf_AppendI64(&args, limit);
-    StrBuf_AppendChar(&args, '}');
-    ToolResult output = {};
-    StrBuf error = StrBuf_Make(&actual, 256);
-    bool ok = RunTool(ReadTool(), &actual, StrBuf_View(&args), &output, &error);
-    CHECK(ok == expectedOk);
-    if (ok && output.Content.Count == 1)
-      CHECK(StrView_Eq(output.Content.Data[0].Text, StrBuf_View(&expected)));
-    else if (!ok)
-      CHECK(StrView_Eq(StrBuf_View(&error), StrBuf_View(&expected)));
-    CHECK(output.Content.Count == (expectedOk ? 1u : 0u));
-    CHECK_ALL(actual.Used < 64u * 1024u, actual.Committed <= 64u * 1024u);
-    ArenaRelease(&actual);
-    ArenaRelease(&reference);
-  };
-  const StrView edges[] = {
-      SVL(""), SVL("\n"), SVL("\n\n"), SVL("x"), SVL("x\n"),
-      SVL("x\n\n"), SVL("x\r\n\r\nz\r"), SVL("\r\n"), SVL("x\0y\nz"),
-      SVL("\xC3\xA9\n\xF0\x9F\x98\x80\r\nlast")};
-  const i64 offsets[] = {-1, 0, 1, 2, 3, 4294967297LL};
-  const i64 limits[] = {-1, 0, 1, 2, 4294967297LL};
-  for (StrView input : edges)
-    for (i64 offset : offsets)
-      for (i64 limit : limits) checkText(input, offset, limit);
-
-  Arena fixtures = ArenaCreate();
-  char* edge = ArenaPushArray(&fixtures, char, 150000);
-  const u32 lengths[] = {51199, 51200, 51201, 65551, 65552, 131089};
-  for (u32 length : lengths) {
-    memset(edge, 'x', length);
-    checkText(StrView{edge, length}, 1, 0);
-    edge[length - 1] = '\n';
-    checkText(StrView{edge, length}, 1, 0);
-    memcpy(edge + 51199, "\xF0\x9F\x98\x80", 4);
-    if (length > 65552) memcpy(edge + 65551, "\r\n", 2);
-    if (length > 51203) checkText(StrView{edge, length}, 1, 0);
-  }
-  for (u32 i = 0; i < 12000; i++) edge[i] = i % 3u ? '\n' : 'x';
-  checkText(StrView{edge, 12000}, 1, 0);
-  checkText(StrView{edge, 12000}, 2000, 2000);
-  checkText(StrView{edge, 12000}, 2001, 2001);
-  u32 random = 0x8d29f651u;
-  for (u32 sample = 0; sample < 32; sample++) {
-    u32 length = 66000u + sample * 137u;
-    for (u32 i = 0; i < length; i++) {
-      random = random * 1664525u + 1013904223u;
-      edge[i] = random % 97u == 0 ? '\n' : random % 83u == 0 ? '\r' : 'x';
-    }
-    checkText(StrView{edge, length}, sample % 5u, sample % 3u ? 0 : 2);
-  }
-  ArenaRelease(&fixtures);
-  CHECK(remove(boundedPath) == 0);
-
-  const char* largePath = "out/clippi_tool_read_large.txt";
-  char block[65536];
-  auto writeLarge = [&](bool newlines) {
-    memset(block, 'x', sizeof(block));
-    if (newlines)
-      for (u32 i = 1; i < sizeof(block); i += 2) block[i] = '\n';
-    FILE* file = fopen(largePath, "wb");
-    CHECK(file != nullptr);
-    if (!file) return false;
-    bool ok = true;
-    for (u32 i = 0; i < 1024; i++)
-      if (fwrite(block, 1, sizeof(block), file) != sizeof(block)) ok = false;
-    if (fclose(file)) ok = false;
-    CHECK(ok);
-    return ok;
-  };
-  for (u32 mode = 0; mode < 2; mode++) {
-    if (!writeLarge(mode != 0)) continue;
-    Arena memory = ArenaCreate(256u * 1024u);
-    ToolResult output = {};
-    StrBuf error = StrBuf_Make(&memory, 128);
-    CHECK(RunTool(ReadTool(), &memory, Args1(&memory, "path", largePath), &output, &error));
-    CHECK(output.Content.Count == 1);
-    if (output.Content.Count == 1) {
-      StrView text = output.Content.Data[0].Text;
-      CHECK(text.Length <= TRUNC_MAX_BYTES + 256);
-      CHECK(StrView_Contains(text, mode
-          ? "[Showing lines 1-2000 of 33554432. Use offset=2001 to continue.]"
-          : "[Line 1 is 65536.0KB, exceeds 50.0KB limit."));
-    }
-    CHECK_ALL(memory.Used < 64u * 1024u, memory.Committed <= 64u * 1024u);
-    ArenaRelease(&memory);
-  }
-
-  auto checkCancellation = [](const char* filePath) {
-    Arena memory = ArenaCreate(16u * 1024u * 1024u);
-    Tool tool = ReadTool();
-    ToolArgs args = {Json_Parse(&memory, Args1(&memory, "path", filePath)), {}};
-    volatile i32 abort = 1;
-    ToolResult output = {};
-    StrBuf error = StrBuf_Make(&memory, 128);
-    CHECK(!tool.Execute(tool.Ctx, &memory, SVL("id"), &args, &abort, nullptr,
-                        &output, &error));
-    CHECK(StrView_Contains(StrBuf_View(&error), "aborted"));
-    CHECK_ALL(output.Content.Count == 0, memory.Used < 64u * 1024u);
-    ArenaRelease(&memory);
-  };
-  checkCancellation(largePath);
-  CHECK(remove(largePath) == 0);
-
-  const char* imagePath = "out/clippi_tool_read_boundary.png";
-  const u32 imageSizes[] = {0, 1, 2, 3, 15, 16, 17, 65535, 65536, 65537,
-                           20u * 1024u * 1024u - 1u,
-                           20u * 1024u * 1024u,
-                           20u * 1024u * 1024u + 1u};
-  memset(block, 'x', sizeof(block));
-  for (u32 size : imageSizes) {
-    FILE* file = fopen(imagePath, "wb");
-    CHECK(file != nullptr);
-    if (!file) continue;
-    for (u32 written = 0; written < size;) {
-      u32 count = ClippiMin((u32)sizeof(block), size - written);
-      CHECK(fwrite(block, 1, count, file) == count);
-      written += count;
-    }
-    CHECK(fclose(file) == 0);
-    Arena memory = ArenaCreate(32u * 1024u * 1024u);
-    ToolResult output = {};
-    StrBuf error = StrBuf_Make(&memory, 256);
-    bool ok = RunTool(ReadTool(), &memory, Args1(&memory, "path", imagePath), &output, &error);
-    if (size > 20u * 1024u * 1024u) {
-      CHECK_ALL(!ok, output.Content.Count == 0,
-                StrView_Contains(StrBuf_View(&error), "20 MiB"),
-                memory.Used < 64u * 1024u, memory.Committed <= 64u * 1024u);
-    } else {
-      CHECK_ALL(ok, output.Content.Count == 2);
-      if (ok && output.Content.Count == 2) {
-        StrView encoded = output.Content.Data[1].ImageData;
-        CHECK(encoded.Length == ((size + 2u) / 3u) * 4u);
-        bool same = true;
-        for (u32 i = 0; i < size / 3u * 4u; i++)
-          if (encoded.Data[i] != "eHh4"[i % 4u]) same = false;
-        if (size % 3u)
-          same = same && StrView_EqCStr(
-              StrView{encoded.Data + encoded.Length - 4u, 4},
-              size % 3u == 1 ? "eA==" : "eHg=");
-        CHECK(same);
-        CHECK(memory.Used < encoded.Length + 4096u);
-      }
-    }
-    ArenaRelease(&memory);
-    if (size == 20u * 1024u * 1024u) checkCancellation(imagePath);
-  }
-  CHECK(remove(imagePath) == 0);
-  TestReadStreamCancellation();
-}
-
-static void TestReadStreamCancellation() {
-  for (u32 image = 0; image < 2; image++) {
-    Arena memory = ArenaCreate(16u * 1024u * 1024u);
-    StrBuf name = StrBuf_Make(&memory, 128);
-#if defined(_WIN32)
-    StrBuf_AppendCStr(&name, "\\\\.\\pipe\\clippi-read-cancel-");
-#else
-    StrBuf_AppendCStr(&name, "out/clippi-read-cancel-");
-#endif
-    StrBuf_AppendU64(&name, MonotonicMicros());
-    StrBuf_AppendU64(&name, image);
-#if defined(_WIN32)
-    HANDLE pipe = CreateNamedPipeA(StrBuf_CStr(&name),
-                                  PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
-                                  PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                                  1, 65536, 65536, 0, nullptr);
-    CHECK(pipe != INVALID_HANDLE_VALUE);
-    if (pipe == INVALID_HANDLE_VALUE) {
-      ArenaRelease(&memory);
-      continue;
-    }
-    OVERLAPPED operation = {};
-    operation.hEvent = CreateEventA(nullptr, TRUE, FALSE, nullptr);
-    CHECK(operation.hEvent != nullptr);
-    if (!operation.hEvent) {
-      CloseHandle(pipe);
-      ArenaRelease(&memory);
-      continue;
-    }
-#else
-    CHECK(mkfifo(StrBuf_CStr(&name), 0600) == 0);
-    int pipe = open(StrBuf_CStr(&name), O_RDWR | O_NONBLOCK);
-    CHECK(pipe >= 0);
-    if (pipe < 0) {
-      remove(StrBuf_CStr(&name));
-      ArenaRelease(&memory);
-      continue;
-    }
-#endif
-    StrBuf json = StrBuf_Make(&memory, 256);
-    StrBuf_AppendCStr(&json, "{\"path\":");
-    Json_WriteString(&json, StrBuf_View(&name));
-    StrBuf_AppendChar(&json, '}');
-    struct ReadRequest {
-      Arena* Memory;
-      ToolArgs Args;
-      ToolResult Output;
-      StrBuf Error;
-      volatile i32 Abort;
-      bool Ok;
-    } request = {};
-    request.Memory = &memory;
-    request.Args = {Json_Parse(&memory, StrBuf_View(&json)), {}};
-    request.Error = StrBuf_Make(&memory, 256);
-    Thread reader = {};
-    bool started = Thread_Start(&reader, [](void* user) {
-      ReadRequest* request = (ReadRequest*)user;
-      Tool tool = ReadTool();
-      request->Ok = tool.Execute(tool.Ctx, request->Memory, SVL("id"),
-                                 &request->Args, &request->Abort, nullptr,
-                                 &request->Output, &request->Error);
-    }, &request);
-    CHECK(started);
-    if (started) {
-      char bytes[65552];
-      memset(bytes, 'x', sizeof(bytes));
-      if (image) memcpy(bytes, "\x89PNG\r\n\x1a\n", 8);
-      bool drained = false;
-#if defined(_WIN32)
-      bool connected = ConnectNamedPipe(pipe, &operation) != FALSE;
-      if (!connected) {
-        DWORD error = GetLastError();
-        connected = error == ERROR_PIPE_CONNECTED;
-        if (error == ERROR_IO_PENDING) {
-          DWORD transferred = 0;
-          connected = WaitForSingleObject(operation.hEvent, 5000) == WAIT_OBJECT_0 &&
-                      GetOverlappedResult(pipe, &operation, &transferred, FALSE);
-        }
-      }
-      CHECK(connected);
-      if (connected) {
-        ResetEvent(operation.hEvent);
-        DWORD written = 0;
-        bool sent = WriteFile(pipe, bytes, sizeof(bytes), &written, &operation) != FALSE;
-        if (!sent && GetLastError() == ERROR_IO_PENDING)
-          sent = WaitForSingleObject(operation.hEvent, 5000) == WAIT_OBJECT_0 &&
-                 GetOverlappedResult(pipe, &operation, &written, FALSE);
-        CHECK(sent && written == sizeof(bytes));
-        // A server flush waits for the client to consume all supplied bytes; it is not a sleep.
-        drained = sent && written == sizeof(bytes) && FlushFileBuffers(pipe);
-      }
-#else
-      u32 written = 0;
-      u64 deadline = MonotonicMillis() + 5000;
-      while (written < sizeof(bytes) && MonotonicMillis() < deadline) {
-        ssize_t count = write(pipe, bytes + written, sizeof(bytes) - written);
-        if (count > 0) written += (u32)count;
-        else if (count < 0 && errno != EAGAIN && errno != EINTR) break;
-        else Sleep_Ms(1);
-      }
-      CHECK(written == sizeof(bytes));
-      while (written == sizeof(bytes) && MonotonicMillis() < deadline) {
-        int unread = 0;
-        if (ioctl(pipe, FIONREAD, &unread) != 0) break;
-        if (!unread) {
-          drained = true;
-          break;
-        }
-        Sleep_Ms(1);
-      }
-#endif
-      CHECK(drained);
-      Atomic_StoreI32(&request.Abort, 1);
-    }
-#if defined(_WIN32)
-    CancelIoEx(pipe, nullptr);
-    CloseHandle(pipe);
-    CloseHandle(operation.hEvent);
-#else
-    close(pipe);
-#endif
-    if (started) {
-      Thread_Join(&reader);
-      CHECK_ALL(!request.Ok, request.Output.Content.Count == 0,
-                StrView_Contains(StrBuf_View(&request.Error), "aborted"),
-                memory.Used < 64u * 1024u, memory.Committed <= 64u * 1024u);
-    }
-#if !defined(_WIN32)
-    CHECK(remove(StrBuf_CStr(&name)) == 0);
-#endif
-    ArenaRelease(&memory);
-  }
 }
 
 struct CaptureFileTest {
@@ -1040,7 +356,11 @@ static StrView ShellTestCommand(Arena* arena, const char* subcommand,
                                 const char* argument) {
   StrView exe = Fs_RealPath(arena, SV(g_test_executable));
   StrBuf command = StrBuf_Make(arena, exe.Length + 64);
+#if defined(_WIN32)
+  StrBuf_AppendCStr(&command, "& \"");
+#else
   StrBuf_AppendChar(&command, '"');
+#endif
   StrBuf_Append(&command, exe);
   StrBuf_AppendCStr(&command, "\" ");
   StrBuf_AppendCStr(&command, subcommand);
@@ -1321,6 +641,32 @@ static void TestShell(Arena* a) {
   bool ok2 = RunTool(shell, a, SV("{\"command\":\"exit 3\"}"), &o2, &e2);
   CHECK_ALL(!ok2, StrView_Contains(StrBuf_View(&e2), "exited with code 3"));
 
+#if defined(_WIN32)
+  {
+    ToolResult nativeFail = {};
+    StrBuf nativeErr = StrBuf_Make(a, 64);
+    bool nativeOk = RunTool(shell, a, SVL("{\"command\":\"cmd /c exit 7\"}"),
+                            &nativeFail, &nativeErr);
+    CHECK_ALL(!nativeOk, StrView_Contains(StrBuf_View(&nativeErr), "exited with code 7"));
+
+    ToolResult recovered = {};
+    StrBuf recoveredErr = StrBuf_Make(a, 64);
+    bool recoveredOk = RunTool(
+        shell, a, SVL("{\"command\":\"cmd /c exit 7; Write-Output recovered\"}"),
+        &recovered, &recoveredErr);
+    CHECK_ALL(recoveredOk, recovered.Content.Count == 1,
+              StrView_Contains(recovered.Content.Data[0].Text, "recovered"));
+
+    ToolResult utf8 = {};
+    StrBuf utf8Err = StrBuf_Make(a, 64);
+    bool utf8Ok = RunTool(
+        shell, a, SVL("{\"command\":\"Write-Output 'caf\\u00e9 \\u4e2d\\u6587'\"}"),
+        &utf8, &utf8Err);
+    CHECK_ALL(utf8Ok, utf8.Content.Count == 1,
+              StrView_Contains(utf8.Content.Data[0].Text, "caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87"));
+  }
+#endif
+
   StrBuf directOutput = StrBuf_Make(a, 64);
   StrView directArgs[] = {SVL("--echo-arg"), SVL("spaces \" & | stay literal")};
   StrView testExecutable = Fs_RealPath(a, SV(g_test_executable));
@@ -1390,513 +736,6 @@ static void TestSpawnIsolation(Arena* a) {
   Thread_Join(&sleeper);
   CHECK_ALL(alone > 0, alongside == alone);
 #endif
-}
-
-static void TestWrite(Arena* a) {
-  Tool wt = WriteTool();
-  const char* path = "clippi_tool_write_test.txt";
-  ToolResult out = {};
-  StrBuf err = StrBuf_Make(a, 32);
-  bool ok = RunTool(wt, a, SV("{\"path\":\"clippi_tool_write_test.txt\",\"content\":\"written-data\"}"),
-                    &out, &err);
-  CHECK_ALL(ok, StrView_Contains(out.Content.Data[0].Text, "Successfully wrote"),
-            StrView_EqCStr(Slurp(a, path), "written-data"));
-  remove(path);
-}
-
-static void TestEdit(Arena* a) {
-  Tool et = EditTool();
-
-  const char* p1 = "clippi_tool_edit_exact.txt";
-  MakeFile(p1, "hello world\nsecond line\n");
-  ToolResult o1 = {};
-  StrBuf e1 = StrBuf_Make(a, 32);
-  bool ok1 = RunTool(
-      et, a,
-      SV("{\"path\":\"clippi_tool_edit_exact.txt\",\"edits\":[{\"oldText\":\"hello world\",\"newText\":"
-         "\"HELLO\"}]}"),
-      &o1, &e1);
-  CHECK_ALL(ok1, StrView_EqCStr(Slurp(a, p1), "HELLO\nsecond line\n"));
-  remove(p1);
-
-  ToolResult missingPath = {};
-  StrBuf missingPathErr = StrBuf_Make(a, 32);
-  CHECK(!RunTool(
-      et, a, SV("{\"oldText\":\"hello\",\"newText\":\"goodbye\"}"),
-      &missingPath, &missingPathErr));
-  CHECK(StrView_Contains(StrBuf_View(&missingPathErr), "root.path"));
-
-  const char* p2 = "clippi_tool_edit_fuzzy.txt";
-  MakeFile(p2, "x = foo   bar\n");
-  ToolResult o2 = {};
-  StrBuf e2 = StrBuf_Make(a, 32);
-  bool ok2 = RunTool(
-      et, a,
-      SV("{\"path\":\"clippi_tool_edit_fuzzy.txt\",\"edits\":[{\"oldText\":\"foo bar\",\"newText\":"
-         "\"baz\"}]}"),
-      &o2, &e2);
-  CHECK_ALL(ok2, StrView_Contains(Slurp(a, p2), "baz"));
-  remove(p2);
-
-  const char* p3 = "clippi_tool_edit_err.txt";
-  MakeFile(p3, "alpha\n");
-  ToolResult o3 = {};
-  StrBuf e3 = StrBuf_Make(a, 32);
-  bool ok3 = RunTool(
-      et, a,
-      SV("{\"path\":\"clippi_tool_edit_err.txt\",\"edits\":[{\"oldText\":\"zzz\",\"newText\":\"q\"}]}"),
-      &o3, &e3);
-  CHECK(!ok3);
-  remove(p3);
-
-  const char* p4 = "clippi_tool_edit_abort.txt";
-  MakeFile(p4, "keep me\n");
-  volatile i32 aborted = 1;
-  ToolResult o4 = {};
-  StrBuf e4 = StrBuf_Make(a, 32);
-  bool ok4 = RunTool(
-      et, a,
-      SV("{\"path\":\"clippi_tool_edit_abort.txt\",\"edits\":[{\"oldText\":\"keep me\",\"newText\":\"gone\"}]}"),
-      &o4, &e4, nullptr, &aborted);
-  CHECK_ALL(!ok4, StrView_Contains(StrBuf_View(&e4), "aborted"),
-            StrView_EqCStr(Slurp(a, p4), "keep me\n"));
-  remove(p4);
-}
-
-// Names over {'_', 'a'} sort oppositely under ls's lower-case folding and NTFS's upper-case order.
-static void TestLsSelection(Arena* a) {
-  StrView dir = SVL("clippi_tools_ls_select");
-  Fs_RemoveTree(a, dir);
-  CHECK(Fs_MkdirP(a, dir));
-  const u32 bits = 10;
-  StrBuf suffix = StrBuf_Make(a, 160);
-  for (u32 i = 0; i < 140; i++) StrBuf_AppendChar(&suffix, 'x');
-  auto nameFor = [&](u32 value) {
-    StrBuf name = StrBuf_Make(a, 160);
-    for (u32 bit = bits; bit > 0; bit--)
-      StrBuf_AppendChar(&name, (value >> (bit - 1)) & 1 ? 'a' : '_');
-    StrBuf_Append(&name, StrBuf_View(&suffix));
-    return StrBuf_View(&name);
-  };
-  bool created = true;
-  for (u32 value = 0; value < (1u << bits); value++)
-    created = File_WriteAll(a, Fs_Join(a, dir, nameFor(value)), SVL("")) ==
-                  FileIoResult::Success && created;
-  CHECK(created);
-
-  StrBuf expected = StrBuf_Make(a, 8192);
-  for (u32 value = 0; value < 50; value++) {
-    StrBuf_Append(&expected, nameFor(value));
-    StrBuf_AppendChar(&expected, '\n');
-  }
-  StrBuf_AppendCStr(&expected, "[50 entries limit reached. Use limit=100 for more.]");
-  Tool lt = LsTool();
-  ToolResult listed = {};
-  StrBuf listedErr = StrBuf_Make(a, 64);
-  CHECK(RunTool(lt, a, SV("{\"path\":\"clippi_tools_ls_select\",\"limit\":50}"), &listed,
-                &listedErr));
-  CHECK(listed.Content.Count == 1 &&
-        StrView_Eq(listed.Content.Data[0].Text, StrBuf_View(&expected)));
-
-  volatile i32 cancelled = 1;
-  ToolResult partial = {};
-  StrBuf partialErr = StrBuf_Make(a, 64);
-  CHECK(!RunTool(lt, a, SV("{\"path\":\"clippi_tools_ls_select\"}"), &partial, &partialErr,
-                 nullptr, &cancelled));
-  CHECK_ALL(partial.Content.Count == 0, StrView_Contains(StrBuf_View(&partialErr), "aborted"));
-  CHECK(Fs_RemoveTree(a, dir));
-}
-
-static void TestTreeTools(Arena* a) {
-  Fs_MkdirP(a, SV("clippi_tools_it/sub"));
-  MakeFile("clippi_tools_it/a.txt", "alpha\nbeta\ngamma\n");
-  MakeFile("clippi_tools_it/b.md", "hello\n");
-  MakeFile("clippi_tools_it/sub/c.txt", "deep\n");
-  {
-    FILE* longFile = fopen("clippi_tools_it/long.txt", "wb");
-    if (longFile) {
-      for (u32 i = 0; i < 600; i++) fputc('x', longFile);
-      fputc('\n', longFile);
-      fclose(longFile);
-    }
-  }
-
-  Tool lt = LsTool();
-  ToolResult lo = {};
-  StrBuf le = StrBuf_Make(a, 32);
-  CHECK(RunTool(lt, a, Args1(a, "path", "clippi_tools_it"), &lo, &le));
-  CHECK_ALL(StrView_Contains(lo.Content.Data[0].Text, "a.txt"),
-            StrView_Contains(lo.Content.Data[0].Text, "b.md"),
-            StrView_Contains(lo.Content.Data[0].Text, "sub/"));
-
-  Tool ft = FindTool();
-  ToolResult fo = {};
-  StrBuf fe = StrBuf_Make(a, 32);
-  CHECK(RunTool(ft, a, SV("{\"pattern\":\"*.txt\",\"path\":\"clippi_tools_it\"}"), &fo, &fe));
-  CHECK_ALL(StrView_Contains(fo.Content.Data[0].Text, "a.txt"),
-            StrView_Contains(fo.Content.Data[0].Text, "c.txt"),
-            !StrView_Contains(fo.Content.Data[0].Text, "b.md"));
-
-  {
-    volatile i32 cancelled = 1;
-    ToolResult partial = {};
-    StrBuf partialErr = StrBuf_Make(a, 64);
-    CHECK(!RunTool(ft, a, SV("{\"pattern\":\"*.txt\",\"path\":\"clippi_tools_it\"}"), &partial,
-                   &partialErr, nullptr, &cancelled));
-    CHECK_ALL(partial.Content.Count == 0,
-              StrView_Contains(StrBuf_View(&partialErr), "cancelled"));
-  }
-
-  Tool gt = GrepTool();
-  ToolResult go = {};
-  StrBuf ge = StrBuf_Make(a, 32);
-  CHECK(RunTool(
-      gt, a,
-      SV("{\"pattern\":\"BETA\",\"path\":\"clippi_tools_it\",\"glob\":\"a.txt\","
-         "\"ignoreCase\":true,\"literal\":true,\"context\":1}"),
-      &go, &ge));
-  CHECK(StrView_EqCStr(go.Content.Data[0].Text,
-                       "a.txt-1- alpha\na.txt:2: beta\na.txt-3- gamma"));
-
-  ToolResult limited = {};
-  StrBuf limitedErr = StrBuf_Make(a, 32);
-  CHECK(RunTool(gt, a,
-                SV("{\"pattern\":\"alpha|beta|gamma\",\"path\":\"clippi_tools_it/a.txt\","
-                   "\"limit\":2}"),
-                &limited, &limitedErr));
-  CHECK_ALL(StrView_Contains(limited.Content.Data[0].Text, "a.txt:1: alpha"),
-            StrView_Contains(limited.Content.Data[0].Text, "a.txt:2: beta"),
-            !StrView_Contains(limited.Content.Data[0].Text, "gamma"),
-            StrView_Contains(limited.Content.Data[0].Text, "2 matches limit reached"));
-
-  ToolResult longLine = {};
-  StrBuf longErr = StrBuf_Make(a, 32);
-  CHECK(RunTool(gt, a, SV("{\"pattern\":\"x+\",\"path\":\"clippi_tools_it/long.txt\"}"),
-                &longLine, &longErr));
-  CHECK_ALL(StrView_Contains(longLine.Content.Data[0].Text, "... [truncated]"),
-            StrView_Contains(longLine.Content.Data[0].Text,
-                             "Some lines truncated to 500 chars"));
-
-  ToolResult noMatches = {};
-  StrBuf noMatchesErr = StrBuf_Make(a, 32);
-  CHECK(RunTool(gt, a,
-                SV("{\"pattern\":\"definitely-no-match\",\"path\":\"clippi_tools_it/a.txt\"}"),
-                &noMatches, &noMatchesErr));
-  CHECK(StrView_EqCStr(noMatches.Content.Data[0].Text, "No matches found"));
-
-  ToolResult invalidRegex = {};
-  StrBuf invalidRegexErr = StrBuf_Make(a, 32);
-  CHECK(!RunTool(gt, a, SV("{\"pattern\":\"[\",\"path\":\"clippi_tools_it/a.txt\"}"),
-                 &invalidRegex, &invalidRegexErr));
-  CHECK(StrView_Contains(StrBuf_View(&invalidRegexErr), "regex parse error"));
-
-  const char* invalidGlobs[] = {"[", "{a,b", "{a,{b,c}}", "a}", "a\\"};
-  for (const char* glob : invalidGlobs) {
-    StrBuf json = StrBuf_Make(a, 128);
-    StrBuf_AppendCStr(&json, "{\"pattern\":\"alpha\",\"path\":\"clippi_tools_it\",\"glob\":");
-    Json_WriteString(&json, SV(glob));
-    StrBuf_AppendChar(&json, '}');
-    ToolResult invalidGlob = {};
-    StrBuf invalidGlobErr = StrBuf_Make(a, 64);
-    CHECK(!RunTool(gt, a, StrBuf_View(&json), &invalidGlob, &invalidGlobErr));
-    CHECK(StrView_Contains(StrBuf_View(&invalidGlobErr), "glob parse error"));
-  }
-
-  ToolResult missingPath = {};
-  StrBuf missingPathErr = StrBuf_Make(a, 32);
-  CHECK(!RunTool(gt, a, SV("{\"pattern\":\"x\",\"path\":\"clippi_tools_missing\"}"),
-                 &missingPath, &missingPathErr));
-  CHECK(StrView_Contains(StrBuf_View(&missingPathErr), "Path not found"));
-
-  ToolResult emptyPattern = {};
-  StrBuf emptyPatternErr = StrBuf_Make(a, 32);
-  CHECK(RunTool(gt, a, SV("{\"pattern\":\"\",\"path\":\"clippi_tools_it/a.txt\"}"),
-                &emptyPattern, &emptyPatternErr));
-  CHECK(StrView_Contains(emptyPattern.Content.Data[0].Text, "a.txt:1: alpha"));
-
-  remove("clippi_tools_it/a.txt");
-  remove("clippi_tools_it/b.md");
-  remove("clippi_tools_it/long.txt");
-  remove("clippi_tools_it/sub/c.txt");
-  CLIPPI_RMDIR("clippi_tools_it/sub");
-  CLIPPI_RMDIR("clippi_tools_it");
-}
-
-static StrView RunGrep(Arena* arena, const char* json) {
-  ToolResult result = {};
-  StrBuf err = StrBuf_Make(arena, 128);
-  bool ok = RunTool(GrepTool(), arena, SV(json), &result, &err);
-  CHECK(ok);
-  if (!ok) fprintf(stderr, "grep: %.*s\n", (int)err.Length, err.Data);
-  return result.Content.Count ? result.Content.Data[0].Text : StrView{};
-}
-
-static void TestUnicodeGrep(Arena* a) {
-  StrView root = SVL("clippi_unicode_grep_it");
-  StrView directory = Fs_Join(a, root, SVL("\xe4\xb8\xad\xf0\x9f\x98\x80"));
-  CHECK(Fs_MkdirP(a, directory));
-  StrView marker = Fs_Join(a, root, SVL(".git"));
-  StrView topFile = Fs_Join(a, root, SVL("\xe4\xb8\xad\xf0\x9f\x98\x80.txt"));
-  StrView file = Fs_Join(a, directory, SVL("\xc3\xa9.txt"));
-  StrView ignored = Fs_Join(a, directory, SVL("\xe6\x96\x87.txt"));
-  StrView ignore = Fs_Join(a, directory, SVL(".gitignore"));
-  char longName[201];
-  memset(longName, 'x', 200);
-  longName[200] = 0;
-  StrView longDirectory = Fs_Join(a, directory, SV(longName));
-  StrView longFile = Fs_Join(a, longDirectory, SVL("deep.txt"));
-  CHECK(Fs_MkdirP(a, longDirectory));
-  CHECK(File_WriteAll(a, marker, StrView{}) == FileIoResult::Success);
-  CHECK(File_WriteAll(a, ignore, SVL("\xe6\x96\x87.txt\n")) == FileIoResult::Success);
-  CHECK(File_WriteAll(a, topFile, SVL("needle\n")) == FileIoResult::Success);
-  CHECK(File_WriteAll(a, file, SVL("needle\n")) == FileIoResult::Success);
-  CHECK(File_WriteAll(a, ignored, SVL("needle\n")) == FileIoResult::Success);
-  CHECK(File_WriteAll(a, longFile, SVL("needle\n")) == FileIoResult::Success);
-  StrView bytes = {};
-  CHECK(File_ReadAll(a, file, &bytes) == FileIoResult::Success);
-  CHECK(StrView_EqCStr(bytes, "needle\n"));
-  CHECK(ResolveTarget(a, Fs_RealPath(a, root), Fs_RealPath(a, file)).Contained);
-  CHECK(ResolveTarget(a, Fs_RealPath(a, root), Fs_RealPath(a, longFile)).Contained);
-
-  StrView result = RunGrep(a, "{\"pattern\":\"needle\",\"path\":\"clippi_unicode_grep_it\"}");
-  CHECK_ALL(StrView_Contains(result, "\xe4\xb8\xad\xf0\x9f\x98\x80.txt:1: needle"),
-            StrView_Contains(result, "\xe4\xb8\xad\xf0\x9f\x98\x80/\xc3\xa9.txt:1: needle"),
-            StrView_Contains(result, "deep.txt:1: needle"),
-            !StrView_Contains(result, "\xe6\x96\x87.txt"));
-  StrView paths[] = {directory, file};
-  for (StrView path : paths) {
-    StrBuf json = StrBuf_Make(a, 128);
-    StrBuf_AppendCStr(&json, "{\"pattern\":\"needle\",\"glob\":\"\xc3\xa9.txt\",\"path\":");
-    Json_WriteString(&json, path);
-    StrBuf_AppendChar(&json, '}');
-    CHECK(StrView_EqCStr(RunGrep(a, json.Data), "\xc3\xa9.txt:1: needle"));
-  }
-
-  StrView files[] = {marker, topFile, file, ignored, ignore, longFile};
-  for (StrView path : files) {
-#if defined(_WIN32)
-    wchar_t native[4096];
-    CHECK(Win32_Path(path, native, 4096));
-    CHECK(_wremove(native) == 0);
-#else
-    CHECK(remove(StrView_DupCStr(a, path)) == 0);
-#endif
-  }
-  StrView directories[] = {longDirectory, directory};
-  for (StrView path : directories) {
-#if defined(_WIN32)
-    wchar_t native[4096];
-    CHECK(Win32_Path(path, native, 4096));
-    CHECK(_wrmdir(native) == 0);
-#else
-    CHECK(rmdir(StrView_DupCStr(a, path)) == 0);
-#endif
-  }
-  CHECK(CLIPPI_RMDIR(StrView_DupCStr(a, root)) == 0);
-}
-
-static void TestNativeGrep(Arena* a) {
-  const char* root = "clippi_native_grep_it";
-  CHECK(Fs_MkdirP(a, SVL("clippi_native_grep_it/.git")));
-  CHECK(Fs_MkdirP(a, SVL("clippi_native_grep_it/sub")));
-  CHECK(Fs_MkdirP(a, SVL("clippi_native_grep_it/ignored-dir")));
-  const struct { const char* Name; const char* Text; } files[] = {
-      {".gitignore", "ignored.txt\n*.skip\n!keep.skip\nignored-dir/\n"},
-      {".ignore", "extra.txt\n"},
-      {"sample.txt", "zero\r\nalpha 123\r\nBETA beta\r\ncaf\xc3\xa9 \xc3\x89" "COLE\r\nliteral a+b[0]\r\nlast"},
-      {".hidden.txt", "needle\n"},
-      {"ignored.txt", "needle\n"},
-      {"extra.txt", "needle\n"},
-      {"drop.skip", "needle\n"},
-      {"keep.skip", "needle\n"},
-      {"other.md", "needle\n"},
-      {"only.txt", "needle\n"},
-      {"sub/.gitignore", "/only.txt\n"},
-      {"sub/only.txt", "needle\n"},
-      {"sub/drop.skip", "needle\n"},
-      {"sub/deep.txt", "needle\n"},
-      {"ignored-dir/hidden.txt", "needle\n"},
-      {".git/config", "needle\n"},
-      {"empty.txt", ""},
-      {"blanks.txt", "\n\n"},
-  };
-  for (const auto& file : files) {
-    StrView path = Fs_Join(a, SV(root), SV(file.Name));
-    CHECK(File_WriteAll(a, path, SV(file.Text)) == FileIoResult::Success);
-  }
-  CHECK(File_WriteAll(a, SVL("clippi_native_grep_it/binary.dat"),
-                     SVL("needle\n\0needle")) == FileIoResult::Success);
-  CHECK(File_WriteAll(a, SVL("clippi_native_grep_it/utf16.txt"),
-                     SVL("\xff\xfe" "n\0e\0e\0d\0l\0e\0\n\0")) == FileIoResult::Success);
-  CHECK(File_WriteAll(a, SVL("clippi_native_grep_it/utf16be.txt"),
-                     SVL("\xfe\xff" "\0n\0e\0e\0d\0l\0e\0\n")) == FileIoResult::Success);
-  CHECK(File_WriteAll(a, SVL("clippi_native_grep_it/bom.txt"),
-                     SVL("\xef\xbb\xbf" "needle\n")) == FileIoResult::Success);
-  CHECK(File_WriteAll(a, SVL("clippi_native_grep_it/invalid.txt"),
-                     SVL("\xffneedle\n")) == FileIoResult::Success);
-
-  StrView result = RunGrep(a, "{\"pattern\":\"^alpha\\\\s+[0-9]{3}$\",\"path\":\"clippi_native_grep_it/sample.txt\"}");
-  CHECK(StrView_EqCStr(result, "sample.txt:2: alpha 123"));
-  result = RunGrep(a, "{\"pattern\":\"(?i)\\\\bbeta\\\\b\",\"path\":\"clippi_native_grep_it/sample.txt\"}");
-  CHECK(StrView_EqCStr(result, "sample.txt:3: BETA beta"));
-  result = RunGrep(a, "{\"pattern\":\"a+b[0]\",\"literal\":true,\"path\":\"clippi_native_grep_it/sample.txt\"}");
-  CHECK(StrView_EqCStr(result, "sample.txt:5: literal a+b[0]"));
-  result = RunGrep(a, "{\"pattern\":\"a+b[0]\",\"path\":\"clippi_native_grep_it/sample.txt\"}");
-  CHECK(StrView_EqCStr(result, "No matches found"));
-  result = RunGrep(a, "{\"pattern\":\"\xc3\xa9" "cole\",\"literal\":true,\"ignoreCase\":true,\"path\":\"clippi_native_grep_it/sample.txt\"}");
-  CHECK(StrView_Contains(result, "sample.txt:4: caf\xc3\xa9 \xc3\x89" "COLE"));
-  result = RunGrep(a, "{\"pattern\":\"\\\\p{L}+\",\"path\":\"clippi_native_grep_it/sample.txt\"}");
-  CHECK(StrView_Contains(result, "sample.txt:4: caf\xc3\xa9"));
-  result = RunGrep(a, "{\"pattern\":\"^last$\",\"context\":1,\"path\":\"clippi_native_grep_it/sample.txt\"}");
-  CHECK(StrView_EqCStr(result, "sample.txt-5- literal a+b[0]\nsample.txt:6: last"));
-  result = RunGrep(a, "{\"pattern\":\"alpha|BETA\",\"context\":1,\"path\":\"clippi_native_grep_it/sample.txt\"}");
-  CHECK(StrView_EqCStr(result,
-      "sample.txt-1- zero\nsample.txt:2: alpha 123\nsample.txt-3- BETA beta\n"
-      "sample.txt-2- alpha 123\nsample.txt:3: BETA beta\nsample.txt-4- caf\xc3\xa9 \xc3\x89" "COLE"));
-
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"path\":\"clippi_native_grep_it\"}");
-  CHECK_ALL(StrView_Contains(result, ".hidden.txt:1: needle"),
-            StrView_Contains(result, "sub/deep.txt:1: needle"),
-            StrView_Contains(result, "only.txt:1: needle"),
-            StrView_Contains(result, "keep.skip:1: needle"),
-            !StrView_Contains(result, "ignored.txt"),
-            !StrView_Contains(result, "ignored-dir"),
-            !StrView_Contains(result, "drop.skip"),
-            !StrView_Contains(result, "sub/only.txt"),
-            !StrView_Contains(result, "extra.txt"),
-            !StrView_Contains(result, ".git/config"),
-            !StrView_Contains(result, "binary.dat"));
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"path\":\"clippi_native_grep_it/sub\"}");
-  CHECK(StrView_EqCStr(result, "deep.txt:1: needle"));
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"glob\":\"**/*.txt\",\"path\":\"clippi_native_grep_it\"}");
-  CHECK_ALL(StrView_Contains(result, "only.txt:1: needle"),
-            StrView_Contains(result, "sub/deep.txt:1: needle"),
-            !StrView_Contains(result, "other.md"));
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"glob\":\"ignored.txt\",\"path\":\"clippi_native_grep_it\"}");
-  CHECK(StrView_EqCStr(result, "ignored.txt:1: needle"));
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"glob\":\"!*.txt\",\"path\":\"clippi_native_grep_it\"}");
-  CHECK_ALL(StrView_Contains(result, "other.md:1: needle"),
-            !StrView_Contains(result, "deep.txt"));
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"glob\":\"!sub\",\"path\":\"clippi_native_grep_it\"}");
-  CHECK_ALL(!StrView_Contains(result, "sub/"), StrView_Contains(result, "other.md:1: needle"));
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"glob\":\"{**/*.txt,*.md}\",\"path\":\"clippi_native_grep_it\"}");
-  CHECK_ALL(StrView_Contains(result, "only.txt:1: needle"),
-            StrView_Contains(result, "sub/deep.txt:1: needle"),
-            StrView_Contains(result, "other.md:1: needle"));
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"glob\":\"{[o,x]ther.md,only.txt}\",\"path\":\"clippi_native_grep_it\"}");
-  CHECK_ALL(StrView_Contains(result, "other.md:1: needle"),
-            StrView_Contains(result, "only.txt:1: needle"));
-  result = RunGrep(a, "{\"pattern\":\"^needle$\",\"path\":\"clippi_native_grep_it/utf16.txt\"}");
-  CHECK(StrView_EqCStr(result, "utf16.txt:1: needle"));
-  result = RunGrep(a, "{\"pattern\":\"^needle$\",\"path\":\"clippi_native_grep_it/utf16be.txt\"}");
-  CHECK(StrView_EqCStr(result, "utf16be.txt:1: needle"));
-  result = RunGrep(a, "{\"pattern\":\"^needle$\",\"path\":\"clippi_native_grep_it/bom.txt\"}");
-  CHECK(StrView_EqCStr(result, "bom.txt:1: needle"));
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"path\":\"clippi_native_grep_it/invalid.txt\"}");
-  CHECK(StrView_Contains(result, "invalid.txt:1: \xffneedle"));
-  result = RunGrep(a, "{\"pattern\":\"needle\",\"path\":\"clippi_native_grep_it/binary.dat\"}");
-  CHECK(StrView_EqCStr(result, "No matches found"));
-  result = RunGrep(a, "{\"pattern\":\"\",\"path\":\"clippi_native_grep_it/empty.txt\"}");
-  CHECK(StrView_EqCStr(result, "No matches found"));
-  result = RunGrep(a, "{\"pattern\":\"\",\"path\":\"clippi_native_grep_it/blanks.txt\"}");
-  CHECK(StrView_EqCStr(result, "blanks.txt:1: \nblanks.txt:2: "));
-
-  StrBuf content = StrBuf_Make(a, 20000);
-  for (u32 i = 0; i < 16383; i++) StrBuf_AppendChar(&content, 'a');
-  StrBuf_AppendCStr(&content, "\xc3\xa9\nneedle");
-  CHECK(File_WriteAll(a, SVL("clippi_native_grep_it/chunks.txt"),
-                     StrBuf_View(&content)) == FileIoResult::Success);
-  result = RunGrep(a, "{\"pattern\":\"^needle$\",\"path\":\"clippi_native_grep_it/chunks.txt\"}");
-  CHECK(StrView_EqCStr(result, "chunks.txt:2: needle"));
-  StrBuf_Clear(&content);
-  for (u32 i = 0; i < 499; i++) StrBuf_AppendChar(&content, 'x');
-  StrBuf_AppendCStr(&content, "\xf0\x9f\x98\x80z\n");
-  CHECK(File_WriteAll(a, SVL("clippi_native_grep_it/wide.txt"),
-                     StrBuf_View(&content)) == FileIoResult::Success);
-  result = RunGrep(a, "{\"pattern\":\"x\",\"path\":\"clippi_native_grep_it/wide.txt\"}");
-  CHECK_ALL(StrView_Contains(result, "\xf0\x9f\x98\x80... [truncated]"),
-            !StrView_Contains(result, "\xf0\x9f\x98\x80z"));
-
-  StrBuf_Clear(&content);
-  for (u32 i = 0; i < 300; i++) {
-    for (u32 j = 0; j < 499; j++) StrBuf_AppendChar(&content, 'x');
-    StrBuf_AppendChar(&content, '\n');
-  }
-  CHECK(File_WriteAll(a, SVL("clippi_native_grep_it/output.txt"),
-                     StrBuf_View(&content)) == FileIoResult::Success);
-  result = RunGrep(a, "{\"pattern\":\"x\",\"limit\":1000,\"path\":\"clippi_native_grep_it/output.txt\"}");
-  CHECK_ALL(result.Length <= TRUNC_MAX_BYTES + 512,
-            StrView_Contains(result, "50.0KB limit reached"),
-            !StrView_Contains(result, "matches limit reached"));
-  result = RunGrep(a, "{\"pattern\":\"x\",\"context\":4294967295,\"path\":\"clippi_native_grep_it/output.txt\"}");
-  CHECK(StrView_Contains(result, "50.0KB limit reached"));
-
-  volatile i32 abort = 1;
-  ToolResult cancelled = {};
-  StrBuf cancelErr = StrBuf_Make(a, 128);
-  CHECK(!RunTool(GrepTool(), a,
-                 SVL("{\"pattern\":\"x\",\"path\":\"clippi_native_grep_it\"}"),
-                 &cancelled, &cancelErr, nullptr, &abort));
-  CHECK(StrView_Contains(StrBuf_View(&cancelErr), "Operation aborted"));
-
-  FILE* oversized = fopen("clippi_native_grep_it/oversized.txt", "wb");
-  CHECK(oversized != nullptr);
-  if (oversized) {
-    char block[16384];
-    memset(block, 'x', sizeof(block));
-    for (u32 i = 0; i < 512; i++) CHECK(fwrite(block, 1, sizeof(block), oversized) == sizeof(block));
-    CHECK(fputc('x', oversized) != EOF);
-    CHECK(fclose(oversized) == 0);
-    ToolResult oversizedResult = {};
-    StrBuf oversizedErr = StrBuf_Make(a, 128);
-    CHECK(!RunTool(GrepTool(), a,
-                   SVL("{\"pattern\":\"x\",\"path\":\"clippi_native_grep_it/oversized.txt\"}"),
-                   &oversizedResult, &oversizedErr));
-    CHECK(StrView_Contains(StrBuf_View(&oversizedErr), "Search line exceeds 8MiB"));
-  }
-
-  Arena regexArena = ArenaCreate();
-  SearchRegex regex = {};
-  StrBuf regexErr = StrBuf_Make(a, 128);
-  bool compiled = SearchRegex_Compile(&regexArena, SVL("^a+$"), false, false,
-                                       nullptr, &regex, &regexErr);
-  CHECK(compiled);
-  if (compiled) {
-    bool matched = false;
-    CHECK(SearchRegex_Match(&regex, SVL("aaaa"), &matched, &regexErr));
-    CHECK(matched);
-    usize warm = regexArena.Used;
-    for (u32 i = 0; i < 1000; i++) {
-      CHECK(SearchRegex_Match(&regex, SVL("aaaa"), &matched, &regexErr));
-      CHECK(matched);
-    }
-    CHECK(regexArena.Used == warm);
-  }
-  ArenaRelease(&regexArena);
-  regexArena = ArenaCreate();
-  regex = {};
-  StrBuf_Clear(&regexErr);
-  compiled = SearchRegex_Compile(&regexArena, SVL("^(a+)+$"), false, false,
-                                  nullptr, &regex, &regexErr);
-  CHECK(compiled);
-  if (compiled) {
-    bool matched = false;
-    CHECK(!SearchRegex_Match(&regex,
-        SVL("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"),
-        &matched, &regexErr));
-    CHECK(regexErr.Length > 0);
-  }
-  ArenaRelease(&regexArena);
-
-  for (const auto& file : files) remove(StrView_DupCStr(a, Fs_Join(a, SV(root), SV(file.Name))));
-  const char* extra[] = {"binary.dat", "utf16.txt", "utf16be.txt", "bom.txt",
-                         "invalid.txt", "chunks.txt", "wide.txt", "output.txt",
-                         "oversized.txt"};
-  for (const char* file : extra) remove(StrView_DupCStr(a, Fs_Join(a, SV(root), SV(file))));
-  CLIPPI_RMDIR("clippi_native_grep_it/.git");
-  CLIPPI_RMDIR("clippi_native_grep_it/sub");
-  CLIPPI_RMDIR("clippi_native_grep_it/ignored-dir");
-  CLIPPI_RMDIR(root);
 }
 
 struct FakeAsk {
@@ -2031,20 +870,102 @@ static void TestAskUser(Arena* a) {
   CHECK(tool.ExecMode == ToolExecMode::Sequential);
 }
 
+static void TestExecSandbox(Arena* arena) {
+  StrView roots[] = {SVL("/work/a\"b\\c"), SVL("/mem/pages")};
+  StrView denied[] = {SVL("/home/.clippi/auth.json"), SVL("/home/.ssh")};
+  ExecSandbox strict = {};
+  strict.Enabled = true;
+  strict.AllowNetwork = false;
+  strict.WritableRoots = roots;
+  strict.WritableRootCount = 2;
+  strict.DeniedReadPaths = denied;
+  strict.DeniedReadPathCount = 2;
+  StrView sbpl = Exec_BuildMacOSSandboxProfile(arena, &strict);
+  CHECK_ALL(StrView_Contains(sbpl, "(deny file-write*)"),
+            StrView_Contains(sbpl, "(subpath \"/work/a\\\"b\\\\c\")"),
+            StrView_Contains(sbpl, "(subpath \"/mem/pages\")"),
+            StrView_Contains(sbpl, "(deny file-read*"),
+            StrView_Contains(sbpl, "(subpath \"/home/.clippi/auth.json\")"),
+            StrView_Contains(sbpl, "(subpath \"/home/.ssh\")"),
+            StrView_Contains(sbpl, "(deny network-outbound)"));
+
+  ExecSandbox net = strict;
+  net.AllowNetwork = true;
+  StrView sbplNet = Exec_BuildMacOSSandboxProfile(arena, &net);
+  CHECK(!StrView_Contains(sbplNet, "(deny network-outbound)"));
+
+  // Live sandboxed execution via ShellToolContext + AgentPermissionEngine.
+  AgentPermissionEngine perms = {};
+  AgentPermissionEngine_Init(&perms, AgentPermissionMode::Auto, SVL("."),
+                             nullptr, {});
+  ShellToolContext ctx = {};
+  ctx.SandboxEnabled = true;
+  ctx.Permissions = &perms;
+  Tool shell = ShellTool(&ctx);
+  ToolResult out = {};
+  StrBuf err = StrBuf_Make(arena, 256);
+#if defined(_WIN32)
+  StrView probeCmd = SVL("{\"command\":\"Write-Output \\\"sb=$env:CLIPPI_SANDBOX\\\"\"}");
+#else
+  StrView probeCmd = SVL("{\"command\":\"echo sb=$CLIPPI_SANDBOX\"}");
+#endif
+  CHECK(RunTool(shell, arena, probeCmd, &out, &err));
+  CHECK(out.Content.Count == 1 &&
+        StrView_Contains(out.Content.Data[0].Text, "sb=1"));
+
+  // Yolo mode bypasses the sandbox.
+  AgentPermissionEngine_SetMode(&perms, AgentPermissionMode::Yolo);
+  out = {};
+  StrBuf_Clear(&err);
+  CHECK(RunTool(shell, arena, probeCmd, &out, &err));
+  CHECK(out.Content.Count == 1 &&
+        !StrView_Contains(out.Content.Data[0].Text, "sb=1"));
+  AgentPermissionEngine_Close(&perms);
+
+#if !defined(_WIN32)
+  StrBuf baseDir = StrBuf_Make(arena, 96);
+  StrBuf_AppendCStr(&baseDir, "/tmp/clippi-sb-test-");
+  StrBuf_AppendU64(&baseDir, MonotonicMillis());
+  StrView allowedDir = Fs_Join(arena, StrBuf_View(&baseDir), SVL("allowed"));
+  StrView blockedDir = Fs_Join(arena, StrBuf_View(&baseDir), SVL("blocked"));
+  StrView secretDir = Fs_Join(arena, StrBuf_View(&baseDir), SVL("secret"));
+  CHECK(Fs_MkdirP(arena, allowedDir));
+  CHECK(Fs_MkdirP(arena, blockedDir));
+  CHECK(Fs_MkdirP(arena, secretDir));
+  StrView secretFile = Fs_Join(arena, secretDir, SVL("token.txt"));
+  CHECK(File_WriteAll(arena, secretFile, SVL("top-secret")) ==
+        FileIoResult::Success);
+
+  StrView sbRoots[] = {allowedDir};
+  StrView sbDenied[] = {secretDir};
+  ExecSandbox live = {};
+  live.Enabled = true;
+  live.AllowNetwork = false;
+  live.WritableRoots = sbRoots;
+  live.WritableRootCount = 1;
+  live.DeniedReadPaths = sbDenied;
+  live.DeniedReadPathCount = 1;
+
+  StrBuf readSecret = StrBuf_Make(arena, 128);
+  StrBuf_AppendCStr(&readSecret, "cat \"");
+  StrBuf_Append(&readSecret, secretFile);
+  StrBuf_AppendChar(&readSecret, '"');
+  ExecResult deniedRead = Exec_RunStreaming(
+      arena, StrBuf_View(&readSecret), 5000, nullptr, nullptr, nullptr, &live);
+  CHECK_ALL(deniedRead.Spawned, deniedRead.ExitCode != 0);
+
+  Fs_RemoveTree(arena, StrBuf_View(&baseDir));
+#endif
+}
+
 void TestTools() {
   Arena a = ArenaCreate();
   TestToolPermissions(&a);
-  TestRead(&a);
-  TestReadTruncation(&a);
+  TestImageMime();
   TestShell(&a);
   TestSpawnIsolation(&a);
   TestShellOverflow(&a);
-  TestWrite(&a);
-  TestEdit(&a);
-  TestTreeTools(&a);
-  TestLsSelection(&a);
-  TestNativeGrep(&a);
-  TestUnicodeGrep(&a);
+  TestExecSandbox(&a);
   TestAskUser(&a);
   ArenaRelease(&a);
 }

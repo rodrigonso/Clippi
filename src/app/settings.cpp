@@ -113,20 +113,6 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
       return AppSettingsLoadResult::Malformed;
   }
 
-  AgentCompactionPolicy compaction = AgentCompactionPolicy_Default();
-  JsonValue* compactionValue = Json_Get(root, "compaction");
-  if (compactionValue) {
-    if (!Json_IsObject(compactionValue)) return AppSettingsLoadResult::Malformed;
-    JsonValue* enabled = Json_Get(compactionValue, "enabled");
-    if (enabled) {
-      if (enabled->Kind != JsonKind::Bool) return AppSettingsLoadResult::Malformed;
-      compaction.Enabled = enabled->Bool;
-    }
-    if (!ReadTokenCount(compactionValue, "reserveTokens", &compaction.ReserveTokens) ||
-        !ReadTokenCount(compactionValue, "keepRecentTokens", &compaction.KeepRecentTokens))
-      return AppSettingsLoadResult::Malformed;
-  }
-
   AgentRetryPolicy retry = AgentRetryPolicy_Default();
   JsonValue* retryValue = Json_Get(root, "retry");
   if (retryValue) {
@@ -250,7 +236,6 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
   out->Model = model->Str;
   out->DefaultTrust = defaultTrust;
   out->Profile = profile;
-  out->Compaction = compaction;
   out->Retry = retry;
   out->TurnLimit = turnLimit;
   out->PermissionMode = permissionMode;
@@ -291,21 +276,7 @@ bool AppSettings_Save(Arena* a, StrView path, const AppSettings* settings) {
     StrBuf_AppendCStr(&content, ",\"contextWindow\":");
     StrBuf_AppendU64(&content, settings->Profile.ContextWindow);
   }
-  // Normalize on write: a zero would round-trip into a file the loader rejects.
-  u32 reserveTokens = settings->Compaction.ReserveTokens
-                          ? settings->Compaction.ReserveTokens
-                          : AGENT_COMPACTION_DEFAULT_RESERVE_TOKENS;
-  u32 keepRecentTokens = settings->Compaction.KeepRecentTokens
-                             ? settings->Compaction.KeepRecentTokens
-                             : AGENT_COMPACTION_DEFAULT_KEEP_RECENT_TOKENS;
-  StrBuf_AppendCStr(&content, ",\"compaction\":{\"enabled\":");
-  StrBuf_AppendCStr(&content, settings->Compaction.Enabled ? "true" : "false");
-  StrBuf_AppendCStr(&content, ",\"reserveTokens\":");
-  StrBuf_AppendU64(&content, reserveTokens);
-  StrBuf_AppendCStr(&content, ",\"keepRecentTokens\":");
-  StrBuf_AppendU64(&content, keepRecentTokens);
-  StrBuf_AppendChar(&content, '}');
-  // Same normalization: a zero delay would not survive the strict loader.
+  // Normalize on write: a zero delay would not survive the strict loader.
   u32 baseDelayMs = settings->Retry.BaseDelayMs
                         ? settings->Retry.BaseDelayMs
                         : AGENT_RETRY_DEFAULT_BASE_DELAY_MS;

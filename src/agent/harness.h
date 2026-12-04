@@ -1,7 +1,6 @@
 #pragma once
 
 #include "agent/ask.h"
-#include "agent/compaction.h"
 #include "agent/harness_event.h"
 #include "agent/hooks.h"
 #include "agent/permissions.h"
@@ -19,9 +18,8 @@ struct AgentHarnessConfig {
   ToolExecution ToolExec;
   u32 MaxParallelTools;
   AgentRetryPolicy Retry;
-  // Zero-initialized means unlimited (pi's behaviour).
+  // Zero-initialized means unlimited.
   AgentTurnLimitPolicy TurnLimit;
-  AgentCompactionPolicy Compaction;
   AgentHarnessHooks Hooks;
   AgentHarnessEventObserver Events;
   AgentAskUser AskUser;
@@ -51,7 +49,7 @@ struct AgentHarness {
   Arena Queued;   // recycled whenever all queues drain
   // Reset every turn: nothing allocated here may outlive its turn.
   Arena Work;
-  // Reset with Work at the end of each Run/Compact/Navigate.
+  // Reset with Work at the end of each Run/Navigate.
   Arena RunMem;
   // Not State: State is append-only and would leak a copy per failure.
   Arena LastResult;
@@ -114,15 +112,9 @@ SessionResult AgentHarness_WatchNext(Arena* arena, AgentHarnessWatch* watch,
                                      AgentHarnessEvent* out);
 SessionResult AgentHarness_WatchRequestClose(AgentHarnessWatch* watch);
 SessionResult AgentHarness_WatchClose(AgentHarnessWatch* watch);
-// A result's Message stays valid only until the next accepted run, compaction,
+// A result's Message stays valid only until the next accepted run,
 // navigation, metadata change, fork, or Close.
 SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt);
-SessionResult AgentHarness_Compact(AgentHarness* harness,
-                                   StrView instructions = StrView{});
-// For an idle session whose prompt cache has gone cold. `outCompacted` is
-// false, with an Ok result, when there was nothing beyond the keep-recent
-// budget to fold.
-SessionResult AgentHarness_CompactIdle(AgentHarness* harness, bool* outCompacted);
 SessionResult AgentHarness_Navigate(AgentHarness* harness, DurableId targetEntryId);
 SessionResult AgentHarness_LabelBranch(AgentHarness* harness, StrView label);
 SessionResult AgentHarness_SetName(AgentHarness* harness, StrView name);
@@ -153,3 +145,12 @@ bool AgentHarness_ResolvePermissionRequest(AgentHarness* harness, Arena* arena,
 SessionResult AgentHarness_QueueSteering(AgentHarness* harness, StrView text);
 SessionResult AgentHarness_QueueFollowUp(AgentHarness* harness, StrView text);
 SessionResult AgentHarness_QueueNextTurn(AgentHarness* harness, StrView text);
+
+// `Usage::Input` excludes cache hits, so they are added back.
+inline u32 AgentContext_UsageTokens(const Usage* use) {
+  if (!use) return 0;
+  return AddSaturated(AddSaturated(use->Input, use->CacheRead), use->Output);
+}
+
+u32 AgentContext_EstimateMessageTokens(const Message* message);
+u32 AgentContext_EstimateContextTokens(const Message* messages, u32 count);

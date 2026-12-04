@@ -95,7 +95,6 @@ act immediately.
   inspect, rename, browse, or switch durable sessions (cross-project resume
   switches cwd and re-evaluates trust).
 - `/tree`, `/checkout <entry-id>`, `/fork [entry-id]` — navigate or fork branches.
-- `/compact [instructions]` — durably summarize the active branch.
 - `/memory [lint|on|off|restore]`, `/dream [watch]` — manage the
   [memory wiki](CONFIGURATION.md#memory-wiki-and-dreaming).
 - `/skill:<name>` and `/<template>` — invoke

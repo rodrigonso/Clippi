@@ -13,7 +13,6 @@ enum class AppCommandKind : u8 {
   Tree,
   Checkout,
   Fork,
-  Compact,
   Trust,
   Permissions,
   Reload,
@@ -99,7 +98,6 @@ struct AppCommandHandlers {
   AppCommandArgHandlerFn Tree;
   AppCommandArgHandlerFn Checkout;
   AppCommandArgHandlerFn Fork;
-  AppCommandArgHandlerFn Compact;
   AppCommandArgHandlerFn Trust;
   AppCommandArgHandlerFn Permissions;
   AppCommandArgHandlerFn Reload;

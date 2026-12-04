@@ -1,5 +1,4 @@
 #pragma once
-#include "agent/compaction.h"
 #include "agent/primitives.h"
 #include "base/arena.h"
 #include "base/array.h"
@@ -27,7 +26,6 @@ struct AppSettings {
   StrView Model;
   DefaultProjectTrust DefaultTrust;
   ModelRequestProfile Profile;
-  AgentCompactionPolicy Compaction = AgentCompactionPolicy_Default();
   AgentRetryPolicy Retry = AgentRetryPolicy_Default();
   AgentTurnLimitPolicy TurnLimit = AgentTurnLimitPolicy_Default();
   AgentPermissionMode PermissionMode = AgentPermissionMode::Auto;
@@ -40,7 +38,7 @@ struct AppSettings {
   bool Memory = true;
   StrView DreamModel;
   // Absent defers to the provider's PromptCacheIdleMinutes; zero disables
-  // cold-cache compaction and dreaming.
+  // idle dreaming.
   bool HasCacheIdleMinutes = false;
   u32 CacheIdleMinutes = 0;
   Array<StrView> Skills;

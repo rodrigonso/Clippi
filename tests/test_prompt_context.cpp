@@ -23,16 +23,6 @@ i32 FindText(StrView haystack, const char* needle) {
   return -1;
 }
 
-i32 CountText(StrView haystack, const char* needle) {
-  StrView value = SV(needle);
-  if (!value.Length || value.Length > haystack.Length) return 0;
-  i32 count = 0;
-  for (u32 i = 0; i + value.Length <= haystack.Length; i++) {
-    if (memcmp(haystack.Data + i, value.Data, value.Length) == 0) count++;
-  }
-  return count;
-}
-
 void RemoveDir(const char* path) {
 #if defined(_WIN32)
   _rmdir(path);
@@ -57,11 +47,6 @@ u32 CountSkillsUnder(const PromptContext* context, const char* marker) {
   return count;
 }
 
-constexpr StrView kReadGuidelines[] = {
-    SVL("Use read to examine files instead of cat or sed."),
-    SVL("Shared guideline")};
-constexpr StrView kShellGuidelines[] = {SVL("Shared guideline")};
-
 Tool MakeTool(const char* name, StrView snippet, const StrView* guidelines,
               u32 guidelineCount) {
   Tool tool = {};
@@ -74,17 +59,15 @@ Tool MakeTool(const char* name, StrView snippet, const StrView* guidelines,
 }
 void TestPromptAssembly(Arena* scratch, StrView root, StrView cwd,
                         StrView agentDirectory) {
-  Tool tools[3] = {
-      MakeTool("read", SVL("Read file contents"), kReadGuidelines, 2),
-      MakeTool("shell", SVL("Execute shell commands (ls, grep, find, etc.)"),
-               kShellGuidelines, 1),
+  Tool tools[2] = {
+      MakeTool("shell", SVL("Execute shell commands"), nullptr, 0),
       MakeTool("silent_tool", {}, nullptr, 0)};
 
   PromptContextOptions options = {};
   options.WorkingDirectory = cwd;
   options.AgentDirectory = agentDirectory;
   options.Tools = tools;
-  options.ToolCount = 3;
+  options.ToolCount = 2;
   options.NoContextFiles = true;
   options.NoSkills = true;
   options.ProjectTrusted = true;
@@ -93,34 +76,23 @@ void TestPromptAssembly(Arena* scratch, StrView root, StrView cwd,
   CHECK(PromptContext_Build(&options, &context, &error));
   CHECK_ALL(
       FindText(context.SystemPrompt,
-               "You are an expert coding assistant operating inside Clippi, a "
-               "coding agent harness. You help users by reading files, "
-               "executing commands, editing code, and writing new files."
-               "\n\nAvailable tools:"
-               "\n- read: Read file contents"
-               "\n- shell: Execute shell commands (ls, grep, find, etc.)"
-               "\n\nGuidelines:"
-               "\n- Use shell for file operations like ls, rg, find"
-               "\n- Use read to examine files instead of cat or sed."
-               "\n- Shared guideline"
-               "\n- Be concise in your responses"
-               "\n- Show file paths clearly when working with files"
-               "\nCurrent working directory: ") == 0,
-      CountText(context.SystemPrompt, "- Shared guideline") == 1,
+               "You are operating inside Clippi, an agent harness running on ") == 0,
+      StrView_Contains(context.SystemPrompt,
+                       "\n\nAvailable tools:\n- shell: Execute shell commands\n"),
+      StrView_Contains(context.SystemPrompt, "Execution:"),
+      StrView_Contains(context.SystemPrompt, "\nCurrent working directory: "),
+      !StrView_Contains(context.SystemPrompt, "Guidelines:"),
       !StrView_Contains(context.SystemPrompt, "silent_tool"),
       !StrView_Contains(context.SystemPrompt, "schema description"),
-      !StrView_Contains(context.SystemPrompt, "2026"));
+      !StrView_Contains(context.SystemPrompt, "context.json"));
   PromptContext_Release(&context);
 
-  Tool searchTools[2] = {
-      tools[1],
-      MakeTool("grep", SVL("Search file contents for patterns"), nullptr, 0)};
-  options.Tools = searchTools;
-  options.ToolCount = 2;
+  options.ContextPath = SVL("/tmp/session/context.json");
   StrBuf_Clear(&error);
   CHECK(PromptContext_Build(&options, &context, &error));
-  CHECK(!StrView_Contains(context.SystemPrompt, "Use shell for file operations"));
+  CHECK(StrView_Contains(context.SystemPrompt, "/tmp/session/context.json"));
   PromptContext_Release(&context);
+  options.ContextPath = {};
 
   options.Tools = nullptr;
   options.ToolCount = 0;
@@ -131,7 +103,7 @@ void TestPromptAssembly(Arena* scratch, StrView root, StrView cwd,
 
   StrView appendInputs[] = {SVL("first addition"), SVL("second addition")};
   options.Tools = tools;
-  options.ToolCount = 3;
+  options.ToolCount = 2;
   options.HasExplicitSystemPrompt = true;
   options.ExplicitSystemPrompt = SVL("custom base");
   options.ExplicitAppendPrompts = appendInputs;
@@ -228,11 +200,11 @@ void TestSkillsBlock(Arena* scratch, StrView cwd, StrView agentDirectory) {
       SVL("---\nname: placement\ndescription: Placement probe skill\n---\n"
           "Body text")));
 
-  Tool readTool = MakeTool("read", SVL("Read file contents"), nullptr, 0);
+  Tool shellTool = MakeTool("shell", SVL("Execute shell commands"), nullptr, 0);
   PromptContextOptions options = {};
   options.WorkingDirectory = cwd;
   options.AgentDirectory = agentDirectory;
-  options.Tools = &readTool;
+  options.Tools = &shellTool;
   options.ToolCount = 1;
   options.ProjectTrusted = true;
   PromptContext context = {};
@@ -249,7 +221,7 @@ void TestSkillsBlock(Arena* scratch, StrView cwd, StrView agentDirectory) {
             StrView_Contains(
                 context.SystemPrompt,
                 "\n\nThe following skills provide specialized instructions for "
-                "specific tasks.\nUse the read tool to load a skill's file when "
+                "specific tasks.\nRead a skill's file using the shell when "
                 "the task matches its description.\nWhen a skill file "
                 "references a relative path, resolve it against the skill "
                 "directory (parent of SKILL.md / dirname of the path) and use "
@@ -263,15 +235,15 @@ void TestSkillsBlock(Arena* scratch, StrView cwd, StrView agentDirectory) {
             CountSkillsUnder(&context, "clippi_prompt_context_test") == 1);
   PromptContext_Release(&context);
 
-  Tool shellTool = MakeTool("shell", SVL("Execute shell commands"), nullptr, 0);
-  options.Tools = &shellTool;
+  Tool askTool = MakeTool("ask_user", SVL("Ask the user"), nullptr, 0);
+  options.Tools = &askTool;
   StrBuf_Clear(&error);
   CHECK(PromptContext_Build(&options, &context, &error));
   CHECK_ALL(!StrView_Contains(context.SystemPrompt, "<available_skills>"),
             CountSkillsUnder(&context, "clippi_prompt_context_test") == 1);
   PromptContext_Release(&context);
 
-  options.Tools = &readTool;
+  options.Tools = &shellTool;
   options.NoSkills = true;
   StrBuf_Clear(&error);
   CHECK(PromptContext_Build(&options, &context, &error));

@@ -15,10 +15,22 @@ struct ExecResult {
 
 typedef bool (*ExecChunkFn)(void* user, StrView chunk);
 
+struct ExecSandbox {
+  bool Enabled;
+  bool AllowNetwork;
+  const StrView* WritableRoots;
+  u32 WritableRootCount;
+  const StrView* DeniedReadPaths;
+  u32 DeniedReadPathCount;
+};
+
+// Generates a macOS Seatbelt (SBPL) profile from `sandbox`.
+StrView Exec_BuildMacOSSandboxProfile(Arena* arena, const ExecSandbox* sandbox);
+
 // Security: Windows bare names resolve via PATH only, never the cwd.
 ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
                              volatile i32* abort, ExecChunkFn onData,
-                             void* user);
+                             void* user, const ExecSandbox* sandbox = nullptr);
 
 struct ExecArgvSink {
   void* User;

@@ -138,7 +138,7 @@ void TestPromptBlock(Arena* scratch) {
       StrBuf_View(&out),
       SVL("\n\nThe following skills provide specialized instructions for "
           "specific tasks.\n"
-          "Use the read tool to load a skill's file when the task matches its "
+          "Read a skill's file using the shell when the task matches its "
           "description.\n"
           "When a skill file references a relative path, resolve it against "
           "the skill directory (parent of SKILL.md / dirname of the path) and "

@@ -2,24 +2,23 @@
 #include "agent/ask.h"
 #include "agent/tool.h"
 
-Tool ReadTool();
-
 struct ShellCaptureIo;
+struct AgentPermissionEngine;
 
 // Re-read every call; mutate only while no tool runs (workers read it).
 struct ShellToolContext {
   StrView Directory;
   const ShellCaptureIo* OutputIo;
+  bool SandboxEnabled;
+  bool SandboxAllowNetwork;
+  const StrView* WritableRoots;
+  u32 WritableRootCount;
+  const StrView* DeniedReadPaths;
+  u32 DeniedReadPathCount;
+  const AgentPermissionEngine* Permissions;
 };
 
 Tool ShellTool(ShellToolContext* context = nullptr);
-Tool WriteTool();
-Tool EditTool();
-Tool LsTool();
-Tool FindTool();
-Tool GrepTool();
-
-struct AgentPermissionEngine;
 
 struct AskUserToolContext {
   AgentAskUser Ask;

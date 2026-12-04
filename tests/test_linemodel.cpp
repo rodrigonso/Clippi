@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "app/memory.h"
 #include "base/arena.h"
 #include "check.h"
 #include "tools/tools.h"
@@ -10,9 +9,7 @@
 namespace {
 
 StrView BuiltinLabel(StrView name) {
-  Tool builtins[] = {ReadTool(), WriteTool(), EditTool(),  LsTool(),
-                     FindTool(), GrepTool(),  ShellTool(), AskUserTool(),
-                     RememberTool(nullptr)};
+  Tool builtins[] = {ShellTool(), AskUserTool()};
   for (const Tool& tool : builtins)
     if (StrView_Eq(tool.Name, name)) return tool.Label;
   return {};
@@ -828,8 +825,7 @@ void TestLineModel() {
     LineModel tools;
     LineModel_Init(&tools, &a, 100, 5000);
     AddTool(&tools, SVL("shell-id"), SVL("shell"), SVL("{\"command\":\"echo hi\"}"));
-    AddTool(&tools, SVL("read-id"), SVL("read"),
-                      SVL("{\"path\":\"src/main.cpp\",\"offset\":10,\"limit\":5}"));
+    AddTool(&tools, SVL("custom-id"), SVL("custom"), SVL("{\"path\":\"src/main.cpp\"}"));
     CHECK_ALL(BlankRows(&tools) == 0, tools.Entries.Count == 2,
               StrView_Eq(tools.Entries.Data[0].Tool.View.Marker, SVL("$")),
               tools.Entries.Data[0].Collapsed, tools.Entries.Data[1].Collapsed,
@@ -837,43 +833,42 @@ void TestLineModel() {
 
     CHECK(Finish(&tools, SVL("shell-id"), SVL("hi")));
     CHECK_ALL(tools.Entries.Data[0].Tool.Done, !tools.Entries.Data[1].Tool.Done);
-    CHECK(Finish(&tools, SVL("read-id"), SVL("alpha-preview\nbeta-preview\ngamma-preview")));
+    CHECK(Finish(&tools, SVL("custom-id"), SVL("alpha-preview\nbeta-preview\ngamma-preview")));
     const SpanLine* shellRow = FindRow(&a, &tools, "Shell echo hi");
     CHECK(shellRow != nullptr);
     CHECK_ALL(TextEq(shellRow->Spans.Data[1].Text, SVL("\xe2\x96\xb8")),
               shellRow->Spans.Data[1].St.Fg == 244,
               shellRow->Spans.Data[1].St.Attr == ATTR_NONE,
               AnyRowHas(&a, &tools, " \xe2\x96\xb8  Shell echo hi  exit 0 \xc2\xb7 1 line"),
-              AnyRowHas(&a, &tools, "Read src/main.cpp L10:14"),
-              AnyRowHas(&a, &tools, "3 lines"),
+              AnyRowHas(&a, &tools, "completed"),
               !AnyRowHas(&a, &tools, "alpha-preview"));
     u64 shellEntryId = tools.Entries.Data[0].Id;
-    u64 readEntryId = tools.Entries.Data[1].Id;
-    u32 readFirst = 0;
-    u32 readRows = 0;
-    bool found = LineModel_FindEntryRows(&tools, readEntryId, &readFirst, &readRows);
-    CHECK_ALL(found, readRows == 1, !LineModel_At(&tools, readFirst)->HasHiddenContent);
+    u64 customEntryId = tools.Entries.Data[1].Id;
+    u32 customFirst = 0;
+    u32 customRows = 0;
+    bool found = LineModel_FindEntryRows(&tools, customEntryId, &customFirst, &customRows);
+    CHECK_ALL(found, customRows == 1, !LineModel_At(&tools, customFirst)->HasHiddenContent);
 
     CHECK(LineModel_ToggleAllTools(&tools));
     CHECK_ALL(!LineModel_IsEntryCollapsed(&tools, shellEntryId),
-              !LineModel_IsEntryCollapsed(&tools, readEntryId),
+              !LineModel_IsEntryCollapsed(&tools, customEntryId),
               AnyRowHas(&a, &tools, "alpha-preview"),
               AnyRowHas(&a, &tools, "beta-preview"),
               AnyRowHas(&a, &tools, "gamma-preview"));
-    const SpanLine* readPreview = FindRow(&a, &tools, "alpha-preview");
-    CHECK(readPreview != nullptr);
-    CHECK_ALL(RowStartsWith(&a, readPreview, "    "), readPreview->EntryId == readEntryId);
+    const SpanLine* customPreview = FindRow(&a, &tools, "alpha-preview");
+    CHECK(customPreview != nullptr);
+    CHECK_ALL(RowStartsWith(&a, customPreview, "    "), customPreview->EntryId == customEntryId);
     CHECK(LineModel_ToggleAllTools(&tools));
     CHECK_ALL(LineModel_IsEntryCollapsed(&tools, shellEntryId),
-              LineModel_IsEntryCollapsed(&tools, readEntryId),
+              LineModel_IsEntryCollapsed(&tools, customEntryId),
               !AnyRowHas(&a, &tools, "alpha-preview"));
 
     CHECK(LineModel_ToggleEntry(&tools, shellEntryId));
     CHECK_ALL(!LineModel_IsEntryCollapsed(&tools, shellEntryId),
-              LineModel_IsEntryCollapsed(&tools, readEntryId));
+              LineModel_IsEntryCollapsed(&tools, customEntryId));
     CHECK(LineModel_ToggleAllTools(&tools));
     CHECK_ALL(!LineModel_IsEntryCollapsed(&tools, shellEntryId),
-              !LineModel_IsEntryCollapsed(&tools, readEntryId));
+              !LineModel_IsEntryCollapsed(&tools, customEntryId));
     CHECK(LineModel_ToggleAllTools(&tools));
 
     AddTool(
@@ -896,29 +891,18 @@ void TestLineModel() {
               AnyRowHas(&a, &toolWrap, "\xe2\x80\xa6"));
     CHECK(LineModel_ToggleEntry(&toolWrap, shellId));
     CHECK(RowStartsWith(&a, LineModel_At(&toolWrap, 1), "    "));
-
-    AddTool(&toolWrap, SVL("read"), SVL("read"),
-                      SVL("{\"path\":\"src/very_long_file.cpp\"}"));
-    u64 readId = toolWrap.Entries.Data[1].Id;
-    CHECK(LineModel_ToggleEntry(&toolWrap, readId));
-    const SpanLine* readPath = FindRow(&a, &toolWrap, "src/");
-    CHECK(readPath != nullptr);
-    CHECK(RowStartsWith(&a, readPath, "    "));
     LineModel_Release(&toolWrap);
   }
 
   {
     LineModel compact;
     LineModel_Init(&compact, &a, 48, 5000);
-    AddTool(&compact, SVL("unicode"), SVL("edit"),
-                      SVL("{\"path\":\"src/a_very_long_directory/\xe4\xb8\xad\xe6\x96\x87/status.cpp\","
-                          "\"oldText\":\"a\",\"newText\":\"b\"}"));
-    CHECK(Finish(&compact, SVL("unicode"), SVL("-1 old\n+1 new\n+2 added")));
+    AddTool(&compact, SVL("unicode"), SVL("shell"),
+                      SVL("{\"command\":\"echo src/a_very_long_directory/\xe4\xb8\xad\xe6\x96\x87/status.cpp\"}"));
+    CHECK(Finish(&compact, SVL("unicode"), SVL("line 1\nline 2\nline 3")));
     const SpanLine* row = LineModel_At(&compact, 0);
-    CHECK_ALL(LineModel_Count(&compact) == 1, RowHas(&a, row, "status.cpp"),
-              RowHas(&a, row, "\xe2\x80\xa6"), RowHas(&a, row, "+2 -1"),
-              TextEq(SpansWithFg(&a, row, 71), SVL("+2 ")),
-              TextEq(SpansWithFg(&a, row, 167), SVL("-1")));
+    CHECK_ALL(LineModel_Count(&compact) == 1,
+              RowHas(&a, row, "\xe2\x80\xa6"), RowHas(&a, row, "3 lines"));
     bool fits = true;
     for (u16 width = 1; width <= 100; width++) {
       LineModel_SetWidth(&compact, width);
@@ -927,23 +911,22 @@ void TestLineModel() {
       StrView displayed = LineModel_ExtractDisplayRow(&a, &layout, 0, width);
       fits = fits && LineModel_Count(&compact) == 1 && AllRowsFit(&compact, width) &&
              TextWidth(displayed) <= width;
-      if (width >= 32) fits = fits && StrView_Contains(displayed, "+2 -1");
+      if (width >= 32) fits = fits && StrView_Contains(displayed, "3 lines");
     }
     CHECK(fits);
     LineModel_SetWidth(&compact, 100);
     CHECK(LineModel_ToggleEntry(&compact, compact.Entries.Data[0].Id));
     CHECK_ALL(AnyRowHas(&a, &compact, "src/a_very_long_directory/"),
               TextEq(LineModel_At(&compact, 0)->Spans.Data[1].Text, SVL("\xe2\x96\xbe")),
-              AnyRowHas(&a, &compact, "+2 added"));
+              AnyRowHas(&a, &compact, "line 3"));
     LineModel_Release(&compact);
   }
 
   {
     LineModel failures;
     LineModel_Init(&failures, &a, 72, 5000, false);
-    AddTool(&failures, SVL("edit-fail"), SVL("edit"),
-                      SVL("{\"path\":\"a.cpp\",\"oldText\":\"a\",\"newText\":\"b\"}"));
-    CHECK(Finish(&failures, SVL("edit-fail"),
+    AddTool(&failures, SVL("custom-fail"), SVL("custom"), SVL("{\"x\":1}"));
+    CHECK(Finish(&failures, SVL("custom-fail"),
                  SVL("Target text was not found.\nCheck the original text.\nMore details."), true));
     CHECK_ALL(failures.Entries.Data[0].Collapsed, LineModel_Count(&failures) == 3,
               AnyRowHas(&a, &failures, "Target text was not found."),
@@ -1000,7 +983,7 @@ void TestLineModel() {
     LineModel_SetThinking(&accented, 1000, 1200);
     row = FindRow(&a, &accented, "Thinking");
     CHECK(row != nullptr && row->Spans.Data[1].Live && row->Spans.Data[1].St.Fg == 33);
-    AddTool(&accented, SVL("t1"), SVL("read"), SVL("{\"path\":\"a.md\"}"), 1000);
+    AddTool(&accented, SVL("t1"), SVL("shell"), SVL("{\"command\":\"echo a.md\"}"), 1000);
     row = FindRow(&a, &accented, "a.md");
     CHECK(row != nullptr && row->Spans.Data[1].St.Fg == 33);
     CHECK(Finish(&accented, SVL("t1"), SVL("ok")));
@@ -1085,115 +1068,11 @@ void TestLineModel() {
   {
     LineModel summaries;
     LineModel_Init(&summaries, &a, 120, 5000);
-    struct SummaryCase {
-      StrView Id;
-      StrView Name;
-      StrView Args;
-      StrView Result;
-      const char* Expected;
-      const char* Detail;
-    };
-    SummaryCase cases[] = {
-        {SVL("grep"), SVL("grep"),
-         SVL("{\"pattern\":\"needle\",\"path\":\"src\",\"glob\":\"*.cpp\"}"),
-         SVL("a.cpp-1-before\na.cpp:2: one\na.cpp-3-after\nb.cpp:4: two"),
-         "Grep \"needle\" in src (*.cpp)", "2 matching lines"},
-        {SVL("find"), SVL("find"), SVL("{\"pattern\":\"*.h\",\"path\":\"src\"}"),
-         SVL("a.h\nb.h"), "2 files", nullptr},
-        {SVL("ls"), SVL("ls"), SVL("{\"path\":\"src\"}"), SVL("agent/\nterm/"),
-         "2 entries", nullptr},
-        {SVL("write"), SVL("write"), SVL("{\"path\":\"out.txt\",\"content\":\"abc\"}"),
-         SVL("Successfully wrote 3 bytes to out.txt"), "3 bytes", nullptr},
-        {SVL("edit"), SVL("edit"),
-         SVL("{\"path\":\"a.cpp\",\"edits\":[{\"oldText\":\"a\",\"newText\":\"b\"},{\"oldText\":\"c\",\"newText\":\"d\"}]}"),
-         SVL("Successfully replaced 2 block(s) in a.cpp.\n\n"
-             " 1 context\n-2 old one\n+2 new one\n-3 old two\n+3 new two\n+4 added\n"),
-         "+3 -2", nullptr},
-        {SVL("single-edit"), SVL("edit"),
-         SVL("{\"path\":\"b.cpp\",\"oldText\":\"a\",\"newText\":\"b\"}"),
-         SVL("Successfully replaced 1 block(s) in b.cpp.\n\n"
-             " 1 context\n-2 old\n+2 new\n"),
-         "+1 -1", nullptr},
-        {SVL("add-only-edit"), SVL("edit"),
-         SVL("{\"path\":\"c.cpp\",\"oldText\":\"a\",\"newText\":\"b\"}"),
-         SVL("Successfully replaced 1 block(s) in c.cpp.\n\n"
-             " 1 context\n+2 added one\n+3 added two\n"),
-         "+2 -0", nullptr},
-        {SVL("dash-body-edit"), SVL("edit"),
-         SVL("{\"path\":\"d.md\",\"oldText\":\"a\",\"newText\":\"b\"}"),
-         SVL("Successfully replaced 1 block(s) in d.md.\n\n"
-             " 1 intro\n+2 - bullet added\n- not a diff line\n"),
-         "+1 -0", nullptr},
-        {SVL("fallback-edit"), SVL("edit"),
-         SVL("{\"path\":\"e.cpp\",\"oldText\":\"a\",\"newText\":\"b\"}"),
-         SVL("Successfully replaced 1 block(s) in e.cpp."), "1 block replaced", nullptr},
-        {SVL("bracket-read"), SVL("read"), SVL("{\"path\":\"notes.txt\"}"),
-         SVL("first\n\n[section]\nlast"), "4 lines", nullptr},
-        {SVL("grep-limited"), SVL("grep"), SVL("{\"pattern\":\"x\"}"),
-         SVL("a.cpp-1-context\na.cpp:2: x\nb.cpp:3: x\n\n"
-             "[2 matches limit reached. Use limit=4 for more]"),
-         "2 matching lines shown", nullptr},
-        {SVL("find-limited"), SVL("find"), SVL("{\"pattern\":\"*.h\"}"),
-         SVL("a.h\nb.h\n[2 results limit reached. Use limit=4 for more]"),
-         "2 files shown", nullptr},
-        {SVL("ls-limited"), SVL("ls"), SVL("{\"path\":\"src\"}"),
-         SVL("a.h\nb.h\n\n[50.0KB limit reached]"), "2 entries shown", nullptr},
-        {SVL("grep-line-truncated"), SVL("grep"), SVL("{\"pattern\":\"x\"}"),
-         SVL("a.cpp:1: x\n\n[Some lines truncated to 500 chars. Use read tool to see full lines]"),
-         "1 matching line", nullptr},
-    };
-    bool summariesMatch = true;
-    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-      SummaryCase c = cases[i];
-      AddTool(&summaries, c.Id, c.Name, c.Args);
-      bool caseMatches = Finish(&summaries, c.Id, c.Result) &&
-                         AnyRowHas(&a, &summaries, c.Expected) &&
-                         (c.Detail == nullptr || AnyRowHas(&a, &summaries, c.Detail));
-      summariesMatch = caseMatches && summariesMatch;
-    }
-    CHECK(summariesMatch);
-
-    AddTool(&summaries, SVL("grep-limit-text"), SVL("grep"),
-                      SVL("{\"pattern\":\"limit reached\"}"));
-    CHECK(Finish(&summaries, SVL("grep-limit-text"), SVL("a.cpp:1: limit reached")));
-    CHECK(TextEq(StrBuf_View(&summaries.Entries.Data[summaries.Entries.Count - 1].Tool.View.Outcome),
-                 SVL("1 matching line")));
-
-    AddTool(&summaries, SVL("scaled-write"), SVL("write"),
-                      SVL("{\"path\":\"large.txt\",\"content\":\"\"}"));
-    summaries.Entries.Data[summaries.Entries.Count - 1].Tool.View.CountHint = 1234;
-    CHECK(Finish(&summaries, SVL("scaled-write"), SVL("Successfully wrote 1234 bytes")));
-    CHECK(AnyRowHas(&a, &summaries, "1.2 KiB"));
-
-    AddTool(&summaries, SVL("json-read"), SVL("read"),
-                      SVL("{\"path\":\"config.json\"}"));
-    CHECK_ALL(
-        StrView_Eq(summaries.Entries.Data[summaries.Entries.Count - 1].Tool.View.Marker, SVL("J")),
-        AnyRowHas(&a, &summaries, " \xe2\x96\xb8  Read config.json"));
 
     AddTool(&summaries, SVL("unknown"), SVL("custom"), SVL("{\"value\":1}"));
     bool unknownFinished = Finish(&summaries, SVL("unknown"), SVL("done"));
     CHECK_ALL(unknownFinished, AnyRowHas(&a, &summaries, "custom"),
               AnyRowHas(&a, &summaries, "completed"));
-
-    AddTool(&summaries, SVL("colour-edit"), SVL("edit"),
-                      SVL("{\"path\":\"f.cpp\",\"oldText\":\"a\",\"newText\":\"b\"}"));
-    CHECK(Finish(&summaries, SVL("colour-edit"),
-                 SVL("Successfully replaced 1 block(s) in f.cpp.\n\n"
-                     " 1 ctx\n-2 gone\n+2 kept\n+3 more\n")));
-    const SpanLine* statRow = FindRow(&a, &summaries, "+2 -1");
-    CHECK(statRow != nullptr);
-    if (statRow != nullptr) {
-      CHECK_ALL(TextEq(SpansWithFg(&a, statRow, 71, TOOL_TEXT_SPAN), SVL("+2 ")),
-                TextEq(SpansWithFg(&a, statRow, 167, TOOL_TEXT_SPAN), SVL("-1")));
-    }
-
-    const SpanLine* plainOutcome = FindRow(&a, &summaries, "3 bytes");
-    CHECK(plainOutcome != nullptr);
-    if (plainOutcome != nullptr) {
-      CHECK_ALL(SpansWithFg(&a, plainOutcome, 71, TOOL_TEXT_SPAN).Length == 0,
-                SpansWithFg(&a, plainOutcome, 167, TOOL_TEXT_SPAN).Length == 0);
-    }
 
     AddTool(&summaries, SVL("error"), SVL("shell"), SVL("{\"command\":\"false\"}"));
     CHECK(Finish(&summaries, SVL("error"), SVL("Command exited with code 1"), true));
@@ -1276,20 +1155,13 @@ void TestLineModel() {
     }
     CHECK(askMatch);
 
-    AddTool(&summaries, SVL("remember"), SVL("remember"),
-            SVL("{\"note\":\"Build with tools/build.ps1\"}"));
-    CHECK(Finish(&summaries, SVL("remember"),
-                 SVL("Noted. The next dream will file it into the memory wiki.")));
-    CHECK(AnyRowHas(&a, &summaries,
-                    " \xe2\x96\xb8  Remember \"Build with tools/build.ps1\"  noted"));
-
     LineModel_AddTool(&summaries, SVL("unlabeled"), SVL("shell"), SVL("{\"command\":\"pwd\"}"));
-    LineModel_AddTool(&summaries, SVL("relabeled"), SVL("grep"), SVL("{\"pattern\":\"q\"}"), 0,
-                      SVL("Search"));
+    LineModel_AddTool(&summaries, SVL("relabeled"), SVL("shell"), SVL("{\"command\":\"pwd\"}"), 0,
+                      SVL("Run"));
     CHECK_ALL(AnyRowHas(&a, &summaries, " \xe2\x96\xb8  shell pwd"),
-              AnyRowHas(&a, &summaries, " \xe2\x96\xb8  Search \"q\" in ."),
+              AnyRowHas(&a, &summaries, " \xe2\x96\xb8  Run pwd"),
               StrView_Eq(summaries.Entries.Data[summaries.Entries.Count - 1].Tool.View.Marker,
-                         SVL("/")));
+                         SVL("$")));
     LineModel_Release(&summaries);
   }
 
@@ -1303,19 +1175,6 @@ void TestLineModel() {
     const SpanLine* row = FindRow(&a, &noColor, " \xe2\x96\xb8  Shell echo");
     CHECK(row != nullptr);
     CHECK(row->Spans.Data[1].St.Fg == COL_DEFAULT);
-
-    AddTool(&noColor, SVL("nc-edit"), SVL("edit"),
-                      SVL("{\"path\":\"g.cpp\",\"oldText\":\"a\",\"newText\":\"b\"}"));
-    CHECK(Finish(&noColor, SVL("nc-edit"),
-                 SVL("Successfully replaced 1 block(s) in g.cpp.\n\n"
-                     " 1 ctx\n-2 gone\n+2 kept\n")));
-    const SpanLine* ncStat = FindRow(&a, &noColor, "+1 -1");
-    CHECK(ncStat != nullptr);
-    if (ncStat != nullptr) {
-      CHECK_ALL(SpansWithFg(&a, ncStat, 71).Length == 0,
-                SpansWithFg(&a, ncStat, 167).Length == 0,
-                SpansWithFg(&a, ncStat, COL_DEFAULT).Length == RowText(&a, ncStat).Length);
-    }
     LineModel_Release(&noColor);
   }
 
@@ -1355,7 +1214,7 @@ void TestLineModel() {
     LineModel timed;
     LineModel_Init(&timed, &a, 60, 5000);
     AddTool(&timed, SVL("slow"), SVL("shell"), SVL("{\"command\":\"make\"}"), 1000);
-    AddTool(&timed, SVL("fast"), SVL("read"), SVL("{\"path\":\"a.txt\"}"), 1000);
+    AddTool(&timed, SVL("fast"), SVL("shell"), SVL("{\"command\":\"true\"}"), 1000);
     const SpanLine* slowRow = FindRow(&a, &timed, "Shell make");
     CHECK_ALL(timed.LiveTools == 2, slowRow != nullptr);
     if (slowRow != nullptr) {
@@ -1384,7 +1243,7 @@ void TestLineModel() {
     CHECK(LineModel_FinishTool(&timed, SVL("slow"), SVL("ok"), SVL("ok"), false, 5240));
     CHECK(LineModel_FinishTool(&timed, SVL("fast"), SVL("x"), SVL("x"), false, 1400));
     slowRow = FindRow(&a, &timed, "Shell make");
-    const SpanLine* fastRow = FindRow(&a, &timed, "Read a.txt");
+    const SpanLine* fastRow = FindRow(&a, &timed, "Shell true");
     CHECK_ALL(timed.LiveTools == 0, slowRow != nullptr, fastRow != nullptr,
               slowRow && !slowRow->Spans.Data[1].Live,
               slowRow && TextEq(slowRow->Right.Text, SVL("4.2s")),
@@ -1424,25 +1283,6 @@ void TestLineModel() {
     CHECK_ALL(LineModel_Count(&tail) == 1, !AnyRowHas(&a, &tail, "l10"),
               AnyRowHas(&a, &tail, "exit 0"), !AnyRowHas(&a, &tail, "running"));
     LineModel_Release(&tail);
-  }
-
-  {
-    LineModel diff;
-    LineModel_Init(&diff, &a, 60, 5000);
-    AddTool(&diff, SVL("e"), SVL("edit"),
-                      SVL("{\"path\":\"h.cpp\",\"oldText\":\"a\",\"newText\":\"b\"}"));
-    CHECK(Finish(&diff, SVL("e"),
-                 SVL("Successfully replaced 1 block(s) in h.cpp.\n\n"
-                     " 1 ctx\n-2 gone\n+2 kept\n")));
-    CHECK(LineModel_ToggleEntry(&diff, diff.Entries.Data[0].Id));
-    const SpanLine* added = FindRow(&a, &diff, "+2 kept");
-    const SpanLine* removed = FindRow(&a, &diff, "-2 gone");
-    const SpanLine* context = FindRow(&a, &diff, " 1 ctx");
-    CHECK_ALL(LineModel_Count(&diff) == 4, !AnyRowHas(&a, &diff, "Successfully"),
-              added && TextEq(SpansWithFg(&a, added, 71, 1), SVL("+2 kept")),
-              removed && TextEq(SpansWithFg(&a, removed, 167, 1), SVL("-2 gone")),
-              context && SpansWithFg(&a, context, 244, 1).Length != 0);
-    LineModel_Release(&diff);
   }
 
   {
@@ -1758,12 +1598,12 @@ void TestLineModel() {
     LineModel parseMemory;
     LineModel_Init(&parseMemory, &a, 80, 5000);
     StrBuf args = StrBuf_Make(&a, 5000);
-    StrBuf_AppendCStr(&args, "{\"path\":\"large.txt\",\"content\":\"");
+    StrBuf_AppendCStr(&args, "{\"command\":\"echo large.txt\",\"extra\":\"");
     for (u32 i = 0; i < 4096; i++) StrBuf_AppendChar(&args, 'x');
     StrBuf_AppendCStr(&args, "\"}");
     usize before = a.Used;
-    AddTool(&parseMemory, SVL("id"), SVL("write"), StrBuf_View(&args));
-    CHECK_ALL(a.Used - before < 2048, AnyRowHas(&a, &parseMemory, "Write large.txt"));
+    AddTool(&parseMemory, SVL("id"), SVL("shell"), StrBuf_View(&args));
+    CHECK_ALL(a.Used - before < 2048, AnyRowHas(&a, &parseMemory, "Shell echo large.txt"));
     LineModel_Release(&parseMemory);
   }
 

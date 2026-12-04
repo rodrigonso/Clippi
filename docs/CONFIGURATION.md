@@ -11,7 +11,6 @@ Settings are written atomically to `~/.clippi/settings.json`. Key fields:
     "openrouter": "openai/gpt-6-luna",
     "openai-codex": "gpt-6-luna"
   },
-  "compaction": { "enabled": true, "reserveTokens": 16384, "keepRecentTokens": 20000 },
   "cacheIdleMinutes": 10,
   "retry": { "enabled": true, "maxRetries": 3, "baseDelayMs": 2000, "maxDelayMs": 8000 },
   "turnLimit": { "enabled": true, "maxTurns": 100 },
@@ -23,7 +22,7 @@ Settings are written atomically to `~/.clippi/settings.json`. Key fields:
 
 | Path | Purpose |
 | --- | --- |
-| `~/.clippi/settings.json` | Provider, model, effort, trust default, permissions, compaction, retries, memory, UI style |
+| `~/.clippi/settings.json` | Provider, model, effort, trust default, permissions, retries, memory, UI style |
 | `~/.clippi/auth.json` | Credentials (atomic writes, restricted perms) |
 | `~/.clippi/trust.json` | Saved hierarchical project trust decisions (nearest ancestor wins) |
 | `~/.clippi/hooks.json` | External lifecycle hooks (separate so settings rewrites never drop them) |
@@ -70,17 +69,11 @@ Both providers use OpenAI's Responses API (`POST <base>/responses`, `store: fals
   is model-scoped; switching models mid-session drops prior encrypted reasoning.
 - `--logout <provider>` removes stored credentials.
 
-## Compaction, retries, and turn limit
+## Retries, idle dreaming, and turn limit
 
-- **Auto-compaction:** Before each request, if context tokens (from provider
-  usage or byte estimate) exceed `contextWindow - reserveTokens`, Clippi folds
-  older turns into one summary while keeping `keepRecentTokens` verbatim
-  starting at a user turn (preserving tool call/result pairing). Summaries carry
-  cumulative `<read-files>` and `<modified-files>` lists from `read`/`write`/`edit`.
-  `/compact [instructions]` folds the whole branch on demand.
-- **Idle compaction:** In the TUI, after `cacheIdleMinutes` (default `10`,
-  `0` to disable) of inactivity after a prompt, Clippi compacts past
-  `keepRecentTokens` and (with memory on) launches a background dream.
+- **Idle dreaming:** In the TUI, after `cacheIdleMinutes` (default `10`,
+  `0` to disable) of inactivity after a prompt, Clippi launches a background
+  dream when memory is enabled.
 - **Retries:** Enabled by default (`maxRetries: 3`, `2s → 4s → 8s` backoff,
   no jitter). Transport does not retry independently.
 - **Turn limit:** Stops after `maxTurns` (default `100`, `0` for unlimited)

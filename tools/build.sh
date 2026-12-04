@@ -4,7 +4,7 @@ set -eo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 config=Release
-build_dir= target= install_prefix= curl_archive= pcre2_archive=
+build_dir= target= install_prefix= curl_archive=
 core=0 examples=0 run_tests=0 package=0 clean=0
 test_args=()
 fail() { echo "error: $*" >&2; exit 2; }
@@ -15,7 +15,7 @@ while (($#)); do
     --test) run_tests=1; shift ;;
     --package) package=1; shift ;;
     --clean) clean=1; shift ;;
-    --config|--build-dir|--target|--install-prefix|--curl-archive|--pcre2-archive)
+    --config|--build-dir|--target|--install-prefix|--curl-archive)
       (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "$1 requires a value"
       case "$1" in
         --config) config="$2" ;;
@@ -23,7 +23,6 @@ while (($#)); do
         --target) target="$2" ;;
         --install-prefix) install_prefix="$2" ;;
         --curl-archive) curl_archive="$2" ;;
-        --pcre2-archive) pcre2_archive="$2" ;;
       esac
       shift 2 ;;
     --) shift; test_args=("$@"); run_tests=1; break ;;
@@ -32,12 +31,12 @@ while (($#)); do
 usage: bash tools/build.sh [--core-only] [--examples] [--test] [--clean]
        [--config Release|Debug|RelWithDebInfo|MinSizeRel] [--build-dir path]
        [--target clippi|clippi_core|clippi_tests|clippi_core_example]
-       [--install-prefix path] [--package] [--curl-archive path] [--pcre2-archive path]
+       [--install-prefix path] [--package] [--curl-archive path]
        [-- suite...]
 
 Requires macOS, CMake 3.28+, a C/C++23-capable toolchain and Make or Ninja.
 CLI builds use native SecureTransport. On Windows, use tools\build.ps1 instead.
-Core-only builds never fetch networking or regex dependencies.
+Core-only builds never fetch networking dependencies.
 CC, CXX, CPPFLAGS, CFLAGS, CXXFLAGS, LDFLAGS and JOBS are honored. CMake caches
 toolchain settings; use a new build directory when changing compilers.
 Relative build/install paths are relative to the repository. Tests retain
@@ -113,10 +112,6 @@ if ((core == 0)); then
   if [[ -n "$curl_archive" ]]; then
     [[ "$curl_archive" == /* ]] || curl_archive="$PWD/$curl_archive"
     configure_args+=("-DCLIPPI_CURL_ARCHIVE:FILEPATH=$curl_archive")
-  fi
-  if [[ -n "$pcre2_archive" ]]; then
-    [[ "$pcre2_archive" == /* ]] || pcre2_archive="$PWD/$pcre2_archive"
-    configure_args+=("-DCLIPPI_PCRE2_ARCHIVE:FILEPATH=$pcre2_archive")
   fi
 fi
 # CMake initializes language flags from CFLAGS/CXXFLAGS, not CPPFLAGS.

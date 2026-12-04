@@ -84,7 +84,6 @@ add_library(clippi_core STATIC
   src/agent/hook_chain.cpp
   src/agent/primitives.cpp
   src/agent/permissions.cpp
-  src/agent/compaction.cpp
   src/agent/event_json.cpp
   src/prompts/prompts.cpp)
 clippi_target(clippi_core)
@@ -103,7 +102,6 @@ endif()
 
 if(CLIPPI_BUILD_CLI)
   include(cmake/curl.cmake)
-  include(cmake/pcre2.cmake)
   add_library(clippi_cli OBJECT
     src/net/http_curl.cpp
     src/net/loopback.cpp
@@ -136,17 +134,8 @@ if(CLIPPI_BUILD_CLI)
     src/auth/openrouter_oauth.cpp
     src/auth/openai_codex_oauth.cpp
     src/tools/exec.cpp
-    src/tools/search_regex.cpp
     src/tools/tool_select.cpp
     src/tools/truncate.cpp
-    src/tools/diff.cpp
-    src/tools/filelock.cpp
-    src/tools/read.cpp
-    src/tools/write.cpp
-    src/tools/edit.cpp
-    src/tools/ls.cpp
-    src/tools/find.cpp
-    src/tools/grep.cpp
     src/tools/ask_user.cpp
     src/tools/shell.cpp
     src/app/auth_flow.cpp
@@ -158,6 +147,7 @@ if(CLIPPI_BUILD_CLI)
     src/app/dream.cpp
     src/app/event_pump.cpp
     src/app/extensions.cpp
+    src/app/freehand_context.cpp
     src/app/frontmatter.cpp
     src/app/hook_config.cpp
     src/app/hook_extension.cpp
@@ -180,7 +170,7 @@ if(CLIPPI_BUILD_CLI)
     src/app/wiki.cpp)
   clippi_target(clippi_cli)
   target_compile_definitions(clippi_cli PUBLIC CLIPPI_VERSION="${PROJECT_VERSION}")
-  target_link_libraries(clippi_cli PUBLIC clippi_core CURL::libcurl ${CLIPPI_PCRE2_TARGET})
+  target_link_libraries(clippi_cli PUBLIC clippi_core CURL::libcurl)
   if(WIN32)
     target_sources(clippi_cli PRIVATE src/term/term_win.cpp)
     target_link_libraries(clippi_cli PUBLIC ws2_32 crypt32 advapi32 shell32)
@@ -202,8 +192,6 @@ if(CLIPPI_BUILD_CLI)
   install(TARGETS clippi RUNTIME DESTINATION bin COMPONENT runtime)
   install(FILES "${curl_SOURCE_DIR}/COPYING"
     DESTINATION share/clippi/licenses/curl COMPONENT runtime)
-  install(FILES "${pcre2_SOURCE_DIR}/LICENCE.md"
-    DESTINATION share/clippi/licenses/pcre2 COMPONENT runtime)
   configure_file("cmake/DISTRIBUTION-${CMAKE_SYSTEM_NAME}.txt.in" generated/DISTRIBUTION.txt @ONLY)
   install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/DISTRIBUTION.txt"
     DESTINATION share/clippi COMPONENT runtime)

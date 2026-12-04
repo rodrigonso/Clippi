@@ -57,7 +57,6 @@ function extracted(platform = 'Windows-x86_64') {
   write(path.join(prefix, policy.notices[0]), [
     `Clippi ${version} - ${os} ${arch}`,
     'libcurl 8.11.1 is statically linked',
-    'PCRE2 10.48 (8-bit) is statically linked',
     'unsigned unnotarized',
     'corruption, not publisher identity',
     os === 'Windows' ? 'native Schannel' : 'native SecureTransport',

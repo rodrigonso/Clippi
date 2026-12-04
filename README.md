@@ -25,19 +25,24 @@ an agent at all.
   manager, or helper tools to install.
 - **Full-screen terminal UI** with markdown rendering, a multi-line editor,
   mid-turn steering, and a plain mode for pipes and scripts.
-- **Eight built-in tools:** `read`, `write`, `edit`, `ls`, `find`, `grep`,
-  `shell`, and `ask_user`, plus `remember` while the memory wiki is on. Tool
-  calls in a turn run in parallel.
+- **Minimal Freehand toolset:** `shell` (PowerShell on Windows, `/bin/bash -lc`
+  on macOS) and `ask_user`, keeping the system prompt tiny and letting the model
+  compose native OS commands directly. Tool calls in a turn run in parallel.
+- **Self-editable context & live meter:** every turn appends a `[meter]` token
+  and elapsed-time footer, and materializes an editable `context.json` so the
+  agent can prune old turns or attach images on demand.
+- **OS-level shell sandboxing:** macOS `sandbox-exec` (Seatbelt) profiles scoped
+  to writable roots and credential deny-lists; hardened Windows Job Objects and
+  restricted tokens (`--permission-mode yolo` runs unsandboxed).
 - **OpenRouter and ChatGPT.** Sign in through the browser or use an API key,
   then pick any model from the provider's live catalog.
-- **Durable, branchable sessions** with resume, fork, and automatic compaction.
+- **Durable, branchable sessions** with resume and fork.
 - **Permission modes:** Ask before every change, Auto-approve routine actions,
   or Yolo. External hooks can veto any tool call.
 - **Project context:** `AGENTS.md` / `CLAUDE.md`, [Agent Skills](https://agentskills.io),
   and prompt templates.
-- **Memory wiki:** a per-repository knowledge base that carries what the agent
-  learned from one session to the next, consolidated automatically while you
-  are away.
+- **Cross-session memory:** plain Markdown notes per repository with `INDEX.md`
+  (up to 4 KB) loaded at session start and consolidated on demand with `/dream`.
 - **Embeddable core SDK** with no third-party dependencies.
 
 ## Install
@@ -79,7 +84,7 @@ then choose a model with `/model`. Type `/` to see every command.
 clippi -p "explain the build system"             # one prompt, then exit
 clippi --continue                                # resume the last session here
 clippi --mode json -p "list the TODOs" > out.jsonl   # NDJSON event stream
-clippi -t read,ls,grep                           # read-only tool set
+clippi -t shell                                  # shell-only tool set
 clippi --help                                    # all options
 ```
 
@@ -87,7 +92,7 @@ clippi --help                                    # all options
 
 | Path | Purpose |
 |---|---|
-| `~/.clippi/settings.json` | Provider, model, permissions, compaction, retries |
+| `~/.clippi/settings.json` | Provider, model, permissions, retries |
 | `~/.clippi/auth.json` | Stored credentials |
 | `~/.clippi/hooks.json` | [Lifecycle hooks](docs/CONFIGURATION.md#lifecycle-hooks) |
 | `AGENTS.md`, `CLAUDE.md` | Project instructions, global and per directory |

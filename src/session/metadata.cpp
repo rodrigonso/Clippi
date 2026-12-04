@@ -219,12 +219,6 @@ SessionResult SessionMetadata_Build(
         info.LastActivityAt = record->CreatedAt;
         break;
       }
-      case SessionRecordKind::Compaction:
-        info.CompactionCount++;
-        info.LastActivityAt = record->CreatedAt;
-        if (record->CompactionEntry.HasUsage)
-          AddUsage(&info, &record->CompactionEntry.Use);
-        break;
       default:
         break;
     }

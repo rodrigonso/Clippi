@@ -17,6 +17,7 @@
 
 struct HarnessEventPump;
 struct MemoryExtension;
+struct FreehandContextExtension;
 
 struct AppAuth {
   Arena* Mem;
@@ -77,6 +78,7 @@ struct InteractiveRuntime {
   Tui* TuiView;
   AppAuth* Auth;
   AppExtensions* Extensions;
+  FreehandContextExtension* FreehandContext;
   // Null when memory is off for this run.
   MemoryExtension* Memory;
   // The persisted setting, which a run-level override leaves untouched.
@@ -106,11 +108,15 @@ bool RuntimeRebuildPrompt(InteractiveRuntime* rt, StrBuf* error);
 
 struct ShellDirectoryExtension {
   ShellToolContext* Shell;
+  MemoryExtension* Memory;
   Arena Mem;
+  StrView WritableRoots[3];
+  StrView DeniedReadPaths[3];
 };
 
 AppExtension ShellDirectoryExtension_Make(ShellDirectoryExtension* state,
-                                          ShellToolContext* shell);
+                                          ShellToolContext* shell,
+                                          MemoryExtension* memory = nullptr);
 
 void RuntimeAnnounceSession(InteractiveRuntime* rt, StrView projectKey,
                             DurableId sessionId);

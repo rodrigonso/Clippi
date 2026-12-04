@@ -35,12 +35,6 @@ void TestTransientShapes(Arena* arena) {
   StrView line = WriteEvent(arena, &agentStart, &wrote);
   CHECK_ALL(wrote, StrView_EqCStr(line, "{\"type\":\"agent_start\",\"turn\":\"run\"}"));
 
-  AgentHarnessEvent compactionStart = agentStart;
-  compactionStart.Turn.Kind = AgentTurnKind::Compaction;
-  line = WriteEvent(arena, &compactionStart, &wrote);
-  CHECK_ALL(wrote,
-            StrView_EqCStr(line, "{\"type\":\"agent_start\",\"turn\":\"compaction\"}"));
-
   AgentHarnessEvent agentEnd = {};
   agentEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
   agentEnd.Turn.Kind = AgentTurnKind::Run;

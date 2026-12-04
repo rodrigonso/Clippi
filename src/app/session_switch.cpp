@@ -494,11 +494,9 @@ Array<StrView> SessionDetailLines(Arena* arena,
   StrBuf_AppendCStr(&messages, " tool)");
   AddDetail(&lines, arena, "Messages   ", StrBuf_View(&messages));
 
-  StrBuf counts = StrBuf_Make(arena, 96);
+  StrBuf counts = StrBuf_Make(arena, 64);
   StrBuf_AppendU64(&counts, info->ToolCallCount);
-  StrBuf_AppendCStr(&counts, " tool calls, ");
-  StrBuf_AppendU64(&counts, info->CompactionCount);
-  StrBuf_AppendCStr(&counts, " compactions");
+  StrBuf_AppendCStr(&counts, " tool calls");
   AddDetail(&lines, arena, "Counts     ", StrBuf_View(&counts));
 
   StrBuf tokens = StrBuf_Make(arena, 128);

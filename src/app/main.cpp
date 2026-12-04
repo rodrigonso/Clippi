@@ -10,6 +10,7 @@
 #include "app/config_paths.h"
 #include "app/dream.h"
 #include "app/event_pump.h"
+#include "app/freehand_context.h"
 #include "app/hook_extension.h"
 #include "app/memory.h"
 #include "app/model_cache.h"
@@ -37,7 +38,6 @@
 #include "tools/tools.h"
 #include "tools/tool_select.h"
 #include "tools/fs.h"
-#include "tools/filelock.h"
 #include "session/jsonl_repository.h"
 #include "session/memory_repository.h"
 
@@ -123,7 +123,7 @@ static void PrintHelp() {
       "Auth: run `/auth` inside the TUI to sign in to OpenRouter or ChatGPT, or\n"
      "set the OPENROUTER_API_KEY environment variable.\n"
       "Interactive commands: /session, /name, /sessions, /resume, /tree,\n"
-      "/checkout, /fork, /compact, /trust, /reload, /memory, /dream, /debug,\n"
+      "/checkout, /fork, /trust, /reload, /memory, /dream, /debug,\n"
       "/auth, /model, /permissions, /skill:<name>, /clear, /exit.\n");
 }
 
@@ -209,34 +209,14 @@ static void MaybeCompactTuiSession(InteractiveRuntime* rt, Tui* tui) {
   ArenaRelease(&snapshotMem);
 }
 
-// The provider has surely dropped its prompt cache, so the next request pays
-// for the whole prefix anyway: folding history now costs no cache hits, and the
-// dream gets the session while it is fresh.
-static void RunColdCacheWork(InteractiveRuntime* rt, Tui* tui, const AppCommandUx* ux) {
+// Kick off background dreaming while the session is idle.
+static void RunColdCacheWork(InteractiveRuntime* rt, const AppCommandUx* ux) {
+  if (!rt->Memory || !rt->MemoryEnabled) return;
   Arena scratch = ArenaCreate((usize)1 << 20);
-  u32 minutes = RuntimeCacheIdleMinutes(rt);
-  bool compacted = false;
-  *Tui_Abort(tui) = 0;
-  SessionResult result = AgentHarness_CompactIdle(rt->Harness, &compacted);
-  if (!SessionResult_IsOk(result) && result.Status != SessionStatus::Cancelled) {
-    StrBuf message = StrBuf_Make(&scratch, result.Message.Length + 48);
-    StrBuf_AppendCStr(&message, "Idle compaction failed: ");
-    StrBuf_Append(&message, result.Message);
-    EmitCommandError(ux, StrBuf_View(&message));
-  } else if (compacted) {
-    StrBuf message = StrBuf_Make(&scratch, 128);
-    StrBuf_AppendCStr(&message, "Compacted older context after ");
-    StrBuf_AppendU64(&message, minutes);
-    StrBuf_AppendCStr(&message, minutes == 1 ? " minute" : " minutes");
-    StrBuf_AppendCStr(&message, " idle; the prompt cache had expired.");
-    EmitCommandNotice(ux, StrBuf_View(&message));
-  }
-  if (rt->Memory && rt->MemoryEnabled) {
-    if (Dream_SpawnBackground(&scratch, rt->WorkingDirectory))
-      EmitCommandNotice(ux, SVL("Dreaming in the background; /dream watch follows it."));
-    else
-      EmitCommandError(ux, SVL("Idle dreaming could not be started."));
-  }
+  if (Dream_SpawnBackground(&scratch, rt->WorkingDirectory))
+    EmitCommandNotice(ux, SVL("Dreaming in the background; /dream watch follows it."));
+  else
+    EmitCommandError(ux, SVL("Idle dreaming could not be started."));
   ArenaRelease(&scratch);
 }
 
@@ -307,7 +287,7 @@ static void RunTuiRepl(InteractiveRuntime* rt) {
     if (waited == TuiWaitResult::Stopped) break;
     if (waited == TuiWaitResult::Deadline) {
       coldDeadline = 0;
-      if (coldGeneration == rt->SessionGeneration) RunColdCacheWork(rt, &tui, &commandUx);
+      if (coldGeneration == rt->SessionGeneration) RunColdCacheWork(rt, &commandUx);
       continue;
     }
     if (submission.Kind == TuiSubmissionKind::PermissionMode) {
@@ -736,17 +716,12 @@ int main(int argc, char** argv) {
             "'%.*s'; using model defaults where needed\n",
             (int)model.Id.Length, model.Id.Data);
   }
-  FileLock_Init();
   // Empty under `--no-session`: the tool falls back to the OS temp directory.
   ShellToolContext shellContext = {};
   AskUserToolContext askContext = {};
   MemoryExtension memory = {};
-  Tool allTools[] = {ReadTool(),  WriteTool(), EditTool(),
-                     LsTool(),    FindTool(),  GrepTool(),
-                     ShellTool(&shellContext), AskUserTool(&askContext),
-                     RememberTool(&memory)};
+  Tool allTools[] = {ShellTool(&shellContext), AskUserTool(&askContext)};
   u32 allToolCount = sizeof(allTools) / sizeof(allTools[0]);
-  if (!memoryAvailable || !selected.Settings.Memory) allToolCount--;
 
   ToolSelection toolSelection = {};
   toolSelection.Allow = toolAllow.Data;
@@ -821,7 +796,6 @@ int main(int argc, char** argv) {
   harnessConfig.ProviderImpl = selected.Spec->CreateProvider(&arena, selected.Spec);
   harnessConfig.Stream.Profile = profile;
   harnessConfig.ToolExec = ToolExecution::Parallel;
-  harnessConfig.Compaction = selected.Settings.Compaction;
   harnessConfig.Retry = selected.Settings.Retry;
   harnessConfig.TurnLimit = selected.Settings.TurnLimit;
   harnessConfig.PermissionMode = selected.Settings.PermissionMode;
@@ -1010,24 +984,31 @@ int main(int argc, char** argv) {
   runtime.Interactive = trustInteractive;
   askContext.Ask = RuntimeAskUser(&runtime);
   askContext.Permissions = &harness.Permissions;
+  shellContext.Permissions = &harness.Permissions;
   harness.Config.AskUser = askContext.Ask;
 
   // Read even under `--no-session`: hooks.json carries the PreToolUse gate.
   AppExtensions extensions = {};
   ShellDirectoryExtension shellDirectory = {};
+  FreehandContextExtension freehandContext = {};
+  FreehandContext_Init(&freehandContext);
   HookExtension hookExtension = {};
   HookExtension_Init(&hookExtension, &arena, HookConfig_DefaultPath(&arena),
                      !noSession, trustInteractive, &harness.AbortFlag);
-  AppExtension extension = ShellDirectoryExtension_Make(&shellDirectory, &shellContext);
-  AppExtensions_Add(&extensions, &extension);
-  extension = HookExtension_Make(&hookExtension);
-  AppExtensions_Add(&extensions, &extension);
   if (memoryAvailable) {
     MemoryExtension_Init(&memory, &harness, memoryStore, selected.Settings.Memory);
-    extension = MemoryExtension_Make(&memory);
-    AppExtensions_Add(&extensions, &extension);
+    AppExtension memExt = MemoryExtension_Make(&memory);
+    AppExtensions_Add(&extensions, &memExt);
     runtime.Memory = &memory;
   }
+  AppExtension extension = ShellDirectoryExtension_Make(
+      &shellDirectory, &shellContext, memoryAvailable ? &memory : nullptr);
+  AppExtensions_Add(&extensions, &extension);
+  extension = FreehandContext_Make(&freehandContext);
+  AppExtensions_Add(&extensions, &extension);
+  runtime.FreehandContext = &freehandContext;
+  extension = HookExtension_Make(&hookExtension);
+  AppExtensions_Add(&extensions, &extension);
   runtime.MemoryEnabled = selected.Settings.Memory;
   runtime.DreamModel = selected.Settings.DreamModel;
   runtime.HasCacheIdleMinutes = selected.Settings.HasCacheIdleMinutes;

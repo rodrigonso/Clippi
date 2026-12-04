@@ -17,7 +17,6 @@
 #include "session/jsonl_repository.h"
 #include "session/memory_repository.h"
 #include "session/metadata.h"
-#include "tools/filelock.h"
 #include "tools/fs.h"
 #include "tools/tools.h"
 
@@ -81,27 +80,6 @@ StrView Read(Arena* arena, StrView path) {
   StrView content = {};
   File_ReadAll(arena, path, &content);
   return content;
-}
-
-StrView Page(Arena* arena, const char* title, const char* type, const char* summary,
-             const char* body, bool pinned = false) {
-  StrBuf page = StrBuf_Make(arena, 256);
-  StrBuf_AppendCStr(&page, "---\ntitle: ");
-  StrBuf_AppendCStr(&page, title);
-  StrBuf_AppendCStr(&page, "\ntype: ");
-  StrBuf_AppendCStr(&page, type);
-  StrBuf_AppendCStr(&page, "\nsummary: ");
-  StrBuf_AppendCStr(&page, summary);
-  StrBuf_AppendCStr(&page, pinned ? "\npinned: true\n---\n" : "\npinned: false\n---\n");
-  StrBuf_AppendCStr(&page, body);
-  return StrBuf_View(&page);
-}
-
-bool HasIssue(const Array<WikiIssue>* issues, WikiIssueKind kind, const char* slug) {
-  for (u32 i = 0; i < issues->Count; i++)
-    if (issues->Data[i].Kind == kind && StrView_EqCStr(issues->Data[i].Slug, slug))
-      return true;
-  return false;
 }
 
 u32 CountJournal(Arena* arena, StrView journal, WikiJournalKind kind) {
@@ -172,109 +150,51 @@ void TestRepositoryIdentity(Arena* a, StrView root) {
     CHECK(Fs_PathEquals(fromPlain.Repository, Fs_RealPath(a, plain)));
 }
 
-void TestPagesAndLinks(Arena* a) {
-  CHECK_ALL(Wiki_ValidSlug(SVL("build-and-test")), Wiki_ValidSlug(SVL("a1")),
-            !Wiki_ValidSlug(SVL("")), !Wiki_ValidSlug(SVL("Build")),
-            !Wiki_ValidSlug(SVL("-lead")), !Wiki_ValidSlug(SVL("trail-")),
-            !Wiki_ValidSlug(SVL("has space")), !Wiki_ValidSlug(SVL("dot.md")));
+void TestMemoryBlock(Arena* a, StrView root) {
+  StrView pages = Fs_Join(a, root, SVL("mem-pages"));
+  CHECK(Fs_MkdirP(a, pages));
 
-  Array<StrView> links = Array_Make<StrView>(a, 8);
-  Wiki_ParseLinks(a,
-                  SVL("See [[alpha]] and `[[inline-code]]`, then [[beta|the beta]].\n"
-                      "```\n[[fenced]]\n```\n"
-                      "Again [[alpha]] and [[gamma#section]] but not [[unclosed\n"),
-                  &links);
-  CHECK(links.Count == 3);
-  CHECK_ALL(StrView_EqCStr(links.Data[0], "alpha"), StrView_EqCStr(links.Data[1], "beta"),
-            StrView_EqCStr(links.Data[2], "gamma"));
+  StrBuf emptyBlock = StrBuf_Make(a, 512);
+  MemoryStats emptyStats = {};
+  Wiki_CountPages(a, pages, &emptyStats);
+  Wiki_AppendPromptBlock(a, &emptyBlock, pages);
+  CHECK_ALL(emptyStats.FileCount == 0, !emptyStats.HasIndex,
+            StrView_Contains(StrBuf_View(&emptyBlock), "<memory path=\""),
+            StrView_Contains(StrBuf_View(&emptyBlock), "INDEX.md"),
+            StrView_Contains(StrBuf_View(&emptyBlock), "</memory>\n"));
 
-  WikiPage page = {};
-  Wiki_ParsePage(a, SVL("build"),
-                 Page(a, "Build", "project", "Use build.bat", "Body [[test]]\n", true),
-                 &page);
-  CHECK_ALL(page.HasFrontmatter, StrView_EqCStr(page.Title, "Build"),
-            page.Type == WikiPageType::Project, page.Pinned,
-            StrView_EqCStr(page.Summary, "Use build.bat"), page.Links.Count == 1,
-            StrView_EqCStr(page.Body, "Body [[test]]"));
-  WikiPage bare = {};
-  Wiki_ParsePage(a, SVL("bare"), SVL("just text, no header"), &bare);
-  CHECK_ALL(!bare.HasFrontmatter, bare.Type == WikiPageType::Unknown, !bare.Pinned);
-}
-
-void TestLintAndCatalog(Arena* a, StrView root) {
-  StrView pages = Fs_Join(a, root, SVL("lint/pages"));
-  StrBuf longSummary = StrBuf_Make(a, 200);
-  for (u32 i = 0; i < 170; i++) StrBuf_AppendChar(&longSummary, 's');
-  CHECK(Write(a, Fs_Join(a, pages, SVL("good.md")),
-              Page(a, "Good", "topic", "Fine", "Links [[pinned-one]] and [[missing]]\n")));
-  CHECK(Write(a, Fs_Join(a, pages, SVL("pinned-one.md")),
-              Page(a, "Pinned", "user", "Always relevant", "Pinned body\n", true)));
-  CHECK(Write(a, Fs_Join(a, pages, SVL("wordy.md")),
-              Page(a, "Good", "nonsense", StrView_DupCStr(a, StrBuf_View(&longSummary)),
-                   "[[good]]\n")));
-  CHECK(Write(a, Fs_Join(a, pages, SVL("Bad_Name.md")), SVL("no header [[good]]")));
+  CHECK(Write(a, Fs_Join(a, pages, SVL("INDEX.md")),
+              SVL("# Index\n- build.md: use tools/build.ps1\n")));
+  CHECK(Write(a, Fs_Join(a, pages, SVL("build.md")), SVL("Always run tools/build.ps1.\n")));
   CHECK(Write(a, Fs_Join(a, pages, SVL("notes.txt")), SVL("ignored")));
 
-  Wiki wiki = {};
-  Wiki_Scan(a, pages, &wiki);
-  CHECK_ALL(wiki.Pages.Count == 4, wiki.PinnedPages == 1);
-  Array<WikiIssue> issues = Array_Make<WikiIssue>(a, 16);
-  Wiki_Lint(a, &wiki, &issues);
-  CHECK_ALL(HasIssue(&issues, WikiIssueKind::BrokenLink, "good"),
-            HasIssue(&issues, WikiIssueKind::InvalidType, "wordy"),
-            HasIssue(&issues, WikiIssueKind::LongSummary, "wordy"),
-            HasIssue(&issues, WikiIssueKind::DuplicateTitle, "wordy"),
-            HasIssue(&issues, WikiIssueKind::InvalidSlug, "Bad_Name"),
-            HasIssue(&issues, WikiIssueKind::MissingFrontmatter, "Bad_Name"),
-            !HasIssue(&issues, WikiIssueKind::Orphan, "pinned-one"),
-            HasIssue(&issues, WikiIssueKind::Orphan, "Bad_Name"));
-  CHECK(Wiki_ErrorCount(&issues) == 5);
-
-  StrBuf block = StrBuf_Make(a, 2048);
-  WikiCatalogStats stats = {};
-  Wiki_AppendPromptBlock(a, &block, &wiki, SVL("C:/store/pages"), true, &stats);
+  StrBuf block = StrBuf_Make(a, 1024);
+  MemoryStats stats = {};
+  Wiki_CountPages(a, pages, &stats);
+  Wiki_AppendPromptBlock(a, &block, pages);
   StrView text = StrBuf_View(&block);
-  CHECK_ALL(StrView_Contains(text, "<memory_wiki path=\"C:/store/pages\">"),
-            StrView_Contains(text, "When you learn something"),
-            StrView_Contains(text, "<page slug=\"pinned-one\">\nPinned body\n</page>"),
-            StrView_Contains(text, "<pages>\n- [[pinned-one]] (user) Always relevant\n"),
-            StrView_Contains(text, "</pages>\n</memory_wiki>\n"),
-            stats.Listed == 4, stats.Omitted == 0);
-  StrBuf readOnly = StrBuf_Make(a, 2048);
-  Wiki_AppendPromptBlock(a, &readOnly, &wiki, SVL("p"), false, nullptr);
-  CHECK(!StrView_Contains(StrBuf_View(&readOnly), "When you learn something"));
+  CHECK_ALL(stats.FileCount == 2, stats.HasIndex, stats.IndexBytes > 0,
+            StrView_Contains(text, "<memory path=\""),
+            StrView_Contains(text, "- build.md: use tools/build.ps1"),
+            StrView_Contains(text, "</memory>\n"));
 
-  Wiki big = {};
-  big.Pages = Array_Make<WikiPage>(a, 260);
-  for (u32 i = 0; i < 250; i++) {
-    WikiPage generated = {};
-    StrBuf slug = StrBuf_Make(a, 16);
-    StrBuf_AppendCStr(&slug, "page-");
-    StrBuf_AppendU64(&slug, i);
-    generated.Slug = StrBuf_View(&slug);
-    generated.TypeText = SVL("topic");
-    generated.Summary = SVL("summary");
-    generated.ModifiedMs = i;
-    Array_Push(&big.Pages, generated);
-  }
-  StrBuf catalog = StrBuf_Make(a, 16384);
-  WikiCatalogStats bigStats = {};
-  Wiki_AppendCatalog(a, &catalog, &big, &bigStats);
-  CHECK_ALL(bigStats.Listed == WIKI_CATALOG_MAX_LINES - 1,
-            bigStats.Omitted == 250 - bigStats.Listed,
-            StrView_Contains(StrBuf_View(&catalog), "- [[page-249]] (topic) summary\n"),
-            StrView_Contains(StrBuf_View(&catalog), "more pages are not listed"));
+  StrBuf huge = StrBuf_Make(a, MEMORY_INDEX_MAX_BYTES + 256);
+  for (u32 i = 0; i < MEMORY_INDEX_MAX_BYTES + 100; i++) StrBuf_AppendChar(&huge, 'a');
+  CHECK(Write(a, Fs_Join(a, pages, SVL("INDEX.md")), StrBuf_View(&huge)));
+  StrBuf truncBlock = StrBuf_Make(a, MEMORY_INDEX_MAX_BYTES + 1024);
+  Wiki_AppendPromptBlock(a, &truncBlock, pages);
+  CHECK(StrView_Contains(StrBuf_View(&truncBlock), "[INDEX.md truncated at 4 KB]"));
 }
 
 void TestPromptBlock(Arena* a, StrView root) {
   StrView store = Fs_Join(a, root, SVL("prompt-store"));
   StrView work = Fs_Join(a, root, SVL("prompt-work"));
   CHECK(Fs_MkdirP(a, work));
-  Tool read = {};
-  read.Name = SVL("read");
-  Tool write = {};
-  write.Name = SVL("write");
-  Tool tools[] = {read, write};
+  Tool shell = {};
+  shell.Name = SVL("shell");
+  Tool ask = {};
+  ask.Name = SVL("ask_user");
+  Tool tools[] = {shell, ask};
   PromptContextOptions options = {};
   options.WorkingDirectory = work;
   options.Tools = tools;
@@ -287,13 +207,13 @@ void TestPromptBlock(Arena* a, StrView root) {
   PromptContext off = {};
   StrBuf error = StrBuf_Make(a, 128);
   CHECK(PromptContext_Build(&options, &off, &error));
-  CHECK_ALL(!StrView_Contains(off.SystemPrompt, "memory_wiki"), !off.MemoryPages.Length);
+  CHECK_ALL(!StrView_Contains(off.SystemPrompt, "<memory path="), !off.MemoryPages.Length);
 
   options.MemoryStore = store;
   PromptContext on = {};
   CHECK(PromptContext_Build(&options, &on, &error));
   i32 blockAt = -1;
-  StrView needle = SVL("\n\n<memory_wiki path=\"");
+  StrView needle = SVL("\n\n<memory path=\"");
   for (u32 i = 0; i + needle.Length <= on.SystemPrompt.Length && blockAt < 0; i++)
     if (memcmp(on.SystemPrompt.Data + i, needle.Data, needle.Length) == 0) blockAt = (i32)i;
   CHECK(blockAt > 0);
@@ -302,37 +222,18 @@ void TestPromptBlock(Arena* a, StrView root) {
     CHECK(off.SystemPrompt.Length > before.Length &&
           memcmp(off.SystemPrompt.Data, before.Data, before.Length) == 0);
   }
-  CHECK_ALL(StrView_Contains(on.SystemPrompt, "(none yet)"),
-            StrView_Contains(on.SystemPrompt, "</memory_wiki>\n\nCurrent working directory: ") ||
-                StrView_Contains(on.SystemPrompt, "</memory_wiki>\nCurrent working directory: "),
+  CHECK_ALL(StrView_Contains(on.SystemPrompt, "</memory>\n\nCurrent working directory: ") ||
+                StrView_Contains(on.SystemPrompt, "</memory>\nCurrent working directory: "),
             on.MemoryPages.Length > 0);
   PromptContext_Release(&on);
 
-  options.Tools = &write;
+  options.Tools = &ask;
   options.ToolCount = 1;
-  PromptContext withoutRead = {};
-  CHECK(PromptContext_Build(&options, &withoutRead, &error));
-  CHECK(!StrView_Contains(withoutRead.SystemPrompt, "memory_wiki"));
-  PromptContext_Release(&withoutRead);
+  PromptContext withoutShell = {};
+  CHECK(PromptContext_Build(&options, &withoutShell, &error));
+  CHECK(!StrView_Contains(withoutShell.SystemPrompt, "<memory path="));
+  PromptContext_Release(&withoutShell);
   PromptContext_Release(&off);
-}
-
-ToolArgs Args(Arena* a, StrView path) {
-  StrBuf json = StrBuf_Make(a, path.Length + 32);
-  StrBuf_AppendCStr(&json, "{\"path\":");
-  Json_WriteString(&json, path);
-  StrBuf_AppendChar(&json, '}');
-  ToolArgs args = {};
-  args.Json = StrBuf_View(&json);
-  args.Root = Json_ParseCopy(a, args.Json);
-  return args;
-}
-
-ToolOutcome Ok(Arena* a) {
-  ToolOutcome outcome = {};
-  outcome.Content = Array_Make<Content>(a, 1);
-  Array_Push(&outcome.Content, Content_Text(SVL("written")));
-  return outcome;
 }
 
 void TestMemoryExtension(Arena* a, StrView root) {
@@ -346,118 +247,37 @@ void TestMemoryExtension(Arena* a, StrView root) {
   session.SessionId = SVL("session-one");
   session.ProjectKey = SVL("ext-work-key");
   session.WorkingDirectory = work;
-  session.TranscriptPath = SVL("t.jsonl");
+  session.TranscriptPath = SVL("C:/sessions/session-one.jsonl");
   extension.SessionChanged(&memory, &session);
   CHECK_ALL(Fs_IsDir(memory.Location.Pages), memory.Pages.Length > 0,
             memory.WritableRoots[0].Length > 0);
-
-  AgentToolGateDecision decision = {};
-  ToolArgs journalArgs = Args(a, memory.Location.Journal);
-  extension.Hooks.BeforeTool(&memory, a, SVL("write"), SVL("c1"), &journalArgs, &decision);
-  CHECK(decision.Block);
-  decision = {};
-  StrView pagePath = Fs_Join(a, memory.Location.Pages, SVL("build.md"));
-  ToolArgs pageArgs = Args(a, pagePath);
-  extension.Hooks.BeforeTool(&memory, a, SVL("write"), SVL("c2"), &pageArgs, &decision);
-  CHECK(!decision.Block);
-  ToolArgs workArgs = Args(a, SVL("notes.md"));
-  extension.Hooks.BeforeTool(&memory, a, SVL("edit"), SVL("c3"), &workArgs, &decision);
-  CHECK(!decision.Block);
-
-  CHECK(Write(a, pagePath, Page(a, "Build", "project", "", "See [[missing]]\n")));
-  ToolOutcome outcome = Ok(a);
-  extension.Hooks.AfterTool(&memory, a, SVL("write"), SVL("c2"), &pageArgs, &outcome);
-  CHECK(outcome.Content.Count == 2);
-  if (outcome.Content.Count == 2)
-    CHECK_ALL(StrView_Contains(outcome.Content.Data[1].Text, "build.md was saved but needs fixing"),
-              StrView_Contains(outcome.Content.Data[1].Text, "[[missing]]"),
-              StrView_Contains(outcome.Content.Data[1].Text, "no summary"));
-  CHECK(Write(a, pagePath, Page(a, "Build", "project", "Use build.bat", "Body\n")));
-  ToolOutcome clean = Ok(a);
-  extension.Hooks.AfterTool(&memory, a, SVL("edit"), SVL("c4"), &pageArgs, &clean);
-  CHECK(clean.Content.Count == 1);
-  ToolArgs strayArgs = Args(a, Fs_Join(a, memory.Location.Pages, SVL("notes.txt")));
-  ToolOutcome stray = Ok(a);
-  extension.Hooks.AfterTool(&memory, a, SVL("write"), SVL("c5"), &strayArgs, &stray);
-  CHECK(stray.Content.Count == 2);
-  ToolOutcome failed = Ok(a);
-  failed.IsError = true;
-  extension.Hooks.AfterTool(&memory, a, SVL("write"), SVL("c6"), &pageArgs, &failed);
-  CHECK(failed.Content.Count == 1);
-  CHECK(CountJournal(a, memory.Location.Journal, WikiJournalKind::Page) == 2);
 
   Message prompt = {};
   CHECK(SessionResult_IsOk(extension.Hooks.BeforeRun(&memory, a, &prompt)));
   CHECK(SessionResult_IsOk(extension.Hooks.BeforeRun(&memory, a, &prompt)));
   CHECK(CountJournal(a, memory.Location.Journal, WikiJournalKind::Session) == 1);
 
+  Array<WikiJournalEntry> entries = Array_Make<WikiJournalEntry>(a, 4);
+  u64 end = 0;
+  WikiJournal_Read(a, memory.Location.Journal, 0, &entries, &end);
+  CHECK(entries.Count == 1);
+  if (entries.Count == 1)
+    CHECK_ALL(StrView_EqCStr(entries.Data[0].SessionId, "session-one"),
+              StrView_EqCStr(entries.Data[0].TranscriptPath, "C:/sessions/session-one.jsonl"));
+
   MemoryExtension_SetEnabled(&memory, false);
-  decision = {};
-  extension.Hooks.BeforeTool(&memory, a, SVL("write"), SVL("c7"), &journalArgs, &decision);
-  CHECK(!decision.Block);
+  memory.JournaledMs = 0;
+  CHECK(SessionResult_IsOk(extension.Hooks.BeforeRun(&memory, a, &prompt)));
+  CHECK_ALL(!memory.Enabled, CountJournal(a, memory.Location.Journal, WikiJournalKind::Session) == 1);
   extension.Shutdown(&memory);
 }
 
-SessionRecord MessageRecord(u64 seq, Message message) {
-  SessionRecord record = {};
-  record.Seq = seq;
-  record.Kind = SessionRecordKind::Message;
-  record.MessageEntry.Value = message;
-  return record;
-}
-
-void TestDigest(Arena* a) {
-  Message user = Message_User(a, SVL("Please always use build.bat"));
-  Message assistant = Message_AssistantEmpty(a);
-  Array_Push(&assistant.Content, Content_Text(SVL("Running the build")));
-  Array_Push(&assistant.Content,
-             Content_ToolCall(SVL("call-1"), SVL("shell"), SVL("{\"command\":\"build.bat\"}")));
-  Message thinking = Message_AssistantEmpty(a);
-  Array_Push(&thinking.Content, Content_Thinking(SVL("secret reasoning")));
-  StrBuf longOutput = StrBuf_Make(a, 4096);
-  for (u32 i = 0; i < 3000; i++) StrBuf_AppendChar(&longOutput, 'x');
-  Message result = Message_ToolResult(a, SVL("call-1"), SVL("shell"),
-                                      StrBuf_View(&longOutput), false);
-  Message failure = Message_ToolResult(a, SVL("call-2"), SVL("edit"),
-                                       SVL("old text not found"), true);
-  SessionRecord records[6] = {};
-  records[0].Seq = 1;
-  records[0].Kind = SessionRecordKind::SessionStarted;
-  records[1] = MessageRecord(2, user);
-  records[2] = MessageRecord(3, assistant);
-  records[3] = MessageRecord(4, thinking);
-  records[4] = MessageRecord(5, result);
-  records[5] = MessageRecord(6, failure);
-
-  DreamDigest digest = {};
-  Dream_RenderDigest(a, records, 6, 0, SVL("s1"), SVL("C:/work"), DREAM_INBOX_MAX_BYTES,
-                     &digest);
-  StrView md = digest.Markdown;
-  CHECK_ALL(digest.FirstSeq == 2, digest.LastSeq == 6, !digest.Truncated,
-            StrView_Contains(md, "# Session s1"), StrView_Contains(md, "Entries: 2-6"),
-            StrView_Contains(md, "## User\n\nPlease always use build.bat"),
-            StrView_Contains(md, "- tool call `shell`: {\"command\":\"build.bat\"}"),
-            StrView_Contains(md, "## Tool result: edit (error)\n\nold text not found"),
-            StrView_Contains(md, "more bytes]"),
-            !StrView_Contains(md, "secret reasoning"));
-
-  DreamDigest later = {};
-  Dream_RenderDigest(a, records, 6, 6, SVL("s1"), SVL("C:/work"), DREAM_INBOX_MAX_BYTES,
-                     &later);
-  CHECK_ALL(!later.Markdown.Length, later.LastSeq == 6);
-
-  DreamDigest clipped = {};
-  Dream_RenderDigest(a, records, 6, 0, SVL("s1"), SVL("C:/work"), 700, &clipped);
-  CHECK_ALL(clipped.Truncated, clipped.LastSeq >= 2, clipped.LastSeq < 6,
-            clipped.Markdown.Length <= 700);
-
-  WikiLocation location = {SVL("R"), SVL("X"), SVL("P"), SVL("J"), SVL("D")};
-  CHECK(StrView_Contains(
-      Dream_ExpandPrompt(a, SVL("pages={{pages}} limit={{page_limit}}"), &location),
-      "pages=P limit=8 KB"));
-}
-
 void TestDreamState(Arena* a, StrView root) {
+  WikiLocation location = {SVL("R"), SVL("X"), SVL("P"), SVL("J"), SVL("D")};
+  CHECK(StrView_EqCStr(
+      Dream_ExpandPrompt(a, SVL("pages={{pages}} repo={{repo}}"), &location),
+      "pages=P repo=R"));
+
   StrView path = Fs_Join(a, root, SVL("state/state.json"));
   DreamState missing = {};
   CHECK_ALL(DreamState_Load(a, path, &missing), missing.JournalOffset == 0,
@@ -465,7 +285,8 @@ void TestDreamState(Arena* a, StrView root) {
   DreamState state = {};
   state.JournalOffset = 321;
   state.Sessions = Array_Make<DreamSessionState>(a, 2);
-  DreamSessionState session = {SVL("id-1"), SVL("key"), SVL("C:/w"), 42, 1000};
+  DreamSessionState session = {SVL("id-1"), SVL("key"), SVL("C:/w"), SVL("C:/s/id-1.jsonl"), 42,
+                               1000};
   Array_Push(&state.Sessions, session);
   CHECK(Fs_MkdirP(a, Fs_Parent(path)));
   CHECK(DreamState_Save(a, path, &state));
@@ -475,7 +296,8 @@ void TestDreamState(Arena* a, StrView root) {
   if (loaded.Sessions.Count == 1)
     CHECK_ALL(loaded.JournalOffset == 321, loaded.Sessions.Data[0].Seq == 42,
               loaded.Sessions.Data[0].SeenMs == 1000,
-              StrView_EqCStr(loaded.Sessions.Data[0].ProjectKey, "key"));
+              StrView_EqCStr(loaded.Sessions.Data[0].ProjectKey, "key"),
+              StrView_EqCStr(loaded.Sessions.Data[0].TranscriptPath, "C:/s/id-1.jsonl"));
   CHECK(Write(a, path, SVL("not json")));
   CHECK(!DreamState_Load(a, path, &loaded));
 }
@@ -514,29 +336,25 @@ void TestDreamExecute(Arena* a, StrView root) {
   journaled.SessionId = StrView_Dup(a, DurableId_View(&info.SessionId));
   journaled.ProjectKey = create.ProjectKey;
   journaled.WorkingDirectory = work;
+  journaled.TranscriptPath = SVL("C:/sessions/dream-src.jsonl");
   CHECK(WikiJournal_Append(a, location.Journal, &journaled));
 
+#if defined(_WIN32)
   ScriptToolCall firstCalls[] = {
-      {SVL("write"), SVL("d1"),
-       SVL("{\"path\":\"pages/build.md\",\"content\":\"---\\ntitle: Build\\ntype: "
-           "feedback\\nsummary: Always build with build.bat\\npinned: false\\n---\\n"
-           "See [[missing]]\\n\"}")},
-      {SVL("write"), SVL("d2"), SVL("{\"path\":\"journal.jsonl\",\"content\":\"x\"}")}};
-  ScriptToolCall fixCalls[] = {
-      {SVL("write"), SVL("d3"),
-       SVL("{\"path\":\"pages/build.md\",\"content\":\"---\\ntitle: Build\\ntype: "
-           "feedback\\nsummary: Always build with build.bat\\npinned: false\\n---\\n"
-           "The user asked for build.bat.\\n\"}")}};
-  ScriptStep steps[4] = {};
+      {SVL("shell"), SVL("d1"),
+       SVL("{\"command\":\"Set-Content -NoNewline -Path pages/INDEX.md -Value "
+           "\\\"# Memory`n- Always use build.bat.`n\\\"\"}")}};
+#else
+  ScriptToolCall firstCalls[] = {
+      {SVL("shell"), SVL("d1"),
+       SVL("{\"command\":\"printf '%s\\n' '# Memory' '- Always use build.bat.' > pages/INDEX.md\"}")}};
+#endif
+  ScriptStep steps[2] = {};
   steps[0].Tools = firstCalls;
-  steps[0].ToolCount = 2;
-  steps[1].Text = SVL("Created [[build]].");
+  steps[0].ToolCount = 1;
+  steps[1].Text = SVL("Updated INDEX.md.");
   steps[1].Stop = StopReason::Stop;
-  steps[2].Tools = fixCalls;
-  steps[2].ToolCount = 1;
-  steps[3].Text = SVL("Fixed the broken link.");
-  steps[3].Stop = StopReason::Stop;
-  ScriptProvider script = {steps, 4, 0};
+  ScriptProvider script = {steps, 2, 0};
 
   DreamRun run = {};
   run.Location = location;
@@ -553,16 +371,15 @@ void TestDreamExecute(Arena* a, StrView root) {
   DreamResult result = {};
   Dream_Execute(a, &run, &result);
   CHECK_ALL(result.Outcome == DreamOutcome::Dreamed, result.Digests == 1,
-            result.PagesChanged == 1, script.Index == 4,
-            StrView_EqCStr(result.Message, "Fixed the broken link."),
+            result.PagesChanged == 1, script.Index == 2,
+            StrView_EqCStr(result.Message, "Updated INDEX.md."),
             StrView_Eq(Sys_CurrentDir(a), cwd));
   StrView journal = Read(a, location.Journal);
-  CHECK_ALL(StrView_Contains(Read(a, Fs_Join(a, location.Pages, SVL("build.md"))),
-                             "The user asked for build.bat."),
+  CHECK_ALL(StrView_Contains(Read(a, Fs_Join(a, location.Pages, SVL("INDEX.md"))),
+                             "Always use build.bat."),
             journal.Length > journalBefore,
             CountJournal(a, location.Journal, WikiJournalKind::Dream) == 1,
             CountJournal(a, location.Journal, WikiJournalKind::Session) == 1,
-            !Fs_Exists(Fs_Join(a, location.DreamDir, SVL("inbox"))),
             Fs_Exists(Fs_Join(a, location.DreamDir, SVL("state.json"))));
 
   bool running = true;
@@ -581,13 +398,13 @@ void TestDreamExecute(Arena* a, StrView root) {
     CHECK_ALL(first.Kind == Role::User, first.Content.Count > 0,
               last.Kind == Role::Assistant, last.Content.Count > 0);
     if (first.Content.Count && last.Content.Count)
-      CHECK_ALL(StrView_Contains(first.Content.Data[0].Text, "Dream over"),
-                StrView_EqCStr(last.Content.Data[0].Text, "Fixed the broken link."));
+      CHECK_ALL(StrView_Contains(first.Content.Data[0].Text, "C:/sessions/dream-src.jsonl"),
+                StrView_EqCStr(last.Content.Data[0].Text, "Updated INDEX.md."));
   }
 
   DreamResult idle = {};
   Dream_Execute(a, &run, &idle);
-  CHECK_ALL(idle.Outcome == DreamOutcome::NothingToDo, script.Index == 4);
+  CHECK_ALL(idle.Outcome == DreamOutcome::NothingToDo, script.Index == 2);
   CHECK(Dream_ReadProgress(a, &location, &running, &progress));
   CHECK_ALL(progress.Phase == DreamPhase::Finished,
             progress.Outcome == DreamOutcome::NothingToDo, !progress.SessionId.Length,
@@ -616,12 +433,30 @@ void TestDreamExecute(Arena* a, StrView root) {
   CHECK(Dream_RestoreLatestSnapshot(a, &location, &restored, &snapshot) ==
         DreamRestoreResult::Restored);
   CHECK_ALL(restored == 0, snapshot.Length > 0,
-            !Fs_Exists(Fs_Join(a, location.Pages, SVL("build.md"))));
+            !Fs_Exists(Fs_Join(a, location.Pages, SVL("INDEX.md"))));
+
+  // Create another new session message so Dream_Execute attempts a snapshot and hits the read lock.
+  SessionOpenOptions reopen = {};
+  reopen.SessionId = info.SessionId;
+  reopen.ProjectKey = create.ProjectKey;
+  reopen.Writable = true;
+  SessionLog log2 = {};
+  SessionInfo info2 = {};
+  CHECK(SessionResult_IsOk(sessions.Open(sessions.Ctx, a, &reopen, &log2, &info2)));
+  ScriptStep sourceSteps2[1] = {};
+  sourceSteps2[0].Text = SVL("Another note.");
+  sourceSteps2[0].Stop = StopReason::Stop;
+  ScriptProvider sourceScript2 = {sourceSteps2, 1, 0};
+  sourceConfig.ProviderImpl = ScriptProvider_Make(&sourceScript2);
+  AgentHarness source2 = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Init(&source2, log2, &sourceConfig)));
+  CHECK(SessionResult_IsOk(AgentHarness_Run(&source2, SVL("More context"))));
+  CHECK(SessionResult_IsOk(AgentHarness_Close(&source2)));
 
   StrView keep = Fs_Join(a, location.Pages, SVL("keep.md"));
   StrView locked = Fs_Join(a, location.Pages, SVL("locked.md"));
-  CHECK(Write(a, keep, Page(a, "Keep", "topic", "Kept", "See [[missing]]\n")));
-  CHECK(Write(a, locked, Page(a, "Locked", "topic", "Locked", "Body\n")));
+  CHECK(Write(a, keep, SVL("# Keep\n")));
+  CHECK(Write(a, locked, SVL("# Locked\n")));
   int handle = -1;
   if (DenyReads(a, locked, &handle)) {
     DreamResult failed = {};
@@ -681,129 +516,6 @@ void TestDreamMessagesFromLiveLog(Arena* a, StrView root) {
   JsonlRepository_Destroy(&writerStore);
 }
 
-ToolArgs JsonArgs(Arena* a, StrView json) {
-  ToolArgs args = {};
-  args.Json = json;
-  args.Root = Json_ParseCopy(a, json);
-  return args;
-}
-
-ToolArgs NoteArgs(Arena* a, StrView note) {
-  StrBuf json = StrBuf_Make(a, note.Length + 16);
-  StrBuf_AppendCStr(&json, "{\"note\":");
-  Json_WriteString(&json, note);
-  StrBuf_AppendChar(&json, '}');
-  return JsonArgs(a, StrBuf_View(&json));
-}
-
-void TestRememberTool(Arena* a, StrView root) {
-  StrView work = Fs_Join(a, root, SVL("remember-work"));
-  CHECK(Fs_MkdirP(a, work));
-  MemoryExtension memory = {};
-  Tool tool = RememberTool(&memory);
-  MemoryExtension_Init(&memory, nullptr, Fs_Join(a, root, SVL("remember-store")), true);
-  AppExtension extension = MemoryExtension_Make(&memory);
-  AppSessionContext session = {};
-  session.SessionId = SVL("remember-session");
-  session.ProjectKey = SVL("remember-key");
-  session.WorkingDirectory = work;
-  extension.SessionChanged(&memory, &session);
-
-  ToolArgs args = NoteArgs(a, SVL("  The user builds with tools/build.ps1, never raw CMake.\n"));
-  ToolResult result = {};
-  StrBuf err = StrBuf_Make(a, 128);
-  CHECK(tool.Execute(tool.Ctx, a, SVL("call-1"), &args, nullptr, nullptr, &result, &err));
-  Array<WikiJournalEntry> entries = Array_Make<WikiJournalEntry>(a, 4);
-  u64 end = 0;
-  WikiJournal_Read(a, memory.Location.Journal, 0, &entries, &end);
-  CHECK(entries.Count == 1);
-  if (entries.Count == 1)
-    CHECK_ALL(entries.Data[0].Kind == WikiJournalKind::Note,
-              StrView_EqCStr(entries.Data[0].Text,
-                             "The user builds with tools/build.ps1, never raw CMake."),
-              StrView_EqCStr(entries.Data[0].SessionId, "remember-session"),
-              StrView_EqCStr(entries.Data[0].ToolCallId, "call-1"));
-
-  ToolPermissionInfo info = {};
-  CHECK(tool.DescribePermission(tool.Ctx, a, &args, nullptr, &info, &err));
-  CHECK_ALL(info.AutoAllow, StrView_EqCStr(info.GrantKey, "remember"),
-            StrView_Contains(info.Action, "tools/build.ps1"));
-
-  StrBuf tooLong = StrBuf_Make(a, WIKI_NOTE_MAX_BYTES + 2);
-  for (u32 i = 0; i <= WIKI_NOTE_MAX_BYTES; i++) StrBuf_AppendChar(&tooLong, 'x');
-  ToolArgs longArgs = NoteArgs(a, StrBuf_View(&tooLong));
-  ToolArgs emptyArgs = NoteArgs(a, SVL("  "));
-  StrBuf longErr = StrBuf_Make(a, 128);
-  StrBuf emptyErr = StrBuf_Make(a, 128);
-  CHECK(!tool.Execute(tool.Ctx, a, SVL("c2"), &longArgs, nullptr, nullptr, &result, &longErr));
-  CHECK(!tool.Execute(tool.Ctx, a, SVL("c3"), &emptyArgs, nullptr, nullptr, &result, &emptyErr));
-  MemoryExtension_SetEnabled(&memory, false);
-  StrView offNote = SVL("{\"note\":\"x\"}");
-  ToolArgs offArgs = JsonArgs(a, offNote);
-  StrBuf offErr = StrBuf_Make(a, 128);
-  CHECK(!tool.Execute(tool.Ctx, a, SVL("c4"), &offArgs, nullptr, nullptr, &result, &offErr));
-  CHECK_ALL(StrView_Contains(StrBuf_View(&longErr), "limited to"),
-            StrView_Contains(StrBuf_View(&emptyErr), "missing 'note'"),
-            StrView_Contains(StrBuf_View(&offErr), "memory wiki is off"),
-            CountJournal(a, memory.Location.Journal, WikiJournalKind::Note) == 1);
-  extension.Shutdown(&memory);
-}
-
-void TestDreamNotes(Arena* a, StrView root) {
-  StrView work = Fs_Join(a, root, SVL("notes-work"));
-  CHECK(Fs_MkdirP(a, work));
-  WikiLocation location = {};
-  CHECK(Wiki_Locate(a, Fs_Join(a, root, SVL("notes-store")), work, &location));
-  WikiJournalEntry note = {};
-  note.Kind = WikiJournalKind::Note;
-  note.TimeMs = NowMillis();
-  note.Text = SVL("Releases are drafts only;\nnever publish from CI.");
-  CHECK(WikiJournal_Append(a, location.Journal, &note));
-
-  DreamStatus status = {};
-  Dream_ReadStatus(a, &location, &status);
-  CHECK(status.PendingNotes == 1);
-
-  MemoryRepository memory = {};
-  MemoryRepository_Init(&memory);
-  SessionRepository sessions = MemoryRepository_AsRepository(&memory);
-  ScriptStep steps[1] = {};
-  steps[0].Text = SVL("Filed the release note.");
-  steps[0].Stop = StopReason::Stop;
-  ScriptProvider script = {steps, 1, 0};
-  DreamRun run = {};
-  run.Location = location;
-  run.Sources = &sessions;
-  run.Sessions = &sessions;
-  run.ProviderImpl = ScriptProvider_Make(&script);
-  run.ModelInfo.Id = SVL("script");
-  run.ModelInfo.Provider = SVL("script");
-  run.SystemPrompt = SVL("dream");
-  run.NowMs = NowMillis();
-
-  DreamResult result = {};
-  Dream_Execute(a, &run, &result);
-  CHECK_ALL(result.Outcome == DreamOutcome::Dreamed, result.Digests == 0, script.Index == 1);
-  bool running = true;
-  DreamProgress progress = {};
-  CHECK(Dream_ReadProgress(a, &location, &running, &progress));
-  Array<Message> messages = {};
-  CHECK(SessionResult_IsOk(Dream_ReadMessages(a, &sessions, &progress, &messages)));
-  CHECK(messages.Count > 0 && messages.Data[0].Content.Count > 0);
-  if (messages.Count > 0 && messages.Data[0].Content.Count > 0)
-    CHECK(StrView_Contains(messages.Data[0].Content.Data[0].Text,
-                           "Remembered notes:\n- Releases are drafts only; never publish "
-                           "from CI.\n"));
-
-  Dream_ReadStatus(a, &location, &status);
-  DreamResult again = {};
-  run.NowMs += 1000;
-  Dream_Execute(a, &run, &again);
-  CHECK_ALL(status.PendingNotes == 0, again.Outcome == DreamOutcome::NothingToDo,
-            script.Index == 1);
-  MemoryRepository_Destroy(&memory);
-}
-
 void TestDreamWatchState() {
   const u64 since = 1000;
   DreamProgress earlier = {};
@@ -834,18 +546,13 @@ void TestDreamWatchState() {
 
 void TestMemory() {
   Arena arena = ArenaCreate((usize)256 << 20);
-  FileLock_Init();
   StrView root = TempRoot(&arena);
   TestRepositoryIdentity(&arena, root);
-  TestPagesAndLinks(&arena);
-  TestLintAndCatalog(&arena, root);
+  TestMemoryBlock(&arena, root);
   TestPromptBlock(&arena, root);
   TestMemoryExtension(&arena, root);
-  TestRememberTool(&arena, root);
-  TestDigest(&arena);
   TestDreamState(&arena, root);
   TestDreamExecute(&arena, root);
-  TestDreamNotes(&arena, root);
   TestDreamMessagesFromLiveLog(&arena, root);
   TestDreamWatchState();
   CHECK(Fs_RemoveTree(&arena, root));

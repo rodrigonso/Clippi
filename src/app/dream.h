@@ -6,33 +6,17 @@
 
 // Only a finished pass advances `.dream/state.json`; a failed one is retried.
 
-constexpr u32 DREAM_INBOX_MAX_BYTES = 2u << 20;
-constexpr u32 DREAM_MESSAGE_MAX_BYTES = 16u << 10;
-constexpr u32 DREAM_TOOL_RESULT_MAX_BYTES = 1500;
-constexpr u32 DREAM_TOOL_ARGS_MAX_BYTES = 400;
 constexpr u32 DREAM_SNAPSHOTS_KEPT = 3;
-constexpr u32 DREAM_LINT_FOLLOW_UPS = 2;
 constexpr u64 DREAM_RECHECK_MS = 7ull * 24 * 60 * 60 * 1000;
 constexpr u64 DREAM_FORGET_MS = 90ull * 24 * 60 * 60 * 1000;
 
 StrView Dream_ExpandPrompt(Arena* arena, StrView prompt, const WikiLocation* location);
 
-struct DreamDigest {
-  StrView Markdown;
-  u64 FirstSeq;
-  u64 LastSeq;
-  bool Truncated;
-};
-
-// Reasoning is never included.
-void Dream_RenderDigest(Arena* arena, const SessionRecord* records, u32 count,
-                        u64 afterSeq, StrView sessionId, StrView workingDirectory,
-                        u32 maxBytes, DreamDigest* out);
-
 struct DreamSessionState {
   StrView SessionId;
   StrView ProjectKey;
   StrView WorkingDirectory;
+  StrView TranscriptPath;
   u64 Seq;
   u64 SeenMs;
 };
@@ -59,7 +43,6 @@ struct DreamRun {
   StrView ReviewerModel;
   AgentRetryPolicy Retry;
   AgentTurnLimitPolicy TurnLimit;
-  AgentCompactionPolicy Compaction;
   StrView SystemPrompt;
   AgentHarnessEventObserver Events;
   u64 NowMs;
@@ -146,7 +129,6 @@ struct DreamStatus {
   bool HasLastDream;
   WikiJournalEntry LastDream;
   u32 PendingSessions;
-  u32 PendingNotes;
   u32 Snapshots;
 };
 

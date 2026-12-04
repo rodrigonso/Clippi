@@ -225,9 +225,28 @@ SessionResult BuildTranscriptLocked(Arena* arena, AgentHarness* harness,
   snapshot.HeadId = harness->Reduction.HeadId;
   Array<const SessionRecord*> records = {};
   if (SessionResult_IsOk(SessionReducer_Ancestry(
-          &harness->Reduction, &scratch, harness->Reduction.HeadId, &records)))
-    snapshot.ContextTokens =
-        AgentCompaction_BranchContextTokens(records.Data, records.Count);
+          &harness->Reduction, &scratch, harness->Reduction.HeadId, &records))) {
+    u32 trailing = 0;
+    u32 contextTokens = 0;
+    for (u32 i = records.Count; i > 0; i--) {
+      const SessionRecord* record = records.Data[i - 1];
+      if (!record || record->Kind != SessionRecordKind::Message) continue;
+      const Message* message = &record->MessageEntry.Value;
+      if (message->Kind == Role::Assistant &&
+          message->Stop != StopReason::Error &&
+          message->Stop != StopReason::Aborted) {
+        u32 reported = AgentContext_UsageTokens(&message->Use);
+        if (reported > 0) {
+          u64 sum = (u64)reported + (u64)trailing;
+          contextTokens = sum > 0xffffffffu ? 0xffffffffu : (u32)sum;
+          break;
+        }
+      }
+      u64 sum = (u64)trailing + (u64)AgentContext_EstimateMessageTokens(message);
+      trailing = sum > 0xffffffffu ? 0xffffffffu : (u32)sum;
+    }
+    snapshot.ContextTokens = contextTokens;
+  }
   snapshot.Cursor =
       harness->Records.Count ? harness->Records.Data[harness->Records.Count - 1].Seq : 0;
   snapshot.Running = harness->Running;
@@ -927,60 +946,33 @@ bool AgentHarness_ResolvePermissionRequest(AgentHarness* harness, Arena* arena,
                                         abort, outMessage, error);
 }
 
-SessionResult AgentHarness_Compact(AgentHarness* harness, StrView instructions) {
-  if (!harness || !harness->Initialized) return SessionResult_Invalid("compaction arguments are invalid");
-  {
-    ScopedLock lock(&harness->StateLock);
-    SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
-    if (!SessionResult_IsOk(idle)) return idle;
-    Atomic_StoreI32(&harness->Running, 1);
-    ResetLastResultLocked(harness);
-    Atomic_StoreI32(&harness->AbortFlag, 0);
+u32 AgentContext_EstimateMessageTokens(const Message* message) {
+  if (!message) return 0;
+  constexpr u32 kMessageOverheadTokens = 4;
+  constexpr u32 kImageEstimateBytes = 4800;
+  u32 bytes = 0;
+  for (u32 i = 0; i < message->Content.Count; i++) {
+    const Content* content = &message->Content.Data[i];
+    if (content->Kind == ContentKind::Image) {
+      bytes = AddSaturated(bytes, kImageEstimateBytes);
+      continue;
+    }
+    bytes = AddSaturated(bytes, content->Text.Length);
+    bytes = AddSaturated(bytes, content->Signature.Length);
+    bytes = AddSaturated(bytes, content->ToolName.Length);
+    bytes = AddSaturated(bytes, content->ToolArgsJson.Length);
   }
-
-  SessionResult result = AgentDriver_Compact(harness, instructions);
-
-  {
-    ScopedLock lock(&harness->StateLock);
-    ApplyAcceptedCancellationLocked(harness, &result);
-    if (result.Status == SessionStatus::IoError || result.Status == SessionStatus::Faulted)
-      harness->Faulted = true;
-    CompleteAgentTurnLocked(harness, AgentTurnKind::Compaction, &result);
-  }
-  return result;
+  bytes = AddSaturated(bytes, message->ToolName.Length);
+  bytes = AddSaturated(bytes, message->ErrorMessage.Length);
+  return AddSaturated(bytes / 4, kMessageOverheadTokens);
 }
 
-SessionResult AgentHarness_CompactIdle(AgentHarness* harness, bool* outCompacted) {
-  if (outCompacted) *outCompacted = false;
-  if (!harness || !harness->Initialized || !outCompacted)
-    return SessionResult_Invalid("compaction arguments are invalid");
-  {
-    ScopedLock lock(&harness->StateLock);
-    SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
-    if (!SessionResult_IsOk(idle)) return idle;
-    Atomic_StoreI32(&harness->Running, 1);
-    ResetLastResultLocked(harness);
-    Atomic_StoreI32(&harness->AbortFlag, 0);
-  }
-
-  bool started = false;
-  SessionResult result = AgentDriver_CompactIdle(harness, &started);
-
-  {
-    ScopedLock lock(&harness->StateLock);
-    if (started) {
-      ApplyAcceptedCancellationLocked(harness, &result);
-      if (result.Status == SessionStatus::IoError || result.Status == SessionStatus::Faulted)
-        harness->Faulted = true;
-      CompleteAgentTurnLocked(harness, AgentTurnKind::Compaction, &result);
-    } else {
-      ArenaReset(&harness->Work);
-      ArenaTrim(&harness->Work, WORK_ARENA_KEEP_BYTES);
-      Atomic_StoreI32(&harness->Running, 0);
-    }
-  }
-  *outCompacted = started && SessionResult_IsOk(result);
-  return result;
+u32 AgentContext_EstimateContextTokens(const Message* messages, u32 count) {
+  if (!messages) return 0;
+  u32 total = 0;
+  for (u32 i = 0; i < count; i++)
+    total = AddSaturated(total, AgentContext_EstimateMessageTokens(&messages[i]));
+  return total;
 }
 
 SessionResult AgentHarness_Navigate(AgentHarness* harness, DurableId targetEntryId) {

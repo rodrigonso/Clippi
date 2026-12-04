@@ -343,8 +343,6 @@ static AppCommandHandlerResult HandleTreeCommand(
         StrBuf_AppendCStr(&text, " assistant");
       else
         StrBuf_AppendCStr(&text, " tool");
-    } else if (record->Kind == SessionRecordKind::Compaction) {
-      StrBuf_AppendCStr(&text, " compaction");
     } else if (record->Kind == SessionRecordKind::Model) {
       StrBuf_AppendCStr(&text, " model");
     } else if (record->Kind == SessionRecordKind::BranchLabel) {
@@ -400,13 +398,6 @@ static AppCommandHandlerResult HandleForkCommand(
     forked = RuntimeSwitchToLog(rt, forkLog, &forkInfo, ux);
   ArenaRelease(&scratch);
   return CommandResult(forked, SVL("session forked"));
-}
-
-static AppCommandHandlerResult HandleCompactCommand(
-    void* user, const AppCommandUx*, StrView arguments) {
-  InteractiveRuntime* rt = (InteractiveRuntime*)user;
-  return CommandResult(AgentHarness_Compact(rt->Harness, arguments),
-                       SVL("session compacted"));
 }
 
 static bool ReviewerModelIdValid(StrView model) {
@@ -670,7 +661,6 @@ static AppCommandHandlerResult HandleReloadCommand(
 
   Arena scratch = ArenaCreate((usize)16 << 20);
   DefaultProjectTrust defaultTrust = DefaultProjectTrust::Ask;
-  AgentCompactionPolicy compaction = AgentCompactionPolicy_Default();
   AgentRetryPolicy retry = AgentRetryPolicy_Default();
   AgentTurnLimitPolicy turnLimit = AgentTurnLimitPolicy_Default();
   AgentPermissionMode permissionMode = AgentPermissionMode::Auto;
@@ -686,7 +676,6 @@ static AppCommandHandlerResult HandleReloadCommand(
       AppSettings_Load(&scratch, rt->SettingsPath, &settings);
   if (settingsResult == AppSettingsLoadResult::Success) {
     defaultTrust = settings.DefaultTrust;
-    compaction = settings.Compaction;
     retry = settings.Retry;
     turnLimit = settings.TurnLimit;
     permissionMode = settings.PermissionMode;
@@ -758,7 +747,6 @@ static AppCommandHandlerResult HandleReloadCommand(
   *rt->Prompt = next;
   RuntimeSetPromptOptions(rt, &options);
   rt->Harness->Config.SystemPrompt = rt->Prompt->SystemPrompt;
-  rt->Harness->Config.Compaction = compaction;
   rt->Harness->Config.Retry = retry;
   rt->Harness->Config.TurnLimit = turnLimit;
   AgentHarness_SetPermissionMode(rt->Harness, permissionMode);
@@ -1004,7 +992,6 @@ AppCommandHandlers RuntimeCommandHandlers(InteractiveRuntime* rt) {
   handlers.Tree = HandleTreeCommand;
   handlers.Checkout = HandleCheckoutCommand;
   handlers.Fork = HandleForkCommand;
-  handlers.Compact = HandleCompactCommand;
   handlers.Permissions = HandlePermissionsCommand;
   handlers.Reload = HandleReloadCommand;
   handlers.Memory = HandleMemoryCommand;

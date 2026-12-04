@@ -3,10 +3,13 @@
 #include <stdio.h>
 
 #include "app/plain_select.h"
+#include "app/freehand_context.h"
 #include "app/memory.h"
 #include "app/permission_reviewer.h"
 #include "app/settings.h"
+#include "base/sysinfo.h"
 #include "base/thread.h"
+#include "tools/fs.h"
 
 volatile i32 g_abort = 0;
 AgentHarness* g_activeHarness = nullptr;
@@ -22,17 +25,51 @@ static void ShellDirectoryChanged(void* user, const AppSessionContext* session) 
   ShellDirectoryExtension* state = (ShellDirectoryExtension*)user;
   ArenaReset(&state->Mem);
   state->Shell->Directory = StrView_Dup(&state->Mem, session->ArtifactDirectory);
+
+  u32 rootCount = 0;
+  if (session->WorkingDirectory.Length)
+    state->WritableRoots[rootCount++] =
+        StrView_Dup(&state->Mem, session->WorkingDirectory);
+  if (session->ArtifactDirectory.Length)
+    state->WritableRoots[rootCount++] = state->Shell->Directory;
+  if (state->Memory && state->Memory->Enabled && state->Memory->Pages.Length)
+    state->WritableRoots[rootCount++] =
+        StrView_Dup(&state->Mem, state->Memory->Pages);
+  state->Shell->WritableRoots = state->WritableRoots;
+  state->Shell->WritableRootCount = rootCount;
+
+  u32 deniedCount = 0;
+  StrView home = Sys_HomeDir(&state->Mem);
+  if (home.Length) {
+    state->DeniedReadPaths[deniedCount++] =
+        Fs_Join(&state->Mem, home, SVL(".clippi/auth.json"));
+    state->DeniedReadPaths[deniedCount++] =
+        Fs_Join(&state->Mem, home, SVL(".ssh"));
+    state->DeniedReadPaths[deniedCount++] =
+        Fs_Join(&state->Mem, home, SVL(".aws"));
+  }
+  state->Shell->DeniedReadPaths = state->DeniedReadPaths;
+  state->Shell->DeniedReadPathCount = deniedCount;
+  state->Shell->SandboxEnabled = true;
 }
 
 static void ShellDirectoryShutdown(void* user) {
   ShellDirectoryExtension* state = (ShellDirectoryExtension*)user;
   state->Shell->Directory = {};
+  state->Shell->WritableRoots = nullptr;
+  state->Shell->WritableRootCount = 0;
+  state->Shell->DeniedReadPaths = nullptr;
+  state->Shell->DeniedReadPathCount = 0;
+  state->Shell->SandboxEnabled = false;
   ArenaRelease(&state->Mem);
 }
 
 AppExtension ShellDirectoryExtension_Make(ShellDirectoryExtension* state,
-                                          ShellToolContext* shell) {
+                                          ShellToolContext* shell,
+                                          MemoryExtension* memory) {
+  *state = {};
   state->Shell = shell;
+  state->Memory = memory;
   state->Mem = ArenaCreate((usize)1 << 20);
   AppExtension extension = {};
   extension.User = state;
@@ -58,6 +95,11 @@ void RuntimeAnnounceSession(InteractiveRuntime* rt, StrView projectKey,
         &scratch, rt->JsonlSessions, projectKey, sessionId);
   }
   AppExtensions_SessionChanged(rt->Extensions, &session);
+  if (rt->FreehandContext &&
+      !StrView_Eq(rt->PromptOptions.ContextPath, rt->FreehandContext->ContextPath)) {
+    StrBuf promptError = StrBuf_Make(&scratch, 160);
+    RuntimeRebuildPrompt(rt, &promptError);
+  }
   ArenaRelease(&scratch);
 }
 
@@ -268,6 +310,7 @@ bool RuntimeRebuildPrompt(InteractiveRuntime* rt, StrBuf* error) {
   if (!rt || !rt->Prompt || !rt->Harness) return false;
   PromptContextOptions options = rt->PromptOptions;
   options.MemoryStore = RuntimeMemoryStore(rt, rt->MemoryEnabled);
+  if (rt->FreehandContext) options.ContextPath = rt->FreehandContext->ContextPath;
   PromptContext next = {};
   if (!PromptContext_Build(&options, &next, error)) return false;
   PromptContext previous = *rt->Prompt;
@@ -288,7 +331,6 @@ bool RuntimePersistSettings(InteractiveRuntime* rt) {
   settings.Model = rt->CurrentModel.Id;
   settings.DefaultTrust = rt->DefaultTrust;
   settings.Profile = rt->PreferredProfile;
-  settings.Compaction = rt->Harness->Config.Compaction;
   settings.Retry = rt->Harness->Config.Retry;
   settings.TurnLimit = rt->Harness->Config.TurnLimit;
   settings.PermissionMode = rt->PermissionModeOverridden

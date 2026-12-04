@@ -1,10 +1,8 @@
 #include "agent/driver.h"
 
-#include "agent/compaction.h"
 #include "base/thread.h"
 #include "json/json.h"
 #include "llm/retry.h"
-#include "prompts/prompts.h"
 
 namespace {
 
@@ -326,7 +324,6 @@ SessionResult FlushFollowUp(AgentHarness* harness, DurableId* ioHead, AgentRunSt
 }
 
 SessionResult RunAssistantTurn(AgentHarness* harness, AgentTurnKind turnKind, DurableId headId,
-                               const Message* extraTrailingMessage,
                                const AgentRunState* run, TurnRunResult* out) {
   Array<Message> contextMessages = {};
   if (run && run->HasContext) {
@@ -340,7 +337,6 @@ SessionResult RunAssistantTurn(AgentHarness* harness, AgentTurnKind turnKind, Du
         SessionReducer_Context(&harness->Work, &reduction, headId, &contextMessages);
     if (!SessionResult_IsOk(contextResult)) return contextResult;
   }
-  if (extraTrailingMessage) Array_Push(&contextMessages, *extraTrailingMessage);
 
   if (harness->Config.Hooks.BeforeContext) {
     OwnMutableMessages(&harness->Work, &contextMessages);
@@ -553,170 +549,6 @@ SessionResult RunToolBatch(AgentHarness* harness, DurableId* ioHead, const Messa
              : committed;
 }
 
-// Only Text blocks form the summary, as in pi.
-StrView ExtractSummaryText(Arena* arena, const Message* assistant) {
-  StrBuf text = StrBuf_Make(arena, 256);
-  for (u32 i = 0; i < assistant->Content.Count; i++) {
-    const Content* content = &assistant->Content.Data[i];
-    if (content->Kind == ContentKind::Text && content->Text.Length) {
-      if (text.Length) StrBuf_AppendChar(&text, '\n');
-      StrBuf_Append(&text, content->Text);
-    }
-  }
-  return StrBuf_View(&text);
-}
-
-struct CompactionTurnResult {
-  AgentTurnOutcome Outcome;
-  StrView Error;
-  DurableId NewHead;
-};
-
-// Publishes only turn-level events so inline compaction never nests an agent lifecycle.
-SessionResult PerformCompaction(AgentHarness* harness, DurableId head,
-                                DurableId baseEntryId, DurableId throughEntryId,
-                                StrView instructions,
-                                CompactionTurnResult* out) {
-  AgentHarness_PublishTurnStart(harness, AgentTurnKind::Compaction);
-
-  StrView summarizeText = PROMPT_COMPACTION;
-  if (instructions.Length) {
-    // pi's separator, byte for byte.
-    StrBuf directed =
-        StrBuf_Make(&harness->Work, summarizeText.Length + instructions.Length + 24);
-    StrBuf_Append(&directed, summarizeText);
-    StrBuf_AppendCStr(&directed, "\n\nAdditional focus: ");
-    StrBuf_Append(&directed, instructions);
-    summarizeText = StrBuf_View(&directed);
-  }
-  Message summarizePrompt = Message_User(&harness->Work, summarizeText);
-
-  // Only the folded span: including the retained tail would duplicate it.
-  AgentRunState span = {};
-  span.HasContext = true;
-  SessionReduction reduction = AgentHarness_ReduceSnapshot(harness);
-  SessionResult result = SessionReducer_ContextThrough(&harness->Work, &reduction, head,
-                                                       throughEntryId, &span.Context);
-  TurnRunResult turn = {};
-  if (SessionResult_IsOk(result))
-    result = RunAssistantTurn(harness, AgentTurnKind::Compaction, head, &summarizePrompt,
-                              &span, &turn);
-
-  AgentTurnOutcome outcome = AgentTurnOutcome::Succeeded;
-  StrView error = {};
-
-  if (SessionResult_IsOk(result)) {
-    bool success = turn.ProviderOk && turn.Assistant.Stop != StopReason::Error &&
-                   turn.Assistant.Stop != StopReason::Aborted &&
-                   turn.Assistant.Stop != StopReason::Length;
-    StrView summaryText =
-        success ? ExtractSummaryText(&harness->Work, &turn.Assistant) : StrView{};
-    if (!success || summaryText.Length == 0) {
-      bool aborted = turn.Assistant.Stop == StopReason::Aborted;
-      if (turn.Assistant.Stop == StopReason::Length)
-        error = SVL("compaction summary was truncated at the output token limit");
-      else if (summaryText.Length == 0 && success)
-        error = SVL("compaction provider returned an empty summary");
-      else
-        error = turn.Assistant.ErrorMessage;
-      result = SessionResult_Error(
-          aborted ? SessionStatus::Cancelled : SessionStatus::ProviderError, error);
-    } else {
-      AgentFileLists files = {};
-      reduction = AgentHarness_ReduceSnapshot(harness);
-      Array<const SessionRecord*> branch = {};
-      if (SessionResult_IsOk(
-              SessionReducer_Ancestry(&reduction, &harness->Work, head, &branch))) {
-        AgentFileOps ops = {};
-        AgentCompaction_CollectFileOps(&harness->Work, branch.Data, branch.Count,
-                                       throughEntryId, &ops);
-        AgentCompaction_BuildFileLists(&harness->Work, &ops, &files);
-      }
-
-      PromptVar vars[] = {{SVL("summary"), summaryText}};
-      StrView header = Prompt_Expand(&harness->Work, PROMPT_COMPACTION_SUMMARY, vars, 1);
-      StrBuf wrapped = StrBuf_Make(&harness->Work, header.Length + 48);
-      StrBuf_Append(&wrapped, header);
-      AgentCompaction_AppendFileSections(&wrapped, &files);
-      Message summary = Message_User(&harness->Work, StrBuf_View(&wrapped));
-
-      SessionRecord compactionRecord = {};
-      compactionRecord.EntryId = DurableId_Generate();
-      compactionRecord.Kind = SessionRecordKind::Compaction;
-      compactionRecord.CompactionEntry.ParentId = head;
-      compactionRecord.CompactionEntry.BaseEntryId = baseEntryId;
-      compactionRecord.CompactionEntry.ThroughEntryId = throughEntryId;
-      compactionRecord.CompactionEntry.SourceHeadId = head;
-      compactionRecord.CompactionEntry.Summary = summary;
-      compactionRecord.CompactionEntry.HasUsage = true;
-      compactionRecord.CompactionEntry.Use = turn.Assistant.Use;
-      compactionRecord.CompactionEntry.ReadFiles = files.ReadFiles;
-      compactionRecord.CompactionEntry.ModifiedFiles = files.ModifiedFiles;
-      result = AgentHarness_Append(harness, &compactionRecord, 1, true);
-      if (SessionResult_IsOk(result)) out->NewHead = compactionRecord.EntryId;
-    }
-  }
-
-  if (!SessionResult_IsOk(result)) {
-    outcome = result.Status == SessionStatus::Cancelled ? AgentTurnOutcome::Aborted
-                                                        : AgentTurnOutcome::Failed;
-    if (!error.Length) error = result.Message;
-  }
-  AgentHarness_PublishTurnEnd(harness, AgentTurnKind::Compaction, outcome, error);
-  out->Outcome = outcome;
-  out->Error = error;
-  return result;
-}
-
-u32 ActiveContextWindow(const AgentHarness* harness, const AgentRunState* run) {
-  u32 window = run && run->HasProfile ? run->Profile.ContextWindow
-                                      : harness->Config.Stream.Profile.ContextWindow;
-  if (window) return window;
-  return run && run->HasModel ? run->ModelInfo.ContextWindow
-                              : harness->Config.ModelInfo.ContextWindow;
-}
-
-// The cut point always comes from the durable branch, which is what compaction folds.
-bool ContextTokensAt(AgentHarness* harness, DurableId head, const AgentRunState* run,
-                     const SessionReduction* reduction, u32* outTokens) {
-  if (run && run->HasContext) {
-    // A hook-supplied context breaks the reported-usage anchor's invariant; only the
-    // byte estimate is meaningful.
-    *outTokens = AgentCompaction_EstimateContextTokens(run->Context.Data, run->Context.Count);
-    return true;
-  }
-  Array<Message> messages = {};
-  if (!SessionResult_IsOk(
-          SessionReducer_Context(&harness->Work, reduction, head, &messages)))
-    return false;
-  *outTokens = AgentCompaction_ContextTokens(messages.Data, messages.Count);
-  return true;
-}
-
-bool SelectBranchCut(AgentHarness* harness, DurableId head, const SessionReduction* reduction,
-                     u32 keepRecentTokens, AgentCompactionCut* outCut) {
-  Array<const SessionRecord*> branch = {};
-  if (!SessionResult_IsOk(
-          SessionReducer_Ancestry(reduction, &harness->Work, head, &branch)))
-    return false;
-  return AgentCompaction_SelectCutPoint(branch.Data, branch.Count, keepRecentTokens,
-                                        outCut);
-}
-
-bool ShouldAutoCompact(AgentHarness* harness, DurableId head, const AgentRunState* run,
-                       AgentCompactionCut* outCut) {
-  const AgentCompactionPolicy* policy = &harness->Config.Compaction;
-  u32 window = ActiveContextWindow(harness, run);
-  if (!AgentCompactionPolicy_IsValid(policy) || !window) return false;
-
-  SessionReduction reduction = AgentHarness_ReduceSnapshot(harness);
-  u32 tokens = 0;
-  if (!ContextTokensAt(harness, head, run, &reduction, &tokens) ||
-      !AgentCompaction_ShouldCompact(policy, window, tokens))
-    return false;
-  return SelectBranchCut(harness, head, &reduction, policy->KeepRecentTokens, outCut);
-}
-
 SessionResult BuildTurnContext(AgentHarness* harness, DurableId head, const Message* assistant,
                                Array<Message> toolResults, const AgentRunState* run,
                                AgentTurnContext* out) {
@@ -777,40 +609,10 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead, AgentRunStat
     }
     if (run) run->AutonomousTurns++;
 
-    // At most once per iteration; if still over budget, continue rather than loop.
-    AgentCompactionCut cut = {};
-    if (ShouldAutoCompact(harness, *ioHead, run, &cut)) {
-      if (harness->Config.Hooks.BeforeCompaction) {
-        SessionResult hooked = AgentHook_Failure(
-            harness->Config.Hooks.BeforeCompaction(harness->Config.Hooks.User,
-                                                   &harness->Work, *ioHead),
-            "before-compaction hook failed");
-        if (!SessionResult_IsOk(hooked)) return hooked;
-      }
-      CompactionTurnResult compaction = {};
-      // Automatic compaction never inherits `/compact` instructions, as in pi.
-      SessionResult compacted = PerformCompaction(harness, *ioHead, cut.BaseEntryId,
-                                                  cut.ThroughEntryId, StrView{},
-                                                  &compaction);
-      if (!SessionResult_IsOk(compacted)) {
-        if (compacted.Status == SessionStatus::Cancelled) return compacted;
-        StrBuf message = StrBuf_Make(&harness->Work, compacted.Message.Length + 40);
-        StrBuf_AppendCStr(&message, "automatic compaction failed");
-        if (compacted.Message.Length) {
-          StrBuf_AppendCStr(&message, ": ");
-          StrBuf_Append(&message, compacted.Message);
-        }
-        return SessionResult_Error(compacted.Status, StrBuf_View(&message));
-      }
-      *ioHead = compaction.NewHead;
-      // Compaction made the override stale and it cannot be rebased.
-      if (run) AgentRunState_DropContext(run);
-    }
-
     AgentHarness_PublishTurnStart(harness, AgentTurnKind::Run);
     TurnRunResult turn = {};
     SessionResult generated =
-        RunAssistantTurn(harness, AgentTurnKind::Run, *ioHead, nullptr, run, &turn);
+        RunAssistantTurn(harness, AgentTurnKind::Run, *ioHead, run, &turn);
     if (!SessionResult_IsOk(generated)) {
       bool cancelled = generated.Status == SessionStatus::Cancelled;
       AgentHarness_PublishTurnEnd(harness, AgentTurnKind::Run,
@@ -1018,93 +820,4 @@ SessionResult AgentDriver_Run(AgentHarness* harness, StrView prompt) {
   AgentRunState_DropContext(&run);
   ArenaRelease(&run.ModelMem);
   return result;
-}
-
-static SessionResult CompactSpan(AgentHarness* harness, DurableId head, DurableId base,
-                                 DurableId through, StrView instructions) {
-  AgentHarness_PublishAgentStart(harness, AgentTurnKind::Compaction);
-  SessionResult result = SessionResult_Ok();
-  if (harness->Config.Hooks.BeforeCompaction) {
-    result = AgentHook_Failure(
-        harness->Config.Hooks.BeforeCompaction(harness->Config.Hooks.User, &harness->Work, head),
-        "before-compaction hook failed");
-  }
-
-  AgentTurnOutcome outcome = AgentTurnOutcome::Failed;
-  StrView error = {};
-
-  if (SessionResult_IsOk(result)) {
-    CompactionTurnResult compaction = {};
-    result = PerformCompaction(harness, head, base, through, instructions, &compaction);
-    outcome = compaction.Outcome;
-    error = compaction.Error;
-  } else {
-    error = result.Message;
-  }
-
-  if (harness->Config.Hooks.AfterTurn) {
-    SessionResult afterTurn = AgentHook_Failure(
-        harness->Config.Hooks.AfterTurn(harness->Config.Hooks.User, &harness->Work,
-                                        AgentTurnKind::Compaction, outcome,
-                                        MutableText(&harness->Work, error)),
-        "after-turn hook failed");
-    if (SessionResult_IsOk(result) && !SessionResult_IsOk(afterTurn)) {
-      result = afterTurn;
-      outcome = AgentTurnOutcome::Failed;
-      error = result.Message;
-    }
-  }
-  return result;
-}
-
-SessionResult AgentDriver_Compact(AgentHarness* harness, StrView instructions) {
-  SessionReduction initial = AgentHarness_ReduceSnapshot(harness);
-  return CompactSpan(harness, initial.HeadId,
-                     initial.RecordCount ? initial.Records[0].EntryId : DurableId{},
-                     initial.HeadId, instructions);
-}
-
-// A cut ending at or before an earlier compaction's fold point would only
-// re-summarize that summary and shrink nothing.
-static bool CutAdvancesPastFold(const Array<const SessionRecord*>* branch, DurableId through) {
-  u32 cutAt = branch->Count;
-  u32 foldedThrough = 0;
-  bool folded = false;
-  for (u32 i = 0; i < branch->Count; i++) {
-    const SessionRecord* record = branch->Data[i];
-    if (!record) continue;
-    if (DurableId_Eq(record->EntryId, through)) cutAt = i;
-    if (record->Kind != SessionRecordKind::Compaction) continue;
-    for (u32 j = 0; j < i; j++) {
-      if (!branch->Data[j] ||
-          !DurableId_Eq(branch->Data[j]->EntryId, record->CompactionEntry.ThroughEntryId))
-        continue;
-      if (!folded || j > foldedThrough) foldedThrough = j;
-      folded = true;
-    }
-  }
-  return cutAt < branch->Count && (!folded || cutAt > foldedThrough);
-}
-
-// Unlike the threshold trigger, this ignores the window: it runs only when the
-// prompt cache is already cold, so rewriting the prefix costs nothing extra.
-SessionResult AgentDriver_CompactIdle(AgentHarness* harness, bool* outStarted) {
-  *outStarted = false;
-  const AgentCompactionPolicy* policy = &harness->Config.Compaction;
-  if (!AgentCompactionPolicy_IsValid(policy)) return SessionResult_Ok();
-  SessionReduction reduction = AgentHarness_ReduceSnapshot(harness);
-  u32 tokens = 0;
-  Array<const SessionRecord*> branch = {};
-  AgentCompactionCut cut = {};
-  if (!ContextTokensAt(harness, reduction.HeadId, nullptr, &reduction, &tokens) ||
-      tokens <= policy->KeepRecentTokens ||
-      !SessionResult_IsOk(
-          SessionReducer_Ancestry(&reduction, &harness->Work, reduction.HeadId, &branch)) ||
-      !AgentCompaction_SelectCutPoint(branch.Data, branch.Count, policy->KeepRecentTokens,
-                                      &cut) ||
-      !CutAdvancesPastFold(&branch, cut.ThroughEntryId))
-    return SessionResult_Ok();
-  *outStarted = true;
-  return CompactSpan(harness, reduction.HeadId, cut.BaseEntryId, cut.ThroughEntryId,
-                     StrView{});
 }

@@ -802,14 +802,12 @@ static void TestHarnessReplayAndIncremental() {
     echo.Ctx = &executions;
     echo.Execute = EchoExec;
     ScriptToolCall calls[1] = {ScriptToolCall{SVL("echo"), SVL("call-1"), SVL("{\"x\":1}")}};
-    ScriptStep steps[3] = {};
+    ScriptStep steps[2] = {};
     steps[0].Tools = calls;
     steps[0].ToolCount = 1;
     steps[1].Text = SVL("done");
     steps[1].Stop = StopReason::Stop;
-    steps[2].Text = SVL("compact summary");
-    steps[2].Stop = StopReason::Stop;
-    ScriptProvider script = {steps, 3, 0};
+    ScriptProvider script = {steps, 2, 0};
 
     AgentHarness harness = {};
     AgentHarnessConfig config = ScriptConfig(&script, &echo, 1);
@@ -835,13 +833,7 @@ static void TestHarnessReplayAndIncremental() {
               context.Data[1].Kind == Role::Assistant,
               ContextTextEq(&context, 2, Role::ToolResult, "echo:{\"x\":1}"),
               ContextTextEq(&context, 3, Role::Assistant, "done"));
-
-    CHECK(SessionResult_IsOk(AgentHarness_Compact(&harness)));
-    CHECK(memory.ReadAllCalls == afterRunCalls);
-    SessionReduction compacted = {};
-    CHECK(SessionResult_IsOk(AgentHarness_Snapshot(&arena, &harness, &compacted)));
-    CHECK(memory.ReadAllCalls == afterRunCalls);
-    DurableId compactedHead = compacted.HeadId;
+    DurableId runHead = snap.HeadId;
 
     CHECK(SessionResult_IsOk(AgentHarness_LabelBranch(&harness, SVL("main"))));
     CHECK(SessionResult_IsOk(AgentHarness_SetName(&harness, SVL("deterministic"))));
@@ -856,7 +848,7 @@ static void TestHarnessReplayAndIncremental() {
         AgentHarness_SetModel(&harness, model, secondProvider, ModelRequestProfile{})));
     CHECK(memory.ReadAllCalls == afterRunCalls);
 
-    CHECK(SessionResult_IsOk(AgentHarness_Navigate(&harness, compactedHead)));
+    CHECK(SessionResult_IsOk(AgentHarness_Navigate(&harness, runHead)));
     CHECK(memory.ReadAllCalls == afterRunCalls);
 
     AgentTranscriptSnapshot full = {};
@@ -1176,7 +1168,7 @@ static void TestHarnessLifecycle() {
     SessionLog log = {};
     CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
     ScriptStep step = {};
-    step.Text = SVL("compaction lifecycle summary");
+    step.Text = SVL("lifecycle summary");
     step.Stop = StopReason::Stop;
     ScriptProvider script = {&step, 1, 0};
     AgentHarness harness = {};
@@ -1203,56 +1195,6 @@ static void TestHarnessLifecycle() {
     }
     CHECK_ALL(queueUpdateCount == 3, lastSteer == 1, lastFollowUp == 1, lastNextTurn == 1);
 
-    CHECK(SessionResult_IsOk(AgentHarness_Compact(&harness)));
-    bool sawCompactionAgentStart = false, sawCompactionTurnStart = false;
-    bool sawCompactionAgentEnd = false;
-    bool finished = false;
-    while (!finished) {
-      AgentHarnessEvent event = {};
-      CHECK(SessionResult_IsOk(AgentHarness_WatchNext(&arena, &watch, &event)));
-      if (event.Kind == AgentHarnessEventKind::TransientAgentStart)
-        sawCompactionAgentStart = event.Turn.Kind == AgentTurnKind::Compaction;
-      else if (event.Kind == AgentHarnessEventKind::TransientTurnStart)
-        sawCompactionTurnStart = event.Turn.Kind == AgentTurnKind::Compaction;
-      else if (event.Kind == AgentHarnessEventKind::TransientAgentEnd) {
-        sawCompactionAgentEnd =
-            event.Turn.Kind == AgentTurnKind::Compaction && event.Turn.Outcome == AgentTurnOutcome::Succeeded;
-        finished = true;
-      }
-    }
-    CHECK_ALL(sawCompactionAgentStart, sawCompactionTurnStart, sawCompactionAgentEnd);
-
-    CHECK(SessionResult_IsOk(AgentHarness_WatchClose(&watch)));
-    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-    repository.Close(repository.Ctx);
-    ArenaRelease(&arena);
-  }
-
-  {
-    Arena arena = ArenaCreate();
-    MemoryRepository memory = {};
-    MemoryRepository_Init(&memory);
-    SessionRepository repository = MemoryRepository_AsRepository(&memory);
-    SessionLog log = {};
-    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-    ScriptStep step = {};
-    step.Text = SVL("summary that cannot be stored");
-    step.Stop = StopReason::Stop;
-    ScriptProvider script = {&step, 1, 0};
-    AgentHarnessConfig config = ScriptConfig(&script, nullptr, 0);
-    AgentHarness harness = {};
-    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-    AgentHarnessWatch* watchPtr = ArenaPushStruct(&arena, AgentHarnessWatch);
-    *watchPtr = AgentHarnessWatch{};
-    AgentHarnessWatch& watch = *watchPtr;
-    CHECK(SessionResult_IsOk(
-        AgentHarness_Watch(&harness, 16, &watch)));
-    MemoryRepository_FailAfterAppends(&memory, 0);
-    CHECK(AgentHarness_Compact(&harness).Status == SessionStatus::IoError);
-    WatchTally tally = DrainUntilAgentEnd(&arena, &watch);
-    CHECK_ALL(tally.AgentEnd == 1,
-              tally.AgentEndOutcome == AgentTurnOutcome::Failed,
-              tally.AgentEndHasError);
     CHECK(SessionResult_IsOk(AgentHarness_WatchClose(&watch)));
     CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
     repository.Close(repository.Ctx);
@@ -1268,21 +1210,6 @@ static DurableId AppendSnapshotMessage(AgentHarness* harness, DurableId parent,
   record.Kind = SessionRecordKind::Message;
   record.MessageEntry.ParentId = parent;
   record.MessageEntry.Value = message;
-  CHECK(SessionResult_IsOk(AgentHarness_Append(harness, &record, 1)));
-  return record.EntryId;
-}
-
-static DurableId AppendSnapshotCompaction(AgentHarness* harness, DurableId parent,
-                                           DurableId base, DurableId through,
-                                           Message summary) {
-  SessionRecord record = {};
-  record.EntryId = DurableId_Generate();
-  record.Kind = SessionRecordKind::Compaction;
-  record.CompactionEntry.ParentId = parent;
-  record.CompactionEntry.BaseEntryId = base;
-  record.CompactionEntry.ThroughEntryId = through;
-  record.CompactionEntry.SourceHeadId = parent;
-  record.CompactionEntry.Summary = summary;
   CHECK(SessionResult_IsOk(AgentHarness_Append(harness, &record, 1)));
   return record.EntryId;
 }
@@ -1421,23 +1348,12 @@ static void TestHarnessTranscriptProjection() {
   CHECK(SessionResult_IsOk(AgentHarness_SetName(&harness, SVL("non-message tail"))));
   CheckTranscriptSuffixes(&harness);
 
-  DurableId compacted = AppendSnapshotCompaction(
-      &harness, tail, root, result, Message_User(&arena, SVL("summary one")));
-  CheckTranscriptSuffixes(&harness);
   DurableId third = AppendSnapshotMessage(
-      &harness, compacted, Message_User(&arena, SVL("three")));
+      &harness, tail, Message_User(&arena, SVL("three")));
   DurableId thirdReply = AppendSnapshotMessage(&harness, third, reply);
-  DurableId overlapped = AppendSnapshotCompaction(
-      &harness, thirdReply, root, third, Message_User(&arena, SVL("summary two")));
   CheckTranscriptSuffixes(&harness);
-  AgentTranscriptSnapshot latest = {};
-  CHECK(SessionResult_IsOk(
-      AgentHarness_SnapshotTranscript(&arena, &harness, 0, &latest)));
-  CHECK_ALL(latest.Transcript.Count == 2,
-            ContextTextEq(&latest.Transcript, 0, Role::User, "summary two"),
-            ContextTextEq(&latest.Transcript, 1, Role::Assistant, "reply"));
 
-  DurableId heads[] = {sibling, result, compacted, root, overlapped};
+  DurableId heads[] = {sibling, result, tail, root, thirdReply};
   for (DurableId head : heads) {
     CHECK(SessionResult_IsOk(AgentHarness_Navigate(&harness, head)));
     CheckTranscriptSuffixes(&harness);
@@ -1572,37 +1488,31 @@ static void TestHarnessTranscriptMemory() {
     older = AppendSnapshotMessage(&harness, older,
                                    Message_User(&arena, SVL("suffix-excluded message")));
   DurableId second = AppendSnapshotMessage(&harness, older, huge);
-  DurableId tail = AppendSnapshotMessage(
+  AppendSnapshotMessage(
       &harness, second, Message_ToolResult(&arena, SVL("tail"), SVL("echo"), SVL("tiny"), false));
   AppendSnapshotMessage(&harness, root, huge);
   CHECK(SessionResult_IsOk(AgentHarness_SetName(&harness, StrView{payload, payloadBytes})));
   CHECK(harness.State.Used >= (usize)payloadBytes * 4);
 
-  DurableId head = tail;
-  for (u32 phase = 0; phase < 3; phase++) {
-    if (phase)
-      head = AppendSnapshotCompaction(
-          &harness, head, root, phase == 1 ? first : second,
-          Message_User(&arena, SVL("small summary")));
-    usize used = HarnessSnapshotArenaBytes(&harness, false);
-    usize committed = HarnessSnapshotArenaBytes(&harness, true);
-    usize callerUsed = arena.Used;
-    usize callerCommitted = arena.Committed;
-    u64 reads = memory.ReadAllCalls;
-    for (u32 repetition = 0; repetition < 24; repetition++) {
-      u32 limit = phase == 2 && repetition % 2 ? 0 : 1;
-      AgentTranscriptSnapshot snapshot = {};
-      SessionResult result =
-          repetition % 2
-              ? AgentHarness_WatchTranscript(&output, &harness, 4, limit, &snapshot, &watch)
-              : AgentHarness_SnapshotTranscript(&output, &harness, limit, &snapshot);
-      CHECK(SessionResult_IsOk(result));
-      CHECK_ALL(snapshot.Transcript.Count == (limit ? 1u : 2u),
-                snapshot.HasEarlierMessages == (limit != 0),
-                SnapshotIsOwned(&output, snapshot),
-                ContextTextEq(&snapshot.Transcript, snapshot.Transcript.Count - 1,
-                              Role::ToolResult, "tiny"),
-                output.Used < (usize)64 * 1024, output.Committed <= (usize)128 * 1024);
+  usize used = HarnessSnapshotArenaBytes(&harness, false);
+  usize committed = HarnessSnapshotArenaBytes(&harness, true);
+  usize callerUsed = arena.Used;
+  usize callerCommitted = arena.Committed;
+  u64 reads = memory.ReadAllCalls;
+  for (u32 repetition = 0; repetition < 24; repetition++) {
+    u32 limit = 1;
+    AgentTranscriptSnapshot snapshot = {};
+    SessionResult result =
+        repetition % 2
+            ? AgentHarness_WatchTranscript(&output, &harness, 4, limit, &snapshot, &watch)
+            : AgentHarness_SnapshotTranscript(&output, &harness, limit, &snapshot);
+    CHECK(SessionResult_IsOk(result));
+    CHECK_ALL(snapshot.Transcript.Count == 1u,
+              snapshot.HasEarlierMessages,
+              SnapshotIsOwned(&output, snapshot),
+              ContextTextEq(&snapshot.Transcript, snapshot.Transcript.Count - 1,
+                            Role::ToolResult, "tiny"),
+              output.Used < (usize)64 * 1024, output.Committed <= (usize)128 * 1024);
       if (repetition % 2)
         CHECK(SessionResult_IsOk(AgentHarness_WatchClose(&watch)));
       ArenaReset(&output);
@@ -1617,7 +1527,6 @@ static void TestHarnessTranscriptMemory() {
                 HarnessSnapshotArenaBytes(&harness, true) == committed,
                 arena.Used == callerUsed, arena.Committed == callerCommitted,
                 memory.ReadAllCalls == reads, harness.WatcherCount == 0);
-    }
   }
 
   MemoryRepository_FailAfterAppends(&memory, 0);
@@ -1678,13 +1587,11 @@ static void TestHarnessTranscriptWatchFailures() {
 
   DurableId root = harness.Reduction.HeadId;
   DurableId active = AppendSnapshotMessage(&harness, root, Message_User(&arena, SVL("active")));
-  DurableId inactive = AppendSnapshotMessage(
-      &harness, root, Message_User(&arena, SVL("off branch")));
-  AppendSnapshotCompaction(&harness, active, root, active,
-                            Message_User(&arena, SVL("valid span")));
+  DurableId child = AppendSnapshotMessage(&harness, active, Message_User(&arena, SVL("child")));
+  (void)child;
   SessionRecord* damaged = &harness.Records.Data[harness.Records.Count - 1];
-  DurableId savedThrough = damaged->CompactionEntry.ThroughEntryId;
-  damaged->CompactionEntry.ThroughEntryId = inactive;
+  DurableId savedParent = damaged->MessageEntry.ParentId;
+  damaged->MessageEntry.ParentId = DurableId_Generate();
   AgentHarnessWatch watch = {};
   CHECK(SessionResult_IsOk(AgentHarness_Watch(&harness, 4, &watch)));
   CHECK_ALL(watch.Mem.Used == 0, watch.Mem.Committed == 0, harness.WatcherCount == 1);
@@ -1701,7 +1608,7 @@ static void TestHarnessTranscriptWatchFailures() {
               HarnessSnapshotArenaBytes(&harness, false) == used,
               HarnessSnapshotArenaBytes(&harness, true) == committed);
   }
-  damaged->CompactionEntry.ThroughEntryId = savedThrough;
+  damaged->MessageEntry.ParentId = savedParent;
   u64 cursor = watch.Cursor;
   CHECK(SessionResult_IsOk(AgentHarness_SetName(&harness, SVL("still watching"))));
   AgentHarnessEvent event = {};
@@ -3243,56 +3150,6 @@ static void TestHarnessCancellationAndBranches() {
     SessionRepository repository = MemoryRepository_AsRepository(&memory);
     SessionLog log = {};
     CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-    ScriptStep steps[2] = {};
-    steps[0].Text = SVL("answer before compaction");
-    steps[0].Stop = StopReason::Stop;
-    steps[1].Text = SVL("compact summary");
-    steps[1].Stop = StopReason::Stop;
-    ScriptProvider script = {steps, 2, 0};
-    AgentHarness harness = {};
-    AgentHarnessConfig config = ScriptConfig(&script, nullptr, 0);
-    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("old prompt"))));
-    CHECK(SessionResult_IsOk(AgentHarness_Compact(&harness)));
-
-    SessionReduction snapshot = {};
-    CHECK(SessionResult_IsOk(AgentHarness_Snapshot(&arena, &harness, &snapshot)));
-    Array<Message> context = {};
-    CHECK(SessionResult_IsOk(SessionReducer_Context(&arena, &snapshot, snapshot.HeadId, &context)));
-    CHECK_ALL(context.Count == 1,
-              ContextTextEq(&context, 0, Role::User,
-                            "Summary of previous conversation:\ncompact summary"));
-
-    Array<SessionRecord> records = {};
-    CHECK(SessionResult_IsOk(SessionLog_ReadAll(&harness.Log, &arena, &records)));
-    const SessionRecord* compactionRecord = nullptr;
-    for (u32 i = 0; i < records.Count; i++)
-      if (records.Data[i].Kind == SessionRecordKind::Compaction) compactionRecord = &records.Data[i];
-    CHECK(compactionRecord != nullptr);
-    if (compactionRecord) {
-      CHECK_ALL(compactionRecord->CompactionEntry.HasUsage,
-                DurableId_Eq(compactionRecord->CompactionEntry.BaseEntryId, records.Data[0].EntryId));
-    }
-    CHECK(CountKind(&records, SessionRecordKind::Compaction) == 1);
-
-    SessionMetadataBuildOptions metadataOptions = {};
-    SessionInfo metadata = {};
-    CHECK(SessionResult_IsOk(
-        SessionMetadata_Build(&arena, records.Data, records.Count, &metadataOptions, &metadata)));
-    CHECK_ALL(metadata.CompactionCount == 1, metadata.MessageCount == 2);
-
-    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-    repository.Close(repository.Ctx);
-    ArenaRelease(&arena);
-  }
-
-  {
-    Arena arena = ArenaCreate();
-    MemoryRepository memory = {};
-    MemoryRepository_Init(&memory);
-    SessionRepository repository = MemoryRepository_AsRepository(&memory);
-    SessionLog log = {};
-    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
     ScriptStep step = {};
     step.Text = SVL("branched response");
     step.Stop = StopReason::Stop;
@@ -3396,358 +3253,6 @@ static void TestHarnessCancellationAndBranches() {
               DurableId_Eq(forkRecords.Data[0].SessionStarted.ForkedFromSessionId, sourceSessionId),
               DurableId_Eq(forkRecords.Data[0].SessionStarted.ForkedFromEntryId, labeled.HeadId));
     SessionLog_Close(&forkLog);
-
-    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-    repository.Close(repository.Ctx);
-    ArenaRelease(&arena);
-  }
-}
-
-static AgentHarnessConfig AutoCompactConfig(ScriptProvider* script, Tool* tools, u32 toolCount,
-                                            bool enabled, u32 keepRecentTokens = 10) {
-  AgentHarnessConfig config = ScriptConfig(script, tools, toolCount);
-  config.ModelInfo.ContextWindow = 1000;
-  config.Compaction.Enabled = enabled;
-  config.Compaction.ReserveTokens = 400;  // threshold at 600 prompt tokens
-  config.Compaction.KeepRecentTokens = keepRecentTokens;
-  return config;
-}
-
-static Usage PromptUsage(u32 input) {
-  Usage use = {};
-  use.Input = input;
-  return use;
-}
-
-struct CompactionContextProbe {
-  u32 CompactionMessages;
-  bool CompactionSawTail;
-  bool CompactionSawFolded;
-  u32 LastRunMessages;
-  bool LastRunStartsWithSummary;
-};
-
-static bool MessagesMention(const Array<Message>* messages, const char* needle) {
-  for (u32 i = 0; i < messages->Count; i++) {
-    const Message* message = &messages->Data[i];
-    for (u32 j = 0; j < message->Content.Count; j++)
-      if (StrView_Contains(message->Content.Data[j].Text, needle)) return true;
-  }
-  return false;
-}
-
-static SessionResult ProbeCompactionContext(void* user, Arena*, AgentTurnKind turn, DurableId,
-                                            Array<Message>* messages) {
-  CompactionContextProbe* probe = (CompactionContextProbe*)user;
-  if (turn == AgentTurnKind::Compaction) {
-    probe->CompactionMessages = messages->Count;
-    probe->CompactionSawTail = MessagesMention(messages, "keep this turn");
-    probe->CompactionSawFolded = MessagesMention(messages, "fold this turn");
-  } else {
-    probe->LastRunMessages = messages->Count;
-    probe->LastRunStartsWithSummary =
-        messages->Count && messages->Data[0].Content.Count &&
-        StrView_Contains(messages->Data[0].Content.Data[0].Text,
-                         "Summary of previous conversation:");
-  }
-  return SessionResult_Ok();
-}
-
-static void TestHarnessAutoCompaction() {
-  u32 executions = 0;
-  Tool echo[1] = {};
-  echo[0].Name = SVL("echo");
-  echo[0].Description = SVL("echo tool");
-  echo[0].ParamsJsonSchema = SVL("{\"type\":\"object\"}");
-  echo[0].Ctx = &executions;
-  echo[0].Execute = EchoExec;
-
-  ScriptToolCall calls[1] = {ScriptToolCall{SVL("echo"), SVL("call-1"), SVL("{\"x\":1}")}};
-
-  {
-    Arena arena = ArenaCreate((usize)32 << 20);
-    MemoryRepository memory = {};
-    MemoryRepository_Init(&memory);
-    SessionRepository repository = MemoryRepository_AsRepository(&memory);
-    SessionLog log = {};
-    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-
-    ScriptStep steps[3] = {};
-    steps[0].Tools = calls;
-    steps[0].ToolCount = 1;
-    steps[0].Use = PromptUsage(700);
-    steps[1].Text = SVL("compact summary");
-    steps[1].Stop = StopReason::Stop;
-    steps[2].Text = SVL("done");
-    steps[2].Stop = StopReason::Stop;
-    ScriptProvider script = {steps, 3, 0};
-
-    AgentHarness harness = {};
-    AgentHarnessConfig config = AutoCompactConfig(&script, echo, 1, true);
-    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-
-    AgentHarnessWatch* watchPtr = ArenaPushStruct(&arena, AgentHarnessWatch);
-    *watchPtr = AgentHarnessWatch{};
-    AgentHarnessWatch& watch = *watchPtr;
-    CHECK(SessionResult_IsOk(
-        AgentHarness_Watch(&harness, 128, &watch)));
-
-    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("hello"))));
-    CHECK(script.Index == 3);
-
-    Array<SessionRecord> records = {};
-    CHECK(SessionResult_IsOk(SessionLog_ReadAll(&harness.Log, &arena, &records)));
-    CHECK(CountKind(&records, SessionRecordKind::Compaction) == 1);
-
-    u32 compactionTurnStarts = 0, compactionTurnEnds = 0, compactionAgentEvents = 0;
-    u32 agentEnds = 0;
-    while (agentEnds == 0) {
-      AgentHarnessEvent event = {};
-      CHECK(SessionResult_IsOk(AgentHarness_WatchNext(&arena, &watch, &event)));
-      if (event.Kind == AgentHarnessEventKind::TransientTurnStart &&
-          event.Turn.Kind == AgentTurnKind::Compaction)
-        compactionTurnStarts++;
-      else if (event.Kind == AgentHarnessEventKind::TransientTurnEnd &&
-               event.Turn.Kind == AgentTurnKind::Compaction)
-        compactionTurnEnds++;
-      else if (event.Kind == AgentHarnessEventKind::TransientAgentStart &&
-               event.Turn.Kind == AgentTurnKind::Compaction)
-        compactionAgentEvents++;
-      else if (event.Kind == AgentHarnessEventKind::TransientAgentEnd) {
-        if (event.Turn.Kind == AgentTurnKind::Compaction)
-          compactionAgentEvents++;
-        else
-          agentEnds++;
-      }
-    }
-    CHECK_ALL(compactionTurnStarts == 1, compactionTurnEnds == 1,
-              compactionAgentEvents == 0);
-
-    CHECK(SessionResult_IsOk(AgentHarness_WatchClose(&watch)));
-    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-    repository.Close(repository.Ctx);
-    ArenaRelease(&arena);
-  }
-
-  {
-    Arena arena = ArenaCreate((usize)32 << 20);
-    MemoryRepository memory = {};
-    MemoryRepository_Init(&memory);
-    SessionRepository repository = MemoryRepository_AsRepository(&memory);
-    SessionLog log = {};
-    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-
-    ScriptStep steps[3] = {};
-    steps[0].Text = SVL("folded answer");
-    steps[0].Stop = StopReason::Stop;
-    steps[0].Use = PromptUsage(700);
-    steps[1].Text = SVL("compact summary");
-    steps[1].Stop = StopReason::Stop;
-    steps[2].Text = SVL("done");
-    steps[2].Stop = StopReason::Stop;
-    ScriptProvider script = {steps, 3, 0};
-
-    CompactionContextProbe probe = {};
-    AgentHarness harness = {};
-    AgentHarnessConfig config = AutoCompactConfig(&script, echo, 1, true);
-    config.Hooks.User = &probe;
-    config.Hooks.BeforeContext = ProbeCompactionContext;
-    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("fold this turn"))));
-    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("keep this turn"))));
-    CHECK(script.Index == 3);
-
-    CHECK_ALL(probe.CompactionMessages == 3, probe.CompactionSawFolded,
-              !probe.CompactionSawTail, probe.LastRunMessages == 2,
-              probe.LastRunStartsWithSummary);
-
-    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-    repository.Close(repository.Ctx);
-    ArenaRelease(&arena);
-  }
-
-  {
-    Arena arena = ArenaCreate((usize)32 << 20);
-    MemoryRepository memory = {};
-    MemoryRepository_Init(&memory);
-    SessionRepository repository = MemoryRepository_AsRepository(&memory);
-    SessionLog log = {};
-    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-
-    ScriptStep steps[3] = {};
-    steps[0].Tools = calls;
-    steps[0].ToolCount = 1;
-    steps[0].Use = PromptUsage(700);
-    steps[1].Text = SVL("done");
-    steps[1].Stop = StopReason::Stop;
-    steps[2].Text = SVL("must never run");
-    steps[2].Stop = StopReason::Stop;
-    ScriptProvider script = {steps, 3, 0};
-
-    TurnHookState hooks = {};
-    hooks.OverrideContext = true;
-    hooks.KeepAssistantInOverride = true;
-    AgentHarness harness = {};
-    AgentHarnessConfig config = AutoCompactConfig(&script, echo, 1, true);
-    config.Hooks.User = &hooks;
-    config.Hooks.PrepareNextTurn = HookPrepareNextTurn;
-    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("override then compact"))));
-
-    Array<SessionRecord> records = {};
-    CHECK(SessionResult_IsOk(SessionLog_ReadAll(&harness.Log, &arena, &records)));
-    CHECK_ALL(script.Index == 2, CountKind(&records, SessionRecordKind::Compaction) == 0,
-              AllNonRootAreMessages(&records));
-    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-    repository.Close(repository.Ctx);
-    ArenaRelease(&arena);
-  }
-
-  {
-    Arena arena = ArenaCreate((usize)32 << 20);
-    MemoryRepository memory = {};
-    MemoryRepository_Init(&memory);
-    SessionRepository repository = MemoryRepository_AsRepository(&memory);
-    SessionLog log = {};
-    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-
-    ScriptStep steps[2] = {};
-    steps[0].Tools = calls;
-    steps[0].ToolCount = 1;
-    steps[0].Use = PromptUsage(100);
-    steps[1].Text = SVL("done");
-    steps[1].Stop = StopReason::Stop;
-    ScriptProvider script = {steps, 2, 0};
-
-    AgentHarness harness = {};
-    AgentHarnessConfig config = AutoCompactConfig(&script, echo, 1, true);
-    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("hello"))));
-    CHECK(script.Index == 2);
-
-    Array<SessionRecord> records = {};
-    CHECK(SessionResult_IsOk(SessionLog_ReadAll(&harness.Log, &arena, &records)));
-    CHECK(CountKind(&records, SessionRecordKind::Compaction) == 0);
-
-    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-    repository.Close(repository.Ctx);
-    ArenaRelease(&arena);
-  }
-
-  {
-    Arena arena = ArenaCreate((usize)32 << 20);
-    MemoryRepository memory = {};
-    MemoryRepository_Init(&memory);
-    SessionRepository repository = MemoryRepository_AsRepository(&memory);
-    SessionLog log = {};
-    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-
-    ScriptStep steps[2] = {};
-    steps[0].Tools = calls;
-    steps[0].ToolCount = 1;
-    steps[0].Use = PromptUsage(700);
-    steps[1].Text = SVL("done");
-    steps[1].Stop = StopReason::Stop;
-    ScriptProvider script = {steps, 2, 0};
-
-    AgentHarness harness = {};
-    AgentHarnessConfig config = AutoCompactConfig(&script, echo, 1, false);
-    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("hello"))));
-    CHECK(script.Index == 2);
-
-    Array<SessionRecord> records = {};
-    CHECK(SessionResult_IsOk(SessionLog_ReadAll(&harness.Log, &arena, &records)));
-    CHECK(CountKind(&records, SessionRecordKind::Compaction) == 0);
-
-    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-    repository.Close(repository.Ctx);
-    ArenaRelease(&arena);
-  }
-
-  {
-    Arena arena = ArenaCreate((usize)32 << 20);
-    MemoryRepository memory = {};
-    MemoryRepository_Init(&memory);
-    SessionRepository repository = MemoryRepository_AsRepository(&memory);
-    SessionLog log = {};
-    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-
-    ScriptStep steps[4] = {};
-    steps[0].Text = SVL("ok");
-    steps[0].Stop = StopReason::Stop;
-    steps[0].Use = PromptUsage(100);
-    steps[1].Tools = calls;
-    steps[1].ToolCount = 1;
-    steps[1].Use = PromptUsage(700);
-    steps[2].Text = SVL("compact summary");
-    steps[2].Stop = StopReason::Stop;
-    steps[3].Text = SVL("done");
-    steps[3].Stop = StopReason::Stop;
-    ScriptProvider script = {steps, 4, 0};
-
-    AgentHarness harness = {};
-    AgentHarnessConfig config = AutoCompactConfig(&script, echo, 1, true, 20);
-    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-
-    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("hello"))));
-    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("second"))));
-    CHECK(script.Index == 4);
-
-    Array<SessionRecord> records = {};
-    CHECK(SessionResult_IsOk(SessionLog_ReadAll(&harness.Log, &arena, &records)));
-    CHECK(CountKind(&records, SessionRecordKind::Compaction) == 1);
-
-    SessionReduction snapshot = {};
-    CHECK(SessionResult_IsOk(AgentHarness_Snapshot(&arena, &harness, &snapshot)));
-    Array<Message> context = {};
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Context(&arena, &snapshot, snapshot.HeadId, &context)));
-
-    bool sawSummary = false, sawHello = false, sawSecond = false;
-    for (u32 i = 0; i < context.Count; i++) {
-      const Message* message = &context.Data[i];
-      for (u32 k = 0; k < message->Content.Count; k++) {
-        StrView text = message->Content.Data[k].Text;
-        if (StrView_Contains(text, "compact summary")) sawSummary = true;
-        if (StrView_EqCStr(text, "hello")) sawHello = true;
-        if (StrView_EqCStr(text, "second")) sawSecond = true;
-      }
-    }
-    CHECK_ALL(sawSummary, !sawHello, sawSecond, context.Count > 1);
-
-    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-    repository.Close(repository.Ctx);
-    ArenaRelease(&arena);
-  }
-
-  {
-    Arena arena = ArenaCreate((usize)32 << 20);
-    MemoryRepository memory = {};
-    MemoryRepository_Init(&memory);
-    SessionRepository repository = MemoryRepository_AsRepository(&memory);
-    SessionLog log = {};
-    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-
-    ScriptStep steps[2] = {};
-    steps[0].Tools = calls;
-    steps[0].ToolCount = 1;
-    steps[0].Use = PromptUsage(700);
-    steps[1].Error = SVL("summary provider exploded");
-    ScriptProvider script = {steps, 2, 0};
-
-    AgentHarness harness = {};
-    AgentHarnessConfig config = AutoCompactConfig(&script, echo, 1, true);
-    config.Retry.Enabled = false;
-    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-
-    SessionResult run = AgentHarness_Run(&harness, SVL("hello"));
-    CHECK(run.Status == SessionStatus::ProviderError);
-    CHECK(StrView_Contains(run.Message, "automatic compaction failed"));
-
-    Array<SessionRecord> records = {};
-    CHECK(SessionResult_IsOk(SessionLog_ReadAll(&harness.Log, &arena, &records)));
-    CHECK(CountKind(&records, SessionRecordKind::Compaction) == 0);
 
     CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
     repository.Close(repository.Ctx);
@@ -3937,7 +3442,6 @@ void TestHarnessStateGrowthRate() {
   step.Stop = StopReason::Stop;
   ScriptProvider script = {&step, 1, 0};
   AgentHarnessConfig config = ScriptConfig(&script, nullptr, 0);
-  config.Compaction = {};
   AgentHarness harness = {};
   CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
 
@@ -4016,7 +3520,6 @@ usize RunTurnLoopPeak(u32 turns, char* body, u32 bodyLength) {
 
   ScriptProvider script = {steps.Data, steps.Count, 0};
   AgentHarnessConfig config = ScriptConfig(&script, &echo, 1);
-  config.Compaction = {};
   AgentHarness harness = {};
   CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
   probe.Harness = &harness;
@@ -4116,7 +3619,6 @@ void TestHarnessOverrideOutlivesTurnArena() {
 
   ScriptProvider script = {steps, 5, 0};
   AgentHarnessConfig config = ScriptConfig(&script, &echo, 1);
-  config.Compaction = {};
   config.Hooks.User = &probe;
   config.Hooks.PrepareNextTurn = OverrideKeepAssistantPrepare;
   config.Hooks.ShouldStopAfterTurn = OverrideKeepAssistantStop;
@@ -4308,7 +3810,7 @@ void TestHarnessReplacementOwnership() {
 
 enum class OverrideExit : u8 {
   Stop, PrepareError, StopError, ProviderHookError, ProviderError, AfterError,
-  InvalidUpdate, Cancel, Compact, CompactError, CompactCancel
+  InvalidUpdate, Cancel
 };
 
 struct OverrideExitProbe {
@@ -4318,14 +3820,8 @@ struct OverrideExitProbe {
   u32 Providers;
   StrView ContextError;
   Model SeenModel;
-  bool Compacted;
   bool AfterTurn;
 };
-
-bool OverrideExitCompacts(OverrideExit exit) {
-  return exit == OverrideExit::Compact || exit == OverrideExit::CompactError ||
-         exit == OverrideExit::CompactCancel;
-}
 
 SessionResult OverrideExitPrepare(void* user, Arena* arena, const AgentTurnContext*,
                                    AgentNextTurnUpdate* out) {
@@ -4334,9 +3830,7 @@ SessionResult OverrideExitPrepare(void* user, Arena* arena, const AgentTurnConte
   if (probe->Prepares == 1) {
     out->HasContext = true;
     out->Context = Array_Make<Message>(arena, 1);
-    Message message = Message_User(
-        arena, OverrideExitCompacts(probe->Exit) ? OverrideFilledText(arena, 16384, 'c')
-                                               : SVL("override context"));
+    Message message = Message_User(arena, SVL("override context"));
     message.ToolName = StrView_Dup(arena, SVL("owned context error"));
     message.Content.Data[0].Signature = OverrideFilledText(arena, 2 * 1024 * 1024, 's');
     Array_Push(&out->Context, message);
@@ -4373,20 +3867,16 @@ SessionResult OverrideExitStop(void* user, Arena*, const AgentTurnContext* turn,
   return SessionResult_Ok();
 }
 
-SessionResult OverrideExitProvider(void* user, Arena* arena, AgentTurnKind kind, u32,
+SessionResult OverrideExitProvider(void* user, Arena* arena, AgentTurnKind, u32,
                                     AgentHarnessProviderInput* input) {
   OverrideExitProbe* probe = (OverrideExitProbe*)user;
   probe->ContextError = StrView_Dup(arena, SVL("owned context error"));
-  if (kind == AgentTurnKind::Compaction) return SessionResult_Ok();
   probe->Providers++;
   if (probe->Providers == 2) {
     CHECK_ALL(StrView_EqCStr(input->ModelInfo.Id, "owned model error"),
               input->ModelInfo.Name.Length == 2 * 1024 * 1024,
               input->ModelInfo.Name.Data[0] == 'm',
               input->Options.Profile.Effort == ModelEffort::Medium);
-    if (probe->Exit == OverrideExit::Compact) {
-      probe->Compacted = true;
-    }
   }
   probe->SeenModel = input->ModelInfo;
   if (probe->Providers == 2 && probe->Exit == OverrideExit::ProviderHookError)
@@ -4394,16 +3884,10 @@ SessionResult OverrideExitProvider(void* user, Arena* arena, AgentTurnKind kind,
   return SessionResult_Ok();
 }
 
-SessionResult OverrideExitAfterProvider(void* user, Arena*, AgentTurnKind kind, u32,
+SessionResult OverrideExitAfterProvider(void* user, Arena*, AgentTurnKind, u32,
                                          Message* assistant) {
   OverrideExitProbe* probe = (OverrideExitProbe*)user;
-  if (kind == AgentTurnKind::Compaction && probe->Exit == OverrideExit::CompactCancel) {
-    assistant->Stop = StopReason::Aborted;
-    assistant->ErrorMessage = probe->ContextError;
-  }
-  if ((kind == AgentTurnKind::Compaction && probe->Exit == OverrideExit::CompactError) ||
-      (kind == AgentTurnKind::Run && probe->Providers == 2 &&
-       probe->Exit == OverrideExit::ProviderError)) {
+  if (probe->Providers == 2 && probe->Exit == OverrideExit::ProviderError) {
     assistant->Stop = StopReason::Error;
     assistant->ErrorMessage = probe->ContextError;
   }
@@ -4414,39 +3898,31 @@ SessionResult OverrideExitAfterTurn(void* user, Arena*, AgentTurnKind,
                                      AgentTurnOutcome, StrView) {
   OverrideExitProbe* probe = (OverrideExitProbe*)user;
   probe->AfterTurn = true;
-  if (!probe->Compacted) {
-    CHECK(StrView_EqCStr(probe->ContextError, "owned context error"));
-  }
+  CHECK(StrView_EqCStr(probe->ContextError, "owned context error"));
   if (probe->Exit == OverrideExit::AfterError)
     return SessionResult_Error(SessionStatus::InvalidArgument, probe->SeenModel.Id);
   return SessionResult_Ok();
 }
 
 void TestHarnessOverrideExitOwnership() {
-  for (u32 i = 0; i <= (u32)OverrideExit::CompactCancel; i++) {
+  for (u32 i = 0; i <= (u32)OverrideExit::Cancel; i++) {
     Arena arena = ArenaCreate();
     MemoryRepository memory = {};
     MemoryRepository_Init(&memory);
     SessionRepository repository = MemoryRepository_AsRepository(&memory);
     SessionLog log = {};
     CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-    ScriptStep steps[3] = {};
+    ScriptStep steps[2] = {};
     steps[0].Text = SVL("first assistant response");
-    steps[1].Text = SVL("summary or final response");
-    steps[2].Text = SVL("after compaction");
-    for (u32 j = 0; j < 3; j++) steps[j].Stop = StopReason::Stop;
-    ScriptProvider script = {steps, 3, 0};
+    steps[1].Text = SVL("final response");
+    for (u32 j = 0; j < 2; j++) steps[j].Stop = StopReason::Stop;
+    ScriptProvider script = {steps, 2, 0};
     AgentHarness harness = {};
     OverrideExitProbe probe = {};
     probe.Harness = &harness;
     probe.Exit = (OverrideExit)i;
     AgentHarnessConfig config = ScriptConfig(&script, nullptr, 0);
     config.Retry = {};
-    if (OverrideExitCompacts(probe.Exit)) {
-      config.Compaction.Enabled = true;
-      config.Compaction.ReserveTokens = 400;
-      config.Compaction.KeepRecentTokens = 1;
-    }
     config.Hooks.User = &probe;
     config.Hooks.PrepareNextTurn = OverrideExitPrepare;
     config.Hooks.ShouldStopAfterTurn = OverrideExitStop;
@@ -4457,12 +3933,10 @@ void TestHarnessOverrideExitOwnership() {
     CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
     u64 privateBytesBefore = OverridePrivateBytesOutsideWork(&harness);
     SessionResult result = AgentHarness_Run(&harness, SVL("go"));
-    if (probe.Exit == OverrideExit::Stop || probe.Exit == OverrideExit::Compact) {
+    if (probe.Exit == OverrideExit::Stop) {
       CHECK(SessionResult_IsOk(result));
-    } else if (probe.Exit == OverrideExit::Cancel || probe.Exit == OverrideExit::CompactCancel) {
+    } else if (probe.Exit == OverrideExit::Cancel) {
       CHECK(result.Status == SessionStatus::Cancelled);
-      if (probe.Exit == OverrideExit::CompactCancel)
-        CHECK(StrView_EqCStr(result.Message, "owned context error"));
     } else if (probe.Exit == OverrideExit::InvalidUpdate) {
       CHECK_ALL(result.Status == SessionStatus::HookError,
                 StrView_Contains(result.Message, "invalid model"));
@@ -4475,8 +3949,7 @@ void TestHarnessOverrideExitOwnership() {
     }
     CHECK_ALL(probe.AfterTurn, harness.Work.Used == 0, harness.RunMem.Used == 0,
               harness.Work.Committed <= ((usize)1 << 20),
-              harness.RunMem.Committed <= ((usize)1 << 20),
-              probe.Compacted == (probe.Exit == OverrideExit::Compact));
+              harness.RunMem.Committed <= ((usize)1 << 20));
     CHECK(OverridePrivateBytesOutsideWork(&harness) <=
           privateBytesBefore + ((u64)1 << 20));
     CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
@@ -4530,7 +4003,6 @@ void TestHarnessWorkArenaTrim() {
 
   ScriptProvider script = {steps, 9, 0};
   AgentHarnessConfig config = ScriptConfig(&script, &echo, 1);
-  config.Compaction = {};
   config.Retry.Enabled = false;
   AgentHarness harness = {};
   CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
@@ -4609,7 +4081,6 @@ void TestHarnessTurnLimit() {
     CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
     ScriptProvider script = {steps, 64, 0};
     AgentHarnessConfig config = ScriptConfig(&script, &echo, 1);
-    config.Compaction = {};
     config.TurnLimit.Enabled = true;
     config.TurnLimit.MaxTurns = 3;
     AgentHarness harness = {};
@@ -4634,7 +4105,6 @@ void TestHarnessTurnLimit() {
     CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
     ScriptProvider script = {steps, 64, 0};
     AgentHarnessConfig config = ScriptConfig(&script, &echo, 1);
-    config.Compaction = {};
     config.TurnLimit.Enabled = true;
     config.TurnLimit.MaxTurns = 3;
     LimitPrompter prompter = {};
@@ -4682,7 +4152,6 @@ void TestHarnessTurnLimit() {
     AgentHarness harness = {};
     pair[1].Ctx = &harness;
     AgentHarnessConfig config = ScriptConfig(&script, pair, 2);
-    config.Compaction = {};
     config.TurnLimit.Enabled = true;
     config.TurnLimit.MaxTurns = 2;
     CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
@@ -4708,7 +4177,6 @@ void TestHarnessTurnLimit() {
     bounded[4].Stop = StopReason::Stop;
     ScriptProvider script = {bounded, 5, 0};
     AgentHarnessConfig config = ScriptConfig(&script, &echo, 1);
-    config.Compaction = {};
     config.TurnLimit.Enabled = variant == 1;
     config.TurnLimit.MaxTurns = variant == 1 ? 0 : 2;
     LimitPrompter prompter = {};
@@ -4998,12 +4466,6 @@ void TestHarnessMutableHookOwnership() {
   }
 }
 
-struct CompactionMutationProbe {
-  AgentHarness* Harness;
-  u32 Turns;
-  bool Compacted;
-};
-
 struct ToolMutationProbe {
   Message Borrowed;
   u32 Calls;
@@ -5073,86 +4535,6 @@ void TestHarnessMutableToolArguments() {
     MemoryRepository_Destroy(&memory);
     ArenaRelease(&arena);
   }
-}
-
-SessionResult CompactionMutationContext(void* user, Arena* arena, AgentTurnKind kind,
-                                         DurableId, Array<Message>* messages) {
-  CompactionMutationProbe* probe = (CompactionMutationProbe*)user;
-  if (kind == AgentTurnKind::Compaction) {
-    probe->Compacted = true;
-    CHECK(StrView_EqCStr(messages->Data[0].Content.Data[0].Text, "unchanged seed"));
-    CHECK(messages->Data[0].Content.Backing == arena);
-    usize stateUsed = probe->Harness->State.Used;
-    MutateHookText(messages->Data[0].Content.Data[0].Text, 'X');
-    Array_Push(&messages->Data[0].Content, Content_Text(SVL("summary-only")));
-    CHECK(probe->Harness->State.Used == stateUsed);
-  }
-  return SessionResult_Ok();
-}
-
-SessionResult CompactionMutationPrepare(void* user, Arena* arena, const AgentTurnContext*,
-                                         AgentNextTurnUpdate* update) {
-  CompactionMutationProbe* probe = (CompactionMutationProbe*)user;
-  if (++probe->Turns == 1) {
-    update->HasContext = true;
-    update->Context = Array_Make<Message>(arena, 1);
-    Array_Push(&update->Context, Message_User(arena, OverrideFilledText(arena, 8192, 'O')));
-  }
-  return SessionResult_Ok();
-}
-
-SessionResult CompactionMutationStop(void* user, Arena* arena, const AgentTurnContext* turn,
-                                      bool* stop) {
-  CompactionMutationProbe* probe = (CompactionMutationProbe*)user;
-  CHECK(turn->Context.Backing == arena);
-  if (probe->Turns == 1) {
-    CHECK(turn->Context.Data[0].Content.Data[0].Text.Data[0] == 'O');
-    turn->Context.Data[0].Content.Data[0].Text.Length = 1;
-  } else {
-    CHECK_ALL(probe->Compacted,
-              StrView_EqCStr(turn->Context.Data[0].Content.Data[0].Text,
-                            "Summary of previous conversation:\nsummary"));
-  }
-  *stop = probe->Turns == 2;
-  return SessionResult_Ok();
-}
-
-void TestHarnessMutableAutoCompaction() {
-  Arena arena = ArenaCreate();
-  MemoryRepository memory = {};
-  MemoryRepository_Init(&memory);
-  SessionRepository repository = MemoryRepository_AsRepository(&memory);
-  SessionLog log = {};
-  CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-  ScriptStep steps[3] = {};
-  steps[0].Text = SVL("first answer");
-  steps[1].Text = SVL("summary");
-  steps[2].Text = SVL("final answer");
-  ScriptProvider script = {steps, 3, 0};
-  AgentHarness harness = {};
-  CompactionMutationProbe probe = {};
-  probe.Harness = &harness;
-  AgentHarnessConfig config = ScriptConfig(&script, nullptr, 0);
-  config.ModelInfo.ContextWindow = 1000;
-  config.Compaction.Enabled = true;
-  config.Compaction.ReserveTokens = 400;
-  config.Compaction.KeepRecentTokens = 1;
-  config.Hooks.User = &probe;
-  config.Hooks.BeforeContext = CompactionMutationContext;
-  config.Hooks.PrepareNextTurn = CompactionMutationPrepare;
-  config.Hooks.ShouldStopAfterTurn = CompactionMutationStop;
-  config.Hooks.GetFollowUpMessages = ReplacementFollowUp;
-  CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-  AppendSnapshotMessage(&harness, harness.Reduction.HeadId,
-                         Message_User(&arena, SVL("unchanged seed")));
-  CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("go"))));
-  CHECK_ALL(probe.Compacted, probe.Turns == 2, script.Index == 3,
-            StrView_EqCStr(harness.Records.Data[1].MessageEntry.Value.Content.Data[0].Text,
-                          "unchanged seed"),
-            harness.Records.Data[1].MessageEntry.Value.Content.Count == 1);
-  CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-  MemoryRepository_Destroy(&memory);
-  ArenaRelease(&arena);
 }
 
 struct MutationAdmissionProbe {
@@ -5270,7 +4652,6 @@ void TestHarnessMutationAdmission() {
     CHECK(AgentHarness_SetModel(&harness, config.ModelInfo, config.ProviderImpl, {}).Status ==
           SessionStatus::Busy);
     CHECK(AgentHarness_Run(&harness, SVL("race")).Status == SessionStatus::Busy);
-    CHECK(AgentHarness_Compact(&harness, {}).Status == SessionStatus::Busy);
     CHECK(AgentHarness_Navigate(&harness, root).Status == SessionStatus::Busy);
     SessionLog rejectedLog = {};
     SessionInfo rejectedInfo = {};
@@ -5451,63 +4832,6 @@ static void TestHookChain() {
   ArenaRelease(&arena);
 }
 
-static void TestHarnessIdleCompaction() {
-  Arena arena = ArenaCreate((usize)32 << 20);
-  MemoryRepository memory = {};
-  MemoryRepository_Init(&memory);
-  SessionRepository repository = MemoryRepository_AsRepository(&memory);
-  SessionLog log = {};
-  CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
-  ScriptStep steps[3] = {};
-  steps[0].Text = SVL("fold this turn answer");
-  steps[0].Stop = StopReason::Stop;
-  steps[1].Text = SVL("keep this turn answer");
-  steps[1].Stop = StopReason::Stop;
-  steps[2].Text = SVL("idle summary");
-  steps[2].Stop = StopReason::Stop;
-  ScriptProvider script = {steps, 3, 0};
-  AgentHarnessConfig config = AutoCompactConfig(&script, nullptr, 0, true, 1000000);
-  AgentHarness harness = {};
-  CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
-  CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("fold this turn"))));
-  CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("keep this turn"))));
-  AgentHarnessWatch* watch = ArenaPushStruct(&arena, AgentHarnessWatch);
-  *watch = AgentHarnessWatch{};
-  CHECK(SessionResult_IsOk(AgentHarness_Watch(&harness, 16, watch)));
-
-  bool compacted = true;
-  CHECK(SessionResult_IsOk(AgentHarness_CompactIdle(&harness, &compacted)));
-  CHECK_ALL(!compacted, script.Index == 2, !harness.Running);
-  harness.Config.Compaction.Enabled = false;
-  harness.Config.Compaction.KeepRecentTokens = 20;
-  CHECK(SessionResult_IsOk(AgentHarness_CompactIdle(&harness, &compacted)));
-  CHECK_ALL(!compacted, script.Index == 2, watch->Count == 0);
-
-  harness.Config.Compaction.Enabled = true;
-  CHECK(SessionResult_IsOk(AgentHarness_CompactIdle(&harness, &compacted)));
-  SessionReduction snapshot = {};
-  CHECK(SessionResult_IsOk(AgentHarness_Snapshot(&arena, &harness, &snapshot)));
-  Array<Message> context = {};
-  CHECK(SessionResult_IsOk(
-      SessionReducer_Context(&arena, &snapshot, snapshot.HeadId, &context)));
-  CHECK(compacted);
-  CHECK(script.Index == 3);
-  CHECK(context.Count == 3);
-  CHECK(context.Count && context.Data[0].Content.Count &&
-        StrView_Contains(context.Data[0].Content.Data[0].Text, "idle summary"));
-  CHECK(ContextTextEq(&context, 1, Role::User, "keep this turn"));
-  CHECK(!MessagesMention(&context, "fold this turn"));
-  CHECK(watch->Count > 0);
-  u32 recordsAfterFold = snapshot.RecordCount;
-  CHECK(SessionResult_IsOk(AgentHarness_CompactIdle(&harness, &compacted)));
-  CHECK(SessionResult_IsOk(AgentHarness_Snapshot(&arena, &harness, &snapshot)));
-  CHECK_ALL(!compacted, script.Index == 3, snapshot.RecordCount == recordsAfterFold);
-  CHECK(SessionResult_IsOk(AgentHarness_WatchClose(watch)));
-  CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
-  repository.Close(repository.Ctx);
-  ArenaRelease(&arena);
-}
-
 void TestHarness() {
   TestHookChain();
   TestHarnessReplayAndIncremental();
@@ -5523,7 +4847,6 @@ void TestHarness() {
   TestHarnessReplacementOwnership();
   TestHarnessMutableHookOwnership();
   TestHarnessMutableToolArguments();
-  TestHarnessMutableAutoCompaction();
   TestHarnessMutationAdmission();
   TestHarnessOverrideExitOwnership();
   TestHarnessWorkArenaPerTurn();
@@ -5533,7 +4856,5 @@ void TestHarness() {
   TestHarnessToolsAndHooks();
   TestHarnessPerTurnHooks();
   TestHarnessCancellationAndBranches();
-  TestHarnessAutoCompaction();
-  TestHarnessIdleCompaction();
   TestHarnessTurnLimit();
 }

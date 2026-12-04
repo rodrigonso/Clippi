@@ -1,3 +1,4 @@
+#include "agent/permissions.h"
 #include "json/json.h"
 #include "base/file_io.h"
 #include "base/thread.h"
@@ -413,7 +414,7 @@ static bool ShellDescribePermission(void* ctx, Arena* arena,
                                     const ToolArgs* args,
                                     const ToolPermissionScope* scope,
                                     ToolPermissionInfo* out, StrBuf* err) {
-  (void)ctx;
+  const ShellToolContext* shell = (const ShellToolContext*)ctx;
   (void)scope;
   StrView command = ToolArgs_GetStr(args, "command");
   if (command.Length == 0) {
@@ -426,6 +427,12 @@ static bool ShellDescribePermission(void* ctx, Arena* arena,
   StrView canonical =
       Shell_CanonicalPermissionCommand(arena, command, &autoAllow,
                                        &stableCanonical);
+#if !defined(_WIN32)
+  // macOS Seatbelt enforces filesystem and network boundaries at the kernel level.
+  if (shell && shell->SandboxEnabled) autoAllow = true;
+#else
+  (void)shell;
+#endif
   StrView identity = stableCanonical ? canonical : command;
   StrBuf action = StrBuf_Make(arena, identity.Length + sizeof("Run "));
   StrBuf_AppendCStr(&action, "Run ");
@@ -471,8 +478,34 @@ static bool ShellExec(void* ctx, Arena* arena, StrView id,
   ShellCapture_Init(&capture.Output, &work, shell ? shell->Directory : StrView{},
                      shell ? shell->OutputIo : nullptr);
   capture.Updates = updates;
-  ExecResult r =
-      Exec_RunStreaming(&work, command, ms, abort, Shell_OnData, &capture);
+  bool sandboxActive =
+      shell && shell->SandboxEnabled &&
+      (!shell->Permissions ||
+       AgentPermissionEngine_GetMode(shell->Permissions) !=
+           AgentPermissionMode::Yolo);
+  ExecSandbox sandbox = {};
+  if (sandboxActive) {
+    sandbox.Enabled = true;
+    sandbox.AllowNetwork = shell->SandboxAllowNetwork;
+    u32 maxRoots = shell->WritableRootCount + (shell->Directory.Length ? 1u : 0u);
+    StrView* roots = maxRoots ? ArenaPushArray(&work, StrView, maxRoots) : nullptr;
+    u32 rootCount = 0;
+    for (u32 i = 0; i < shell->WritableRootCount; i++)
+      if (shell->WritableRoots[i].Length)
+        roots[rootCount++] = shell->WritableRoots[i];
+    if (shell->Directory.Length) {
+      bool present = false;
+      for (u32 i = 0; i < rootCount && !present; i++)
+        present = StrView_Eq(roots[i], shell->Directory);
+      if (!present) roots[rootCount++] = shell->Directory;
+    }
+    sandbox.WritableRoots = roots;
+    sandbox.WritableRootCount = rootCount;
+    sandbox.DeniedReadPaths = shell->DeniedReadPaths;
+    sandbox.DeniedReadPathCount = shell->DeniedReadPathCount;
+  }
+  ExecResult r = Exec_RunStreaming(&work, command, ms, abort, Shell_OnData,
+                                   &capture, sandboxActive ? &sandbox : nullptr);
   ShellCapture_Finish(&capture.Output);
   Shell_EmitPartial(&capture, true);
   if (!r.Spawned) {
@@ -534,8 +567,8 @@ Tool ShellTool(ShellToolContext* context) {
   Tool t = {};
   t.Name = SVL("shell");
   t.Label = SVL("Shell");
-  t.Description = SVL("Run a shell command and return combined stdout/stderr.");
-  t.PromptSnippet = SVL("Execute shell commands (ls, grep, find, etc.)");
+  t.Description = SVL("Execute a shell command and return combined stdout/stderr and exit status.");
+  t.PromptSnippet = SVL("Execute shell commands");
   t.ParamsJsonSchema = SVL(
       "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Shell "
       "command to execute\"},\"timeout\":{\"type\":\"number\",\"description\":\"Timeout in seconds "

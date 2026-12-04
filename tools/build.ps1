@@ -3,7 +3,7 @@
 .SYNOPSIS
     Configures and builds Clippi with CMake and the Visual Studio toolchain.
 .DESCRIPTION
-    Core-only builds never fetch networking or regex dependencies. Tests remain offline unless explicitly selected otherwise.
+    Core-only builds never fetch networking dependencies. Tests remain offline unless explicitly selected otherwise.
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
@@ -19,7 +19,6 @@ param(
     [string]$InstallPrefix,
     [switch]$Package,
     [string]$CurlArchive,
-    [string]$Pcre2Archive,
     [switch]$Help,
     [string[]]$TestArgs
 )
@@ -31,7 +30,7 @@ if ($Help) {
 usage: tools\build.ps1 [-Config Release|Debug|RelWithDebInfo|MinSizeRel]
        [-CoreOnly] [-Examples] [-Test] [-TestArgs session,tools]
        [-BuildDir path] [-Target name] [-Clean] [-InstallPrefix path]
-       [-Package] [-CurlArchive path] [-Pcre2Archive path]
+       [-Package] [-CurlArchive path]
 Requires Visual Studio C++ tools, CMake 3.28+ and Ninja (included with
 Visual Studio's C++ CMake tools). -Clean rebuilds without deleting the cache.
 '@
@@ -90,10 +89,6 @@ try {
     if (-not $CoreOnly -and $PSBoundParameters.ContainsKey('CurlArchive')) {
         if ($CurlArchive) { $CurlArchive = [IO.Path]::GetFullPath($CurlArchive) }
         $configure += "-DCLIPPI_CURL_ARCHIVE:FILEPATH=$CurlArchive"
-    }
-    if (-not $CoreOnly -and $PSBoundParameters.ContainsKey('Pcre2Archive')) {
-        if ($Pcre2Archive) { $Pcre2Archive = [IO.Path]::GetFullPath($Pcre2Archive) }
-        $configure += "-DCLIPPI_PCRE2_ARCHIVE:FILEPATH=$Pcre2Archive"
     }
     Invoke-Checked $cmake $configure
     $targets = @($Target)

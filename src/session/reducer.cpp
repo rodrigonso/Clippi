@@ -144,32 +144,6 @@ SessionResult SessionReducer_ValidateAppend(const SessionReduction* reduction,
   const SessionRecord* parentRecord = findTree(parent);
   if (!parentRecord) return SessionResult_Invalid("parentId was not found in this session");
 
-  if (candidate->Kind == SessionRecordKind::Compaction) {
-    const CompactionEntryData* compaction = &candidate->CompactionEntry;
-    const SessionRecord* base = findTree(compaction->BaseEntryId);
-    const SessionRecord* through = findTree(compaction->ThroughEntryId);
-    if (!base || !through)
-      return SessionResult_Invalid("compaction references an entryId that was not found");
-    if (!DurableId_Eq(compaction->SourceHeadId, parent))
-      return SessionResult_Invalid("compaction sourceHeadId must equal parentId");
-    if (base->Seq > through->Seq)
-      return SessionResult_Invalid("compaction span ends before it begins");
-
-    // Walk the candidate's ancestry, not the head's, so inactive branches and
-    // pending batch nodes are admitted.
-    const SessionRecord* current = parentRecord;
-    bool foundThrough = false;
-    while (current && current->Seq >= base->Seq) {
-      if (current == through) foundThrough = true;
-      if (current == base) {
-        if (foundThrough) return SessionResult_Ok(candidate->Seq);
-        break;
-      }
-      current = findTree(SessionRecord_ParentId(current));
-    }
-    return SessionResult_Invalid("compaction span is not on its parent's branch");
-  }
-
   return SessionResult_Ok(candidate->Seq);
 }
 
@@ -203,12 +177,6 @@ SessionResult SessionReducer_Ancestry(const SessionReduction* reduction, Arena* 
   return SessionResult_Ok();
 }
 
-enum class ContextSlot : u8 {
-  Own,
-  Suppressed,
-  Summary,
-};
-
 SessionResult SessionReducer_Context(Arena* arena, const SessionReduction* reduction,
                                      DurableId headId, Array<Message>* outMessages) {
   return SessionReducer_ContextThrough(arena, reduction, headId, DurableId{}, outMessages);
@@ -230,85 +198,11 @@ SessionResult SessionReducer_ContextThrough(Arena* arena, const SessionReduction
     if (!limit) return SessionResult_Invalid("context limit is not on the branch");
   }
 
-  u32 compactionCount = 0;
-  for (u32 i = 0; i < branch.Count; i++)
-    if (branch.Data[i]->Kind == SessionRecordKind::Compaction) compactionCount++;
-
-  if (compactionCount == 0) {
-    u32 count = 0;
-    for (u32 i = 0; i < limit; i++)
-      if (branch.Data[i]->Kind == SessionRecordKind::Message) count++;
-    Array<Message> messages = Array_Make<Message>(arena, count ? count : 1);
-    for (u32 i = 0; i < limit; i++) {
-      if (branch.Data[i]->Kind == SessionRecordKind::Message)
-        Array_Push(&messages, branch.Data[i]->MessageEntry.Value);
-    }
-    *outMessages = messages;
-    return SessionResult_Ok();
-  }
-
-  // Branch order: a later compaction spanning an earlier anchor supersedes it.
-  DurableIdIndex endpoints = {};
-  DurableIdIndex_Init(&endpoints, arena, compactionCount * 2);
-  u32* endpointPosition = ArenaPushArray(arena, u32, compactionCount * 2);
-  u32 endpointCount = 0;
-  for (u32 i = 0; i < branch.Count; i++) {
-    const SessionRecord* record = branch.Data[i];
-    if (record->Kind != SessionRecordKind::Compaction) continue;
-    DurableId ends[2] = {record->CompactionEntry.BaseEntryId,
-                         record->CompactionEntry.ThroughEntryId};
-    for (DurableId id : ends) {
-      if (DurableIdIndex_Contains(&endpoints, id)) continue;
-      endpointPosition[endpointCount] = 0xffffffffu;
-      DurableIdIndex_Put(&endpoints, id, endpointCount++);
-    }
-  }
-  for (u32 i = 0; i < branch.Count; i++) {
-    u32 endpoint = 0;
-    if (DurableIdIndex_Find(&endpoints, branch.Data[i]->EntryId, &endpoint))
-      endpointPosition[endpoint] = i;
-  }
-
-  ContextSlot* slot = ArenaPushArray(arena, ContextSlot, branch.Count);
-  const Message** anchor = ArenaPushArray(arena, const Message*, branch.Count);
-  for (u32 i = 0; i < branch.Count; i++) {
-    slot[i] = ContextSlot::Own;
-    anchor[i] = nullptr;
-  }
-
-  for (u32 i = 0; i < branch.Count; i++) {
-    const SessionRecord* record = branch.Data[i];
-    if (record->Kind != SessionRecordKind::Compaction) continue;
-    u32 baseEndpoint = 0;
-    u32 throughEndpoint = 0;
-    DurableIdIndex_Find(&endpoints, record->CompactionEntry.BaseEntryId, &baseEndpoint);
-    DurableIdIndex_Find(&endpoints, record->CompactionEntry.ThroughEntryId, &throughEndpoint);
-    u32 base = endpointPosition[baseEndpoint];
-    u32 through = endpointPosition[throughEndpoint];
-    if (base == 0xffffffffu || through == 0xffffffffu)
-      return SessionResult_Corrupt("compaction span references an entry that is not on this branch");
-    if (base > through) return SessionResult_Corrupt("compaction span ends before it begins");
-    if (through >= i) return SessionResult_Corrupt("compaction span reaches its own entry or later");
-    for (u32 k = base; k <= through; k++) {
-      slot[k] = ContextSlot::Suppressed;
-      anchor[k] = nullptr;
-    }
-    slot[base] = ContextSlot::Summary;
-    anchor[base] = &record->CompactionEntry.Summary;
-  }
-
   u32 count = 0;
   for (u32 i = 0; i < limit; i++)
-    if (slot[i] == ContextSlot::Summary ||
-        (slot[i] == ContextSlot::Own && branch.Data[i]->Kind == SessionRecordKind::Message))
-      count++;
+    if (branch.Data[i]->Kind == SessionRecordKind::Message) count++;
   Array<Message> messages = Array_Make<Message>(arena, count ? count : 1);
   for (u32 i = 0; i < limit; i++) {
-    if (slot[i] == ContextSlot::Summary) {
-      Array_Push(&messages, *anchor[i]);
-      continue;
-    }
-    if (slot[i] == ContextSlot::Suppressed) continue;
     if (branch.Data[i]->Kind == SessionRecordKind::Message)
       Array_Push(&messages, branch.Data[i]->MessageEntry.Value);
   }
