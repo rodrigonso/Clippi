@@ -93,6 +93,12 @@ struct Usage {
   u32 TotalTokens;
 };
 
+inline u64 Usage_TotalTokens(const Usage* use) {
+  if (!use) return 0;
+  if (use->TotalTokens) return use->TotalTokens;
+  return (u64)use->Input + (u64)use->CacheRead + (u64)use->Output;
+}
+
 enum class StopReason : u8 { Stop, Length, ToolUse, Error, Aborted };
 
 enum class ModelEffort : u8 {

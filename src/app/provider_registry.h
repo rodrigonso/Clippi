@@ -17,7 +17,7 @@ typedef ProviderModelList (*ProviderListModelsFn)(Arena* arena,
                                                   ProviderAuth auth,
                                                   volatile i32* abort);
 
-enum class ProviderSignIn : u8 { OpenRouterKey, ChatGpt };
+enum class ProviderSignIn : u8 { OpenRouterKey, ApiKey, ChatGpt };
 
 struct ProviderSpec {
   StrView Id;

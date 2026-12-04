@@ -584,7 +584,8 @@ bool AskToContinuePastTurnLimit(AgentHarness* harness, u32 turnsUsed) {
   return response.Status == AgentAskStatus::Answered && response.ChoiceIndex == 0;
 }
 
-SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead, AgentRunState* run) {
+SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
+                          AgentRunState* run, AgentRunMetrics* metrics) {
   for (;;) {
     if (Atomic_LoadI32(&harness->AbortFlag))
       return SessionResult_Error(SessionStatus::Cancelled, SVL("run cancelled"));
@@ -631,6 +632,15 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead, AgentRunStat
     }
     *ioHead = assistantRecord.EntryId;
     AgentRunState_Record(run, &assistantRecord, 1);
+    if (metrics) {
+      metrics->Turns++;
+      const Usage& use = turn.Assistant.Use;
+      metrics->InputTokens += use.Input;
+      metrics->OutputTokens += use.Output;
+      metrics->CacheReadTokens += use.CacheRead;
+      metrics->ReasoningTokens += use.Reasoning;
+      metrics->TotalTokens += Usage_TotalTokens(&use);
+    }
 
     if (!turn.ProviderOk || turn.Assistant.Stop == StopReason::Error ||
         turn.Assistant.Stop == StopReason::Aborted) {
@@ -756,7 +766,9 @@ bool AgentDriver_ReviewPermission(
   return ok;
 }
 
-SessionResult AgentDriver_Run(AgentHarness* harness, StrView prompt) {
+SessionResult AgentDriver_Run(AgentHarness* harness, StrView prompt,
+                              AgentRunMetrics* outMetrics) {
+  if (outMetrics) *outMetrics = {};
   if (prompt.Length == 0)
     return SessionResult_Error(SessionStatus::InvalidArgument,
                                SVL("run prompt must not be empty"));
@@ -792,7 +804,8 @@ SessionResult AgentDriver_Run(AgentHarness* harness, StrView prompt) {
     result = FlushSteering(harness, &head, &run, &steerCount);
   }
 
-  if (SessionResult_IsOk(result)) result = ContinueRun(harness, &head, &run);
+  if (SessionResult_IsOk(result))
+    result = ContinueRun(harness, &head, &run, outMetrics);
 
   AgentTurnOutcome outcome = AgentTurnOutcome::Succeeded;
   StrView error = {};

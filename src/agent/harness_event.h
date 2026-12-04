@@ -38,10 +38,21 @@ enum class AgentHarnessEventKind : u8 {
   TransientEventsDropped,
 };
 
+struct AgentRunMetrics {
+  u32 Turns;
+  u64 DurationMs;
+  u64 InputTokens;
+  u64 OutputTokens;
+  u64 CacheReadTokens;
+  u64 ReasoningTokens;
+  u64 TotalTokens;
+};
+
 struct AgentHarnessTurnEvent {
   AgentTurnKind Kind;
   AgentTurnOutcome Outcome;
   StrView Error;
+  AgentRunMetrics Metrics;
 };
 
 struct AgentHarnessToolEvent {

@@ -483,9 +483,11 @@ bool JsonArrayHasString(JsonValue* values, const char* expected) {
   return false;
 }
 
-bool IsAgentModel(JsonValue* value) {
+bool IsAgentModel(JsonValue* value, ResponsesDialect dialect) {
   JsonValue* parameters = Json_Get(value, "supported_parameters");
-  if (!JsonArrayHasString(parameters, "tools")) return false;
+  if (parameters || dialect != ResponsesDialect::OpenAI) {
+    if (!JsonArrayHasString(parameters, "tools")) return false;
+  }
 
   JsonValue* architecture = Json_Get(value, "architecture");
   if (!Json_IsObject(architecture)) return true;
@@ -750,7 +752,10 @@ bool Responses_ParseModelsResponse(Arena* arena,
       out->Error = SVL("the models response contains a model without an ID");
       return false;
     }
-    if (!IsAgentModel(value)) continue;
+    if (!IsAgentModel(value,
+                      endpoint ? endpoint->Dialect
+                               : ResponsesDialect::OpenRouter))
+      continue;
 
     Model model = Responses_Model(arena, endpoint, StrView_Dup(arena, id));
     u32 contextWindow = (u32)Json_GetInt(value, "context_length", 0);

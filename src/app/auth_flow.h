@@ -20,7 +20,9 @@ bool ResolvePromptAuth(AgentHarness* harness, volatile i32* abort);
 StrView AuthGuidance(Arena* arena, const ProviderSpec* spec, bool interactive);
 
 RuntimeSelection LoadRuntimeSelection(Arena* arena, StrView settingsPath,
-                                      const char* modelOverride);
+                                      const char* modelOverride,
+                                      const char* providerOverride = nullptr,
+                                      bool* unknownProvider = nullptr);
 
 bool RuntimeCheckAuth(InteractiveRuntime* rt, const AppCommandUx* ux, bool asError);
 

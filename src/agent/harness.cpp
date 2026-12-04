@@ -326,7 +326,8 @@ void ResetQueuesIfEmptyLocked(AgentHarness* harness) {
 // `result` is rewritten in place because its message may point into Work, which
 // is trimmed here. Copied to LastResult, not append-only State.
 void CompleteAgentTurnLocked(AgentHarness* harness, AgentTurnKind turn,
-                             SessionResult* result) {
+                             SessionResult* result,
+                             const AgentRunMetrics* metrics) {
   AgentTurnOutcome outcome =
       SessionResult_IsOk(*result)
           ? AgentTurnOutcome::Succeeded
@@ -335,7 +336,8 @@ void CompleteAgentTurnLocked(AgentHarness* harness, AgentTurnKind turn,
                 : AgentTurnOutcome::Failed;
   if (result->Message.Length)
     result->Message = StrView_Dup(&harness->LastResult, result->Message);
-  AgentHarness_PublishAgentEnd(harness, turn, outcome, result->Message);
+  AgentHarness_PublishAgentEnd(harness, turn, outcome, result->Message,
+                               metrics);
   ArenaReset(&harness->Work);
   ArenaTrim(&harness->Work, WORK_ARENA_KEEP_BYTES);
   ArenaReset(&harness->RunMem);
@@ -465,12 +467,14 @@ void AgentHarness_PublishAgentStart(AgentHarness* harness, AgentTurnKind turn) {
 }
 
 void AgentHarness_PublishAgentEnd(AgentHarness* harness, AgentTurnKind turn,
-                                 AgentTurnOutcome outcome, StrView error) {
+                                  AgentTurnOutcome outcome, StrView error,
+                                  const AgentRunMetrics* metrics) {
   AgentHarnessEvent event = {};
   event.Kind = AgentHarnessEventKind::TransientAgentEnd;
   event.Turn.Kind = turn;
   event.Turn.Outcome = outcome;
   event.Turn.Error = error;
+  if (metrics) event.Turn.Metrics = *metrics;
   PublishToWatchers(harness, &event);
 }
 
@@ -888,16 +892,20 @@ SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt) {
     Atomic_StoreI32(&harness->AbortFlag, 0);
   }
 
+  u64 startMs = MonotonicMillis();
+  AgentRunMetrics metrics = {};
   AgentPermissionEngine_BeginRun(&harness->Permissions);
-  SessionResult result = AgentDriver_Run(harness, prompt);
+  SessionResult result = AgentDriver_Run(harness, prompt, &metrics);
   AgentPermissionEngine_EndRun(&harness->Permissions);
+  u64 endMs = MonotonicMillis();
+  metrics.DurationMs = endMs >= startMs ? endMs - startMs : 0;
 
   {
     ScopedLock lock(&harness->StateLock);
     ApplyAcceptedCancellationLocked(harness, &result);
     if (result.Status == SessionStatus::IoError || result.Status == SessionStatus::Faulted)
       harness->Faulted = true;
-    CompleteAgentTurnLocked(harness, AgentTurnKind::Run, &result);
+    CompleteAgentTurnLocked(harness, AgentTurnKind::Run, &result, &metrics);
   }
 
   return result;

@@ -20,6 +20,7 @@
 
 #include "app/config_paths.h"
 #include "app/auth_flow.h"
+#include "app/cli.h"
 #include "app/commands.h"
 #include "app/event_pump.h"
 #include "app/permission_reviewer.h"
@@ -850,6 +851,23 @@ void TestRuntimeSelectionPrecedence() {
             configured.Settings.PermissionMode == AgentPermissionMode::Yolo,
             StrView_EqCStr(ProviderModelChoice_Find(&configured.Settings.PermissionReviewerModels, SVL("openrouter")), "custom/reviewer"),
             configured.Settings.YoloAcknowledged);
+
+  bool unknownProvider = false;
+  RuntimeSelection switched = LoadRuntimeSelection(
+      &arena, SV(path), nullptr, "openai", &unknownProvider);
+  CHECK_ALL(!unknownProvider, switched.Spec != nullptr,
+            StrView_EqCStr(switched.Spec->Id, "openai"),
+            StrView_Eq(switched.ModelId, switched.Spec->DefaultModel));
+
+  RuntimeSelection switchedModel = LoadRuntimeSelection(
+      &arena, SV(path), "gpt-custom", "openai", &unknownProvider);
+  CHECK_ALL(!unknownProvider, switchedModel.Spec != nullptr,
+            StrView_EqCStr(switchedModel.Spec->Id, "openai"),
+            StrView_EqCStr(switchedModel.ModelId, "gpt-custom"));
+
+  RuntimeSelection badProvider = LoadRuntimeSelection(
+      &arena, SV(path), nullptr, "no-such-provider", &unknownProvider);
+  CHECK_ALL(unknownProvider, badProvider.Spec == nullptr);
 
   CHECK(ConfigFile_WriteAtomic(
       &arena, SV(path),
@@ -1693,6 +1711,120 @@ void TestPlainTextInputPrivacy() {
   remove(path);
 }
 
+void TestCliOverridesAndPromptInput() {
+  Arena arena = ArenaCreate();
+
+  ModelEffort parsed = ModelEffort::Low;
+  CHECK(ParseEffortOverride(SVL("none"), &parsed));
+  CHECK(parsed == ModelEffort::None);
+  CHECK(ParseEffortOverride(SVL("xhigh"), &parsed));
+  CHECK(parsed == ModelEffort::XHigh);
+  CHECK(!ParseEffortOverride(SVL("bogus"), &parsed));
+
+  Model cold = {};
+  cold.Id = SVL("gpt-cold");
+  ModelRequestProfile pref = {};
+  ModelRequestProfile prof = {};
+  StrBuf err = StrBuf_Make(&arena, 128);
+  CHECK(ApplyEffortOverride(&cold, &pref, &prof, ModelEffort::High, &err));
+  CHECK_ALL(cold.Reasoning, Model_SupportsEffort(&cold, ModelEffort::High),
+            pref.Effort == ModelEffort::High, prof.Effort == ModelEffort::High,
+            Model_RequestProfileIsValid(&cold, prof));
+
+  Model cached = {};
+  cached.Id = SVL("gpt-cached");
+  cached.Reasoning = true;
+  cached.EffortMask =
+      ModelEffort_Bit(ModelEffort::Low) | ModelEffort_Bit(ModelEffort::High);
+  cached.DefaultEffort = ModelEffort::High;
+  pref = {};
+  prof = Model_DefaultRequestProfile(&cached);
+  StrBuf_Clear(&err);
+  CHECK(!ApplyEffortOverride(&cached, &pref, &prof, ModelEffort::Ultra, &err));
+  CHECK(err.Length > 0);
+  CHECK(ApplyEffortOverride(&cached, &pref, &prof, ModelEffort::None, &err));
+  CHECK_ALL(cached.DefaultEffort == ModelEffort::None,
+            pref.Effort == ModelEffort::None,
+            prof.Effort == ModelEffort::None);
+
+  StrView out = {};
+  StrBuf_Clear(&err);
+  CHECK(ResolvePromptInput(&arena, SVL("hello world"), nullptr, &out, &err));
+  CHECK(StrView_EqCStr(out, "hello world"));
+
+  CHECK(!ResolvePromptInput(&arena, SVL(""), nullptr, &out, &err));
+  CHECK(!ResolvePromptInput(&arena, SVL("@"), nullptr, &out, &err));
+  CHECK(!ResolvePromptInput(&arena, SVL("@clippi_missing_prompt_file.txt"),
+                            nullptr, &out, &err));
+
+  const char* promptFile = "clippi_prompt_input_test.txt";
+  CHECK(ConfigFile_WriteAtomic(&arena, SV(promptFile),
+                               SVL("line 1\nline \"2\"\n")));
+  StrBuf atArg = StrBuf_Make(&arena, 64);
+  StrBuf_AppendChar(&atArg, '@');
+  StrBuf_AppendCStr(&atArg, promptFile);
+  CHECK(ResolvePromptInput(&arena, StrBuf_View(&atArg), nullptr, &out, &err));
+  CHECK(StrView_EqCStr(out, "line 1\nline \"2\"\n"));
+
+  FILE* fakeStdin = fopen(promptFile, "rb");
+  CHECK(fakeStdin != nullptr);
+  if (fakeStdin) {
+    CHECK(ResolvePromptInput(&arena, SVL("-"), fakeStdin, &out, &err));
+    CHECK(StrView_EqCStr(out, "line 1\nline \"2\"\n"));
+    fclose(fakeStdin);
+  }
+  remove(promptFile);
+
+  const ProviderSpec* openai = ProviderRegistry_Find(SVL("openai"));
+  CHECK(openai != nullptr);
+  if (openai) {
+    StrView interactive = AuthGuidance(&arena, openai, true);
+    StrView headless = AuthGuidance(&arena, openai, false);
+    CHECK_ALL(StrView_Contains(interactive, "OPENAI_API_KEY"),
+              StrView_Contains(interactive, "enter an API key"),
+              StrView_Contains(headless, "OPENAI_API_KEY"));
+  }
+
+  CliOptions cli = {};
+  StrBuf parseErr = StrBuf_Make(&arena, 256);
+  const char* fullArgs[] = {"clippi", "--provider", "openai", "-m", "gpt-6.1-sol",
+                            "--effort", "high", "--permission-mode", "yolo",
+                            "--no-session", "--no-memory", "-p", "-", "--mode", "json"};
+  CHECK(Cli_ParseArgs(&arena, (int)(sizeof(fullArgs) / sizeof(fullArgs[0])),
+                      (char**)fullArgs, &cli, &parseErr) == CliParseStatus::Ok);
+  CHECK_ALL(cli.ProviderOverride && strcmp(cli.ProviderOverride, "openai") == 0,
+            cli.ModelOverride && strcmp(cli.ModelOverride, "gpt-6.1-sol") == 0,
+            cli.HasEffortOverride, cli.EffortOverride == ModelEffort::High,
+            cli.HasPermissionModeOverride,
+            cli.PermissionModeOverride == AgentPermissionMode::Yolo,
+            cli.NoSession, cli.NoMemory,
+            cli.OnePrompt && strcmp(cli.OnePrompt, "-") == 0, cli.JsonMode);
+
+  const char* jsonNoPrompt[] = {"clippi", "--mode", "json"};
+  StrBuf_Clear(&parseErr);
+  CHECK(Cli_ParseArgs(&arena, 3, (char**)jsonNoPrompt, &cli, &parseErr) ==
+        CliParseStatus::Error);
+  CHECK(StrView_Contains(StrBuf_View(&parseErr), "requires -p"));
+
+  const char* conflictSession[] = {"clippi", "--no-session", "--continue"};
+  StrBuf_Clear(&parseErr);
+  CHECK(Cli_ParseArgs(&arena, 3, (char**)conflictSession, &cli, &parseErr) ==
+        CliParseStatus::Error);
+
+  const char* badEffort[] = {"clippi", "--effort", "turbo"};
+  StrBuf_Clear(&parseErr);
+  CHECK(Cli_ParseArgs(&arena, 3, (char**)badEffort, &cli, &parseErr) ==
+        CliParseStatus::Error);
+
+  const char* upgradeArgs[] = {"clippi", "upgrade", "--version", "1.2.3"};
+  StrBuf_Clear(&parseErr);
+  CHECK(Cli_ParseArgs(&arena, 4, (char**)upgradeArgs, &cli, &parseErr) ==
+        CliParseStatus::Upgrade);
+  CHECK(cli.UpgradeVersion && strcmp(cli.UpgradeVersion, "1.2.3") == 0);
+
+  ArenaRelease(&arena);
+}
+
 }
 
 void TestApp() {
@@ -1706,6 +1838,7 @@ void TestApp() {
   TestRuntimeReviewerFollowsProvider();
   TestRuntimeReviewerReload();
   TestRuntimeSelectionPrecedence();
+  TestCliOverridesAndPromptInput();
   TestRuntimeAskUserNonInteractive();
   TestEventPumpTranscriptLifecycle();
   TestJsonOutput();

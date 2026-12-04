@@ -66,6 +66,20 @@ void WriteOutcome(JsonWriter* w, const AgentHarnessEvent* event) {
   if (event->Turn.Error.Length) JsonWrite_String(w, "error", event->Turn.Error);
 }
 
+void WriteRunMetrics(JsonWriter* w, const AgentRunMetrics* metrics) {
+  JsonWrite_U64(w, "turns", metrics->Turns);
+  JsonWrite_U64(w, "durationMs", metrics->DurationMs);
+  JsonWrite_Key(w, "usage");
+  JsonWriter u = {};
+  JsonWrite_Begin(&u, w->Out);
+  JsonWrite_U64(&u, "input", metrics->InputTokens);
+  JsonWrite_U64(&u, "output", metrics->OutputTokens);
+  JsonWrite_U64(&u, "cacheRead", metrics->CacheReadTokens);
+  JsonWrite_U64(&u, "reasoning", metrics->ReasoningTokens);
+  JsonWrite_U64(&u, "totalTokens", metrics->TotalTokens);
+  JsonWrite_End(&u);
+}
+
 void WriteRetry(JsonWriter* w, const AgentHarnessEvent* event) {
   JsonWrite_String(w, "layer", RetryLayerName(event->Retry.Layer));
   JsonWrite_U64(w, "attempt", event->Retry.Attempt);
@@ -117,6 +131,7 @@ SessionResult AgentEventJson_Write(StrBuf* out, const AgentHarnessEvent* event) 
     case AgentHarnessEventKind::TransientAgentEnd:
       JsonWrite_String(&w, "type", SVL("agent_end"));
       WriteOutcome(&w, event);
+      WriteRunMetrics(&w, &event->Turn.Metrics);
       break;
     case AgentHarnessEventKind::TransientTurnStart:
       JsonWrite_String(&w, "type", SVL("turn_start"));

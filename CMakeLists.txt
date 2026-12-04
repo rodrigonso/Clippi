@@ -175,6 +175,7 @@ if(CLIPPI_BUILD_CLI)
     src/tools/shell.cpp
     src/app/auth_flow.cpp
     src/app/browser.cpp
+    src/app/cli.cpp
     src/app/update.cpp
     src/app/command.cpp
     src/app/commands.cpp

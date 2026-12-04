@@ -2,7 +2,8 @@
 
 #include "agent/harness.h"
 
-SessionResult AgentDriver_Run(AgentHarness* harness, StrView prompt);
+SessionResult AgentDriver_Run(AgentHarness* harness, StrView prompt,
+                              AgentRunMetrics* outMetrics = nullptr);
 
 bool AgentDriver_ReviewPermission(
     void* user, Arena* arena, const AgentPermissionReviewRequest* request,
@@ -33,7 +34,8 @@ SessionResult AgentHarness_FlushQueue(AgentHarness* harness, Array<Message>* que
 
 void AgentHarness_PublishAgentStart(AgentHarness* harness, AgentTurnKind turn);
 void AgentHarness_PublishAgentEnd(AgentHarness* harness, AgentTurnKind turn,
-                                  AgentTurnOutcome outcome, StrView error);
+                                  AgentTurnOutcome outcome, StrView error,
+                                  const AgentRunMetrics* metrics = nullptr);
 void AgentHarness_PublishTurnStart(AgentHarness* harness, AgentTurnKind turn);
 void AgentHarness_PublishTurnEnd(AgentHarness* harness, AgentTurnKind turn,
                                  AgentTurnOutcome outcome, StrView error);

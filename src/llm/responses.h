@@ -9,7 +9,7 @@
 // The only wire protocol Clippi speaks; the endpoint's dialect selects the ChatGPT backend's layout.
 
 // ChatGptCodex rejects `max_output_tokens` and requires `instructions`.
-enum class ResponsesDialect : u8 { OpenRouter, ChatGptCodex };
+enum class ResponsesDialect : u8 { OpenRouter, OpenAI, ChatGptCodex };
 
 struct ResponsesEndpoint {
   StrView Id;

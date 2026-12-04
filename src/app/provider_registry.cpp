@@ -9,6 +9,13 @@ const ResponsesEndpoint OPENROUTER_ENDPOINT = {
     ResponsesDialect::OpenRouter,
 };
 
+const ResponsesEndpoint OPENAI_ENDPOINT = {
+    SVL("openai"),
+    SVL("https://api.openai.com/v1"),
+    "OPENAI_BASE_URL",
+    ResponsesDialect::OpenAI,
+};
+
 const ResponsesEndpoint CODEX_ENDPOINT = {
     SVL("openai-codex"),
     SVL("https://chatgpt.com/backend-api"),
@@ -50,6 +57,19 @@ const ProviderSpec PROVIDERS[] = {
         ListResponsesModels,
         10,
         SVL("openai/gpt-6-luna"),
+    },
+    {
+        SVL("openai"),
+        SVL("OpenAI"),
+        SVL("gpt-6.1-sol"),
+        "OPENAI_API_KEY",
+        ProviderSignIn::ApiKey,
+        &OPENAI_ENDPOINT,
+        CreateResponsesProvider,
+        CreateResponsesModel,
+        ListResponsesModels,
+        10,
+        SVL("gpt-6-luna"),
     },
     {
         SVL("openai-codex"),
