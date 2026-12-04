@@ -1,5 +1,6 @@
-#include <stdio.h>
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #if defined(_WIN32)
 #include <direct.h>
@@ -16,8 +17,24 @@
 
 void TestSettings() {
   Arena a = ArenaCreate();
+#if defined(_WIN32)
   const char* dir = "clippi_settings_test";
   const char* path = "clippi_settings_test/settings.json";
+#else
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || tmp[0] != '/') tmp = "/tmp";
+  StrBuf dirBuf = StrBuf_Make(&a, 128);
+  StrBuf_AppendCStr(&dirBuf, tmp);
+  if (dirBuf.Length && dirBuf.Data[dirBuf.Length - 1] != '/')
+    StrBuf_AppendChar(&dirBuf, '/');
+  StrBuf_AppendCStr(&dirBuf, "clippi_settings_test_");
+  StrBuf_AppendI64(&dirBuf, (i64)getpid());
+  const char* dir = StrBuf_CStr(&dirBuf);
+  StrBuf pathBuf = StrBuf_Make(&a, dirBuf.Length + 16);
+  StrBuf_Append(&pathBuf, StrBuf_View(&dirBuf));
+  StrBuf_AppendCStr(&pathBuf, "/settings.json");
+  const char* path = StrBuf_CStr(&pathBuf);
+#endif
   remove(path);
 #if defined(_WIN32)
   _rmdir(dir);
