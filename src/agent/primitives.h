@@ -55,12 +55,9 @@ constexpr u32 AGENT_RETRY_DEFAULT_BASE_DELAY_MS = 2000;
 constexpr u32 AGENT_RETRY_DEFAULT_MAX_DELAY_MS = 8000;
 
 inline AgentRetryPolicy AgentRetryPolicy_Default() {
-  AgentRetryPolicy policy = {};
-  policy.Enabled = true;
-  policy.MaxRetries = AGENT_RETRY_DEFAULT_MAX_RETRIES;
-  policy.BaseDelayMs = AGENT_RETRY_DEFAULT_BASE_DELAY_MS;
-  policy.MaxDelayMs = AGENT_RETRY_DEFAULT_MAX_DELAY_MS;
-  return policy;
+  return AgentRetryPolicy{true, AGENT_RETRY_DEFAULT_MAX_RETRIES,
+                          AGENT_RETRY_DEFAULT_BASE_DELAY_MS,
+                          AGENT_RETRY_DEFAULT_MAX_DELAY_MS};
 }
 
 struct AgentRetryDecision {
@@ -78,10 +75,7 @@ struct AgentTurnLimitPolicy {
 constexpr u32 AGENT_TURN_LIMIT_DEFAULT_MAX_TURNS = 100;
 
 inline AgentTurnLimitPolicy AgentTurnLimitPolicy_Default() {
-  AgentTurnLimitPolicy policy = {};
-  policy.Enabled = true;
-  policy.MaxTurns = AGENT_TURN_LIMIT_DEFAULT_MAX_TURNS;
-  return policy;
+  return AgentTurnLimitPolicy{true, AGENT_TURN_LIMIT_DEFAULT_MAX_TURNS};
 }
 
 bool AgentTurnLimitPolicy_IsValid(const AgentTurnLimitPolicy* policy);

@@ -8,6 +8,16 @@
 #include "app/tui_bridge.h"
 #include "tui/tui.h"
 
+#if defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/asan_interface.h>
+#define TEST_ASAN_ENABLED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#include <sanitizer/asan_interface.h>
+#define TEST_ASAN_ENABLED 1
+#endif
+#endif
+
 namespace {
 
 bool g_displayDrainsOk;
@@ -56,9 +66,26 @@ void Feed(Tui* t, const char* s) {
 bool MemoryContains(const void* memory, usize size, StrView needle) {
   if (!needle.Length || size < needle.Length) return false;
   const byte* bytes = (const byte*)memory;
-  for (usize i = 0; i <= size - needle.Length; i++)
+  for (usize i = 0; i <= size - needle.Length; i++) {
+#if defined(TEST_ASAN_ENABLED)
+    if (__asan_region_is_poisoned((void*)(bytes + i), needle.Length)) continue;
+#endif
     if (memcmp(bytes + i, needle.Data, needle.Length) == 0) return true;
+  }
   return false;
+}
+
+bool ArenaClearedContains(const Arena* a, StrView needle) {
+  if (!a->Base || !a->Committed) return false;
+#if defined(TEST_ASAN_ENABLED)
+  usize tail = a->Committed > a->Used ? a->Committed - a->Used : 0;
+  if (tail) ASAN_UNPOISON_MEMORY_REGION(a->Base + a->Used, tail);
+#endif
+  bool found = MemoryContains(a->Base, a->Committed, needle);
+#if defined(TEST_ASAN_ENABLED)
+  if (tail) ASAN_POISON_MEMORY_REGION(a->Base + a->Used, tail);
+#endif
+  return found;
 }
 
 void DrainDisplay(Tui* t, u64 startMs = 1000) {
@@ -489,7 +516,14 @@ void TestDisplayBatchOwnership(Arena* outer) {
       Arena* spare = &t.DisplaySpare->Mem;
       CHECK_ALL(spare->Used <= (64u << 10), spare->Committed <= (64u << 10),
                 !t.DisplaySpare->Next, !t.DisplaySpare->Count);
-      memset(spare->Base + spare->Used, 0xa5, spare->Committed - spare->Used);
+      usize tail = spare->Committed - spare->Used;
+#if defined(TEST_ASAN_ENABLED)
+      if (tail) ASAN_UNPOISON_MEMORY_REGION(spare->Base + spare->Used, tail);
+#endif
+      memset(spare->Base + spare->Used, 0xa5, tail);
+#if defined(TEST_ASAN_ENABLED)
+      if (tail) ASAN_POISON_MEMORY_REGION(spare->Base + spare->Used, tail);
+#endif
       CHECK(StrView_Eq(t.StateTool.Text, SVL("shell")));
     }
     enqueue(turn + 2);
@@ -1075,7 +1109,7 @@ static void TestSecretText() {
   CHECK_ALL(StrView_Eq(entered, secret), t.QCount == 0,
             t.ModalResult == TuiModalResult::None,
             LineEdit_Empty(&t.ModalEdit),
-            !MemoryContains(t.ModalMem.Base, t.ModalMem.Committed, secret),
+            !ArenaClearedContains(&t.ModalMem, secret),
             !MemoryContains(t.SessionMem.Base, t.SessionMem.Used, secret),
             StrView_Eq(LineEdit_Text(&t.Edit), SVL("draft")));
   ArenaResetSecure(&resultArena);
@@ -1088,7 +1122,7 @@ static void TestSecretText() {
     Feed(&t, key);
     CHECK_ALL(t.ModalResult == TuiModalResult::Cancelled,
               LineEdit_Empty(&t.ModalEdit),
-              !MemoryContains(t.ModalMem.Base, t.ModalMem.Committed, secret),
+              !ArenaClearedContains(&t.ModalMem, secret),
               t.QCount == 0, t.ClipboardRaw.Length == 0);
   }
 
@@ -1116,13 +1150,13 @@ static void TestSecretText() {
   Feed(&t, secret.Data);
   CHECK(Tui_ClearSession(&t));
   CHECK_ALL(LineEdit_Empty(&t.ModalEdit),
-            !MemoryContains(t.ModalMem.Base, t.ModalMem.Committed, secret));
+            !ArenaClearedContains(&t.ModalMem, secret));
   CHECK(Tui_BeginTextEntry(&t, SVL("Key"), SVL("Paste"), {},
                            SVL("Commands"), TextInputMode::Secret));
   Feed(&t, secret.Data);
   Feed(&t, "\x04");
   CHECK_ALL(t.Quit, t.ModalResult == TuiModalResult::Cancelled,
-            !MemoryContains(t.ModalMem.Base, t.ModalMem.Committed, secret));
+            !ArenaClearedContains(&t.ModalMem, secret));
   Tui_Stop(&t);
   ArenaReleaseSecure(&resultArena);
   ArenaRelease(&arena);
@@ -2993,9 +3027,9 @@ void TestTui() {
     ClipboardCapture capture = {};
     capture.Bytes = StrBuf_Make(&as, 64);
     auto captureWrite = [](void* user, const char* data, u32 n) {
-      ClipboardCapture* capture = (ClipboardCapture*)user;
-      StrBuf_Append(&capture->Bytes, StrView{data, n});
-      capture->Writes++;
+      ClipboardCapture* cap = (ClipboardCapture*)user;
+      StrBuf_Append(&cap->Bytes, StrView{data, n});
+      cap->Writes++;
     };
     CHECK(Tui_TestDrainShutdown(&ts, captureWrite, &capture));
     CHECK_ALL(capture.Writes == 1,

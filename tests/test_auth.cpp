@@ -489,7 +489,7 @@ static void TestCodexPastedInput() {
 
   StrView decoded = {};
   CHECK(Base64UrlDecode(&a, SVL("aGk_Pz4-"), &decoded));
-  CHECK(StrView_EqCStr(decoded, "hi??>>"));
+  CHECK(StrView_EqCStr(decoded, "hi?\?>>"));
   CHECK(Base64UrlDecode(&a, SVL("aGk="), &decoded));
   CHECK(StrView_EqCStr(decoded, "hi"));
   CHECK(!Base64UrlDecode(&a, SVL("a"), &decoded));

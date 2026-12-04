@@ -322,7 +322,7 @@ static void RunTuiRepl(InteractiveRuntime* rt) {
     bool authenticated = RuntimeCheckAuth(rt, &commandUx, true);
     bool cancelled = Tui_EndOperation(&tui);
     if (!authenticated || cancelled) continue;
-    *Tui_Abort(&tui) = 0;
+    Atomic_StoreI32(Tui_Abort(&tui), 0);
     if (!Tui_AcceptPrompt(&tui, submission.Text)) continue;
     SessionResult run = RunHarnessPrompt(rt->Harness, submission.Text);
     u32 idleMinutes = RuntimeCacheIdleMinutes(rt);

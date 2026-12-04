@@ -15,12 +15,15 @@ Build and test through the repo scripts. They are thin wrappers around CMake:
 .\tools\build.ps1 -Test -TestArgs session,tools    # build + run named suites
 .\tools\build.ps1 -Test                           # full offline sweep
 .\tools\build.ps1 -CoreOnly -Examples -Test        # no networking dependencies
+.\tools\build.ps1 -BuildDir out\asan -Sanitize address -Config RelWithDebInfo -Test
 .\build\clippi.exe -p "summarize README.md"       # run the built CLI
 ```
 
 Windows, macOS, and Linux are supported. On macOS or Linux use
-`bash tools/build.sh --test`, or
-`bash tools/build.sh --core-only --examples --test` for the core SDK.
+`bash tools/build.sh --test`,
+`bash tools/build.sh --core-only --examples --test` for the core SDK, or
+`bash tools/build.sh --build-dir out/asan --sanitize address --config RelWithDebInfo --test`
+(`--sanitize thread` for TSan on Unix).
 Core-only builds default to `out/core`; use distinct build directories when
 sharing a checkout between operating systems. `-InstallPrefix` /
 `--install-prefix` installs the SDK and enabled CLI; `-Package` / `--package`
@@ -59,8 +62,8 @@ session switch.
 ## Code conventions
 
 - **No C++ standard library**, no exceptions, no RTTI. Only the C runtime and
-  platform/libcurl C APIs. Builds run with `/GR- /EHs-c- /W4` and must stay
-  warning-clean.
+  platform/libcurl C APIs. Builds run with warnings as errors (`/GR- /EHs-c- /W4 /WX`
+  on MSVC; `-nostdinc++ -Wall -Wextra -Werror` on GCC/Clang) and must stay warning-clean.
 - Use the house types: `Arena` for all allocation, `Array<T>`, `StrView` /
   `StrBuf` for UTF-8 text. Fields are PascalCase; `FFI(cond)` is the fastfail.
 - Arenas are the memory model. A function that needs temporary space creates a

@@ -605,7 +605,7 @@ struct RuntimeModelChoice {
   RuntimeChoiceStatus Status;
   Model Selected;
   StrView Message;
-  ModelRequestProfile Profile;
+  ModelRequestProfile Profile = {};
 };
 
 static RuntimeModelChoice ChooseModelForProvider(InteractiveRuntime* rt,

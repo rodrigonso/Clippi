@@ -1075,7 +1075,7 @@ ExecArgvResult Exec_RunArgv(Arena* arena, StrView program, const StrView* args, 
     close(errPipe[1]);
     execvp(argv[0], argv);
     int execErr = errno;
-    (void)write(execPipe[1], &execErr, sizeof(execErr));
+    if (write(execPipe[1], &execErr, sizeof(execErr)) < 0) {}
     close(execPipe[1]);
     _exit(127);
   }

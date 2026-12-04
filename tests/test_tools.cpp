@@ -221,24 +221,24 @@ static ShellCaptureIo CaptureTestIo(CaptureFileTest* file) {
   ShellCaptureIo io = {};
   io.User = file;
   io.Open = [](void* user, Arena*, StrView, StrView* path) -> void* {
-    CaptureFileTest* file = (CaptureFileTest*)user;
-    file->Opens++;
-    if (file->FailOpen) return nullptr;
+    CaptureFileTest* f = (CaptureFileTest*)user;
+    f->Opens++;
+    if (f->FailOpen) return nullptr;
     *path = SVL("injected-shell.log");
-    return file;
+    return f;
   };
   io.Write = [](void*, void* handle, StrView bytes) {
-    CaptureFileTest* file = (CaptureFileTest*)handle;
-    file->Writes++;
-    if (file->Writes == file->FailWrite) return false;
-    file->Bytes += bytes.Length;
-    file->Hash = CaptureHash(file->Hash, bytes);
+    CaptureFileTest* f = (CaptureFileTest*)handle;
+    f->Writes++;
+    if (f->Writes == f->FailWrite) return false;
+    f->Bytes += bytes.Length;
+    f->Hash = CaptureHash(f->Hash, bytes);
     return true;
   };
   io.Close = [](void*, void* handle) {
-    CaptureFileTest* file = (CaptureFileTest*)handle;
-    file->Closes++;
-    return !file->FailClose;
+    CaptureFileTest* f = (CaptureFileTest*)handle;
+    f->Closes++;
+    return !f->FailClose;
   };
   return io;
 }
@@ -387,8 +387,8 @@ static void RunShellProcessTest(void* user) {
   ShellCapture_Init(&test->Capture, &test->Mem, test->Directory);
   test->Result = Exec_RunStreaming(
       &test->Mem, test->Command, 30000, nullptr,
-      [](void* user, StrView chunk) {
-        return ShellCapture_Feed((ShellCapture*)user, chunk);
+      [](void* ctx, StrView chunk) {
+        return ShellCapture_Feed((ShellCapture*)ctx, chunk);
       }, &test->Capture);
   ShellCapture_Finish(&test->Capture);
 }
@@ -625,13 +625,13 @@ static void TestShell(Arena* a) {
   updates.User = &capture;
   updates.Accepting = &accepting;
   updates.OnUpdate = [](void* user, const ToolResult* partial) {
-    UpdateCapture* capture = (UpdateCapture*)user;
-    capture->Count++;
-    StrBuf_Clear(&capture->Last);
+    UpdateCapture* cap = (UpdateCapture*)user;
+    cap->Count++;
+    StrBuf_Clear(&cap->Last);
     StrView text = {};
     if (partial->Content.Count) text = partial->Content.Data[0].Text;
-    if (text.Length == 0) capture->SawEmpty = true;
-    StrBuf_Append(&capture->Last, text);
+    if (text.Length == 0) cap->SawEmpty = true;
+    StrBuf_Append(&cap->Last, text);
   };
   ToolResult streamed = {};
   StrBuf streamedErr = StrBuf_Make(a, 32);

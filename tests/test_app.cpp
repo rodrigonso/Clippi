@@ -1,6 +1,16 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/asan_interface.h>
+#define TEST_APP_ASAN_ENABLED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#include <sanitizer/asan_interface.h>
+#define TEST_APP_ASAN_ENABLED 1
+#endif
+#endif
+
 #if defined(_WIN32)
 #include <direct.h>
 #include <io.h>
@@ -1366,8 +1376,28 @@ void StopSettingsWorker(Tui* tui, Thread* thread) {
 }
 
 bool ArenaContainsSyntheticKey(const Arena* arena) {
+  constexpr const char needle[] = "synthetic-private-key";
+  constexpr usize needleLen = sizeof(needle) - 1;
+  if (!arena->Base || arena->Used < needleLen) return false;
+#if defined(TEST_APP_ASAN_ENABLED)
+  usize matched = 0;
+  for (usize i = 0; i < arena->Used; i++) {
+    if (__asan_address_is_poisoned(arena->Base + i)) {
+      matched = 0;
+      continue;
+    }
+    byte b = arena->Base[i];
+    if (b == (byte)needle[matched]) {
+      if (++matched == needleLen) return true;
+    } else {
+      matched = (b == (byte)needle[0]) ? 1 : 0;
+    }
+  }
+  return false;
+#else
   return StrView_Contains(StrView{(const char*)arena->Base, (u32)arena->Used},
-                          "synthetic-private-key");
+                          needle);
+#endif
 }
 
 struct AskRun {

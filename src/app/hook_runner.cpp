@@ -232,7 +232,7 @@ void HookRunner_Shutdown(HookRunner* runner, HookEvent finalEvent) {
     bool idle = !runner->Count && !runner->Busy;
     if (!idle && MonotonicMillis() >= deadline) {
       runner->Abandon = true;
-      runner->Abort = 1;
+      Atomic_StoreI32(&runner->Abort, 1);
       idle = true;
     }
     Mutex_Unlock(&runner->Lock);
@@ -244,7 +244,7 @@ void HookRunner_Shutdown(HookRunner* runner, HookEvent finalEvent) {
   runner->Started = false;
 
   // Caller's thread, uncancelled: the one report consumers cannot do without.
-  runner->Abort = 0;
+  Atomic_StoreI32(&runner->Abort, 0);
   HookQueueItem terminal = {};
   terminal.Event = finalEvent;
   HookSessionInfo info = HookSession_View(&runner->Session);

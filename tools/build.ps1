@@ -9,6 +9,8 @@
 param(
     [ValidateSet('Release', 'Debug', 'RelWithDebInfo', 'MinSizeRel')]
     [string]$Config = 'Release',
+    [ValidateSet('none', 'address')]
+    [string]$Sanitize = 'none',
     [string]$BuildDir,
     [ValidateSet('clippi', 'clippi_core', 'clippi_tests', 'clippi_core_example')]
     [string]$Target,
@@ -44,8 +46,8 @@ if ($TestArgs) {
     $TestArgs = @($TestArgs | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '--' })
     $Test = $true
 }
-if ($Package -and ($CoreOnly -or $Config -eq 'Debug')) {
-    throw '-Package requires a non-Debug CLI build.'
+if ($Package -and ($CoreOnly -or $Config -eq 'Debug' -or $Sanitize -ne 'none')) {
+    throw '-Package requires a non-Debug, non-sanitized CLI build.'
 }
 if ($CoreOnly -and $Target -eq 'clippi') { throw '-CoreOnly cannot build the CLI.' }
 if (-not $Target) { $Target = if ($CoreOnly) { 'clippi_core' } else { 'clippi' } }
@@ -85,7 +87,8 @@ try {
         "-DCMAKE_BUILD_TYPE=$Config",
         "-DCLIPPI_BUILD_CLI=$(-not $CoreOnly)",
         "-DCLIPPI_BUILD_TESTS=$buildTests",
-        "-DCLIPPI_BUILD_EXAMPLES=$buildExample")
+        "-DCLIPPI_BUILD_EXAMPLES=$buildExample",
+        "-DCLIPPI_SANITIZE=$Sanitize")
     if (-not $CoreOnly -and $PSBoundParameters.ContainsKey('CurlArchive')) {
         if ($CurlArchive) { $CurlArchive = [IO.Path]::GetFullPath($CurlArchive) }
         $configure += "-DCLIPPI_CURL_ARCHIVE:FILEPATH=$CurlArchive"

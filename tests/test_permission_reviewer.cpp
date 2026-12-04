@@ -109,7 +109,8 @@ void TestModelSelection() {
 }
 
 void TestDecisions(Arena* a) {
-  CaptureProvider capture = {a};
+  CaptureProvider capture = {};
+  capture.Mem = a;
   AuthProbe auth = {};
   AgentPermissionReviewer reviewer = MakeReviewer(a, &capture, &auth);
   AgentPermissionReviewRequest request = Request();
@@ -173,7 +174,8 @@ void TestDecisions(Arena* a) {
 }
 
 void TestSkipsTheModel(Arena* a) {
-  CaptureProvider capture = {a};
+  CaptureProvider capture = {};
+  capture.Mem = a;
   AuthProbe auth = {};
   AgentPermissionReviewer reviewer = MakeReviewer(a, &capture, &auth);
 

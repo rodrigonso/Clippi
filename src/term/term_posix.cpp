@@ -29,7 +29,7 @@ static void HandleTermSignal(int sig) {
     const char* teardown = Term_TeardownSequence();
     usize len = 0;
     while (teardown[len]) len++;
-    (void)write(g_sigTermOutFd, teardown, len);
+    if (write(g_sigTermOutFd, teardown, len) < 0) {}
     (void)tcsetattr(g_sigTermInFd, TCSAFLUSH, &g_sigTermSaved);
   }
   raise(sig);
@@ -178,5 +178,5 @@ bool Term_WaitInput(const Term* t, u32 timeoutMs) {
 void Term_WakeInput(const Term* t) {
   if (!t->Active || t->WakeWriteFd < 0) return;
   char wake = 1;
-  (void)write(t->WakeWriteFd, &wake, 1);
+  if (write(t->WakeWriteFd, &wake, 1) < 0) {}
 }

@@ -91,7 +91,7 @@ size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* userdata) {
 size_t WriteCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
   XferCtx* w = (XferCtx*)userdata;
   size_t n = size * nmemb;
-  if (w->abort && *w->abort) {
+  if (w->abort && Atomic_LoadI32(w->abort)) {
     w->aborted = true;
     return 0;
   }
@@ -117,7 +117,7 @@ size_t WriteCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
 
 int XferCb(void* p, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
   XferCtx* w = (XferCtx*)p;
-  if (w->abort && *w->abort) {
+  if (w->abort && Atomic_LoadI32(w->abort)) {
     w->aborted = true;
     return 1;  // non-zero aborts the transfer
   }

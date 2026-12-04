@@ -236,8 +236,8 @@ SessionResult BlockingRewriteArguments(void* context, Arena* arena, StrView tool
   (void)toolName;
   (void)argumentsJson;
   BlockingRewriteState* state = (BlockingRewriteState*)context;
-  state->Entered = 1;
-  while (!state->Release) Sleep_Ms(1);
+  Atomic_StoreI32(&state->Entered, 1);
+  while (!Atomic_LoadI32(&state->Release)) Sleep_Ms(1);
   return SessionResult_Ok();
 }
 
@@ -249,8 +249,8 @@ SessionResult BlockingAfterTurn(void* context, Arena* arena,
   (void)outcome;
   (void)error;
   BlockingRewriteState* state = (BlockingRewriteState*)context;
-  state->Entered = 1;
-  while (!state->Release) Sleep_Ms(1);
+  Atomic_StoreI32(&state->Entered, 1);
+  while (!Atomic_LoadI32(&state->Release)) Sleep_Ms(1);
   return SessionResult_Ok();
 }
 
@@ -522,8 +522,8 @@ bool CancelProviderStream(void* context, Arena* arena, const Model* model, const
   (void)llm;
   (void)sink;
   CancelProviderState* state = (CancelProviderState*)context;
-  state->Started = 1;
-  while (!options->Abort || !*options->Abort) Sleep_Ms(1);
+  Atomic_StoreI32(&state->Started, 1);
+  while (!options->Abort || !Atomic_LoadI32(options->Abort)) Sleep_Ms(1);
   *out = Message{};
   out->Kind = Role::Assistant;
   out->Stop = StopReason::Aborted;
@@ -544,8 +544,8 @@ bool AbortContinueProviderStream(void* context, Arena* arena, const Model* model
   AbortContinueProviderState* state = (AbortContinueProviderState*)context;
   state->Calls++;
   if (state->Calls == 1) {
-    state->Started = 1;
-    while (!options->Abort || !*options->Abort) Sleep_Ms(1);
+    Atomic_StoreI32(&state->Started, 1);
+    while (!options->Abort || !Atomic_LoadI32(options->Abort)) Sleep_Ms(1);
     *out = Message_AssistantEmpty(arena);
     out->Provider = model->Provider;
     out->Model = model->Id;
@@ -659,6 +659,7 @@ bool TruncatedLengthProviderStream(void* context, Arena* arena, const Model* mod
 }
 
 struct OrphanCaptureState {
+  Arena* Mem;
   Message Captured[8];
   u32 CapturedCount;
 };
@@ -670,7 +671,8 @@ bool OrphanCaptureStream(void* context, Arena* arena, const Model* model, const 
   (void)sink;
   OrphanCaptureState* state = (OrphanCaptureState*)context;
   state->CapturedCount = llm->MessageCount < 8 ? llm->MessageCount : 8;
-  for (u32 i = 0; i < state->CapturedCount; i++) state->Captured[i] = llm->Messages[i];
+  for (u32 i = 0; i < state->CapturedCount; i++)
+    state->Captured[i] = Message_Clone(state->Mem, llm->Messages[i]);
   Message m = Message_AssistantEmpty(arena);
   m.Stop = StopReason::Stop;
   Array_Push(&m.Content, Content_Text(SVL("continued after restart")));
@@ -1868,11 +1870,11 @@ static void TestHarnessWatchers() {
     Thread thread = {};
     CHECK(Thread_Start(&thread, RunHarnessThread, &run));
     u32 waited = 0;
-    while (!providerState.Started && waited < 2000) {
+    while (!Atomic_LoadI32(&providerState.Started) && waited < 2000) {
       Sleep_Ms(1);
       waited++;
     }
-    CHECK(providerState.Started != 0);
+    CHECK(Atomic_LoadI32(&providerState.Started) != 0);
     AgentTranscriptSnapshot running = {};
     CHECK(SessionResult_IsOk(
         AgentHarness_SnapshotTranscript(&arena, &harness, 1, &running)));
@@ -2877,13 +2879,13 @@ static void TestHarnessCancellationAndBranches() {
     Thread thread = {};
     CHECK(Thread_Start(&thread, RunHarnessThread, &run));
     u32 waited = 0;
-    while (!hook.Entered && waited < 2000) {
+    while (!Atomic_LoadI32(&hook.Entered) && waited < 2000) {
       Sleep_Ms(1);
       waited++;
     }
-    CHECK(hook.Entered != 0);
+    CHECK(Atomic_LoadI32(&hook.Entered) != 0);
     CHECK(SessionResult_IsOk(AgentHarness_RequestCancel(&harness)));
-    hook.Release = 1;
+    Atomic_StoreI32(&hook.Release, 1);
     Thread_Join(&thread);
     CHECK_ALL(run.Result.Status == SessionStatus::Cancelled,
               executions == 0);
@@ -2996,13 +2998,13 @@ static void TestHarnessCancellationAndBranches() {
     Thread thread = {};
     CHECK(Thread_Start(&thread, RunHarnessThread, &run));
     u32 waited = 0;
-    while (!hook.Entered && waited < 2000) {
+    while (!Atomic_LoadI32(&hook.Entered) && waited < 2000) {
       Sleep_Ms(1);
       waited++;
     }
-    CHECK(hook.Entered != 0);
+    CHECK(Atomic_LoadI32(&hook.Entered) != 0);
     CHECK(SessionResult_IsOk(AgentHarness_RequestCancel(&harness)));
-    hook.Release = 1;
+    Atomic_StoreI32(&hook.Release, 1);
     Thread_Join(&thread);
     CHECK(run.Result.Status == SessionStatus::Cancelled);
 
@@ -3038,11 +3040,11 @@ static void TestHarnessCancellationAndBranches() {
     Thread thread = {};
     CHECK(Thread_Start(&thread, RunHarnessThread, &first));
     u32 waited = 0;
-    while (!providerState.Started && waited < 2000) {
+    while (!Atomic_LoadI32(&providerState.Started) && waited < 2000) {
       Sleep_Ms(1);
       waited++;
     }
-    CHECK(providerState.Started != 0);
+    CHECK(Atomic_LoadI32(&providerState.Started) != 0);
     CHECK(SessionResult_IsOk(AgentHarness_RequestCancel(&harness)));
     Thread_Join(&thread);
     CHECK(first.Result.Status == SessionStatus::Cancelled);
@@ -3104,6 +3106,7 @@ static void TestHarnessCancellationAndBranches() {
         repository.Open(repository.Ctx, &arena, &openOptions, &reopened, &reopenedInfo)));
 
     OrphanCaptureState providerState = {};
+    providerState.Mem = &arena;
     AgentHarnessConfig config = {};
     config.SystemPrompt = SVL("restart");
     config.ModelInfo.Id = SVL("restart-model");
@@ -3637,7 +3640,7 @@ StrView OverrideFilledText(Arena* arena, u32 length, char fill) {
 }
 
 u64 OverridePrivateBytesOutsideWork(const AgentHarness* harness) {
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(__SANITIZE_ADDRESS__)
   PROCESS_MEMORY_COUNTERS_EX memory = {};
   memory.cb = sizeof(memory);
   CHECK(GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&memory,

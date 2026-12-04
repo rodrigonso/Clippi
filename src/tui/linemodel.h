@@ -7,10 +7,10 @@
 struct Span {
   StrView Text;
   Style St;
-  bool KeepLeading;
+  bool KeepLeading = false;
   // One-cell placeholder painted as DisplayRowLayout::LiveGlyph; selection and copy
   // keep the placeholder, so animation never invalidates them.
-  bool Live;
+  bool Live = false;
 };
 
 struct SpanLine {

@@ -55,6 +55,10 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: source
         run: .\tools\build.ps1 -BuildDir out\ci-cli -Test -Package
+      - name: Build and test Windows CLI with ASan
+        if: runner.os == 'Windows'
+        working-directory: source
+        run: .\tools\build.ps1 -BuildDir out\ci-asan -Sanitize address -Config RelWithDebInfo -Test
       - name: Build and test Unix core with examples
         if: runner.os == 'macOS' || runner.os == 'Linux'
         working-directory: source
@@ -63,6 +67,14 @@ jobs:
         if: runner.os == 'macOS' || runner.os == 'Linux'
         working-directory: source
         run: bash tools/build.sh --build-dir out/ci-cli --test --package
+      - name: Build and test Linux CLI with ASan and UBSan
+        if: runner.os == 'Linux'
+        working-directory: source
+        run: bash tools/build.sh --build-dir out/ci-asan --sanitize address --config RelWithDebInfo --test
+      - name: Build and test Linux CLI with TSan
+        if: runner.os == 'Linux'
+        working-directory: source
+        run: bash tools/build.sh --build-dir out/ci-tsan --sanitize thread --config RelWithDebInfo --test
       # Smoke from the workspace root: outside source/, and not in a temp or home directory.
       - name: Smoke fresh Windows archive outside source
         if: runner.os == 'Windows'

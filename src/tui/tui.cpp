@@ -190,14 +190,28 @@ void FinishReveal(Tui* t) {
 
 void SetTransientText(TuiTransientText* field, StrView text) {
   if (!field->Mem.Base && text.Length) field->Mem = ArenaCreate();
-  ArenaReset(&field->Mem);
   if (text.Length) {
-    char* data = (char*)ArenaAlloc(&field->Mem, (usize)text.Length + 1, 1);
-    // A caller can hand back a slice of the previous value.
-    memmove(data, text.Data, text.Length);
-    data[text.Length] = 0;
+    const byte* src = (const byte*)text.Data;
+    bool aliases = field->Mem.Base && src >= field->Mem.Base &&
+                   src < field->Mem.Base + field->Mem.Used;
+    char* data = nullptr;
+    if (aliases) {
+      // A caller can hand back a slice of the previous value; move before shrinking.
+      if ((usize)text.Length + 1 > field->Mem.Used)
+        ArenaAlloc(&field->Mem, (usize)text.Length + 1 - field->Mem.Used, 1);
+      data = (char*)field->Mem.Base;
+      memmove(data, text.Data, text.Length);
+      data[text.Length] = 0;
+      ArenaRestore(&field->Mem, (usize)text.Length + 1);
+    } else {
+      ArenaReset(&field->Mem);
+      data = (char*)ArenaAlloc(&field->Mem, (usize)text.Length + 1, 1);
+      memcpy(data, text.Data, text.Length);
+      data[text.Length] = 0;
+    }
     field->Text = StrView{data, text.Length};
   } else {
+    ArenaReset(&field->Mem);
     field->Text = {};
   }
   ArenaTrim(&field->Mem, field->Mem.Used);
@@ -1345,7 +1359,8 @@ void DoSubmit(Tui* t) {
     bool cancelling =
         immediate.Action == TuiCommandInline::CancelTurn && t->AgentRunning;
     if (cancelling) RequestCancelLocked(t);
-    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Command, line})) {
+    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Command, line,
+                                TuiPermissionMode::Ask})) {
       TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Error);
       SetDisplayPayload(display, SVL("Submission queue is full; command was not sent."));
       t->Follow = true;
@@ -1378,7 +1393,8 @@ void DoSubmit(Tui* t) {
       Wake(t);
     }
   } else {
-    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Prompt, line})) {
+    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Prompt, line,
+                                TuiPermissionMode::Ask})) {
       TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Error);
       SetDisplayPayload(display, SVL("Submission queue is full; prompt was not sent."));
       t->Follow = true;
