@@ -3,6 +3,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 #include "base/str.h"
@@ -216,6 +218,26 @@ void Http_GlobalShutdown() {
   }
 }
 
+#if defined(__linux__)
+// Static/portable Linux builds inherit their build distro's CA path; probe standard locations.
+static const char* FindLinuxCaBundle() {
+  const char* env = getenv("CURL_CA_BUNDLE");
+  if (env && *env) return env;
+  env = getenv("SSL_CERT_FILE");
+  if (env && *env) return env;
+  static const char* kCandidates[] = {
+      "/etc/ssl/certs/ca-certificates.crt",
+      "/etc/pki/tls/certs/ca-bundle.crt",
+      "/etc/ssl/ca-bundle.pem",
+      "/etc/ssl/cert.pem",
+  };
+  for (const char* path : kCandidates) {
+    if (access(path, R_OK) == 0) return path;
+  }
+  return nullptr;
+}
+#endif
+
 HttpResult Http_Stream(Arena* arena, const HttpRequest* req, HttpStreamSink sink, volatile i32* abort) {
   HttpResult res = {};
   res.Status = -1;
@@ -285,6 +307,10 @@ HttpResult Http_Stream(Arena* arena, const HttpRequest* req, HttpStreamSink sink
   curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &w);
   curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
   curl_easy_setopt(curl, CURLOPT_USERAGENT, "clippi/" CLIPPI_VERSION);
+#if defined(__linux__)
+  if (const char* caBundle = FindLinuxCaBundle())
+    curl_easy_setopt(curl, CURLOPT_CAINFO, caBundle);
+#endif
   if (req->FollowRedirects) {
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
