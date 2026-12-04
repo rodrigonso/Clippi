@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const platforms = ['Windows-x86_64', 'Darwin-arm64', 'Darwin-x86_64'];
+const platforms = ['Windows-x86_64', 'Darwin-arm64', 'Darwin-x86_64', 'Linux-x86_64'];
 const notices = [
   'share/clippi/DISTRIBUTION.txt',
   'share/clippi/THIRD_PARTY_NOTICES.md',
@@ -118,7 +118,9 @@ function verifyExtracted(prefix, source, version, platform) {
   assert.equal(metadata.split(/\r?\n/)[0], `Clippi ${version} - ${os} ${arch}`);
   for (const text of ['libcurl 8.11.1 is statically linked',
     'unsigned', 'corruption, not publisher identity',
-    os === 'Windows' ? 'native Schannel' : 'native SecureTransport']) {
+    os === 'Windows' ? 'native Schannel'
+      : os === 'Darwin' ? 'native SecureTransport'
+      : 'system OpenSSL']) {
     assert(metadata.includes(text), `Missing distribution metadata: ${text}`);
   }
   if (os === 'Darwin') {
@@ -151,7 +153,8 @@ function smokeInstall(source, archive, home, version) {
   assert(first.includes(`Installed Clippi ${version}`), `Install script did not install: ${first}`);
   assert.equal(run(installed, ['--version'], { env, timeout: 15000 }).trim(), `clippi ${version}`);
   const prefix = path.dirname(path.dirname(fs.realpathSync(installed)));
-  verifyExtracted(prefix, source, version, `${windows ? 'Windows' : 'Darwin'}-${process.arch === 'x64' ? 'x86_64' : process.arch}`);
+  const nativeOs = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'Darwin' : 'Linux';
+  verifyExtracted(prefix, source, version, `${nativeOs}-${process.arch === 'x64' ? 'x86_64' : process.arch}`);
   const second = run(installer, args, { env, timeout: 120000 });
   assert(second.includes('already installed'), `Rerunning the install script was not a no-op: ${second}`);
 }
@@ -160,7 +163,9 @@ async function smoke(source, directory, platform) {
   source = fs.realpathSync(source);
   directory = fs.realpathSync(directory);
   const version = versionFrom(source, process.env.GITHUB_REF || '');
-  const nativePlatform = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'Darwin' : '';
+  const nativePlatform = process.platform === 'win32' ? 'Windows'
+    : process.platform === 'darwin' ? 'Darwin'
+    : process.platform === 'linux' ? 'Linux' : '';
   const nativeArch = process.arch === 'x64' ? 'x86_64' : process.arch;
   assert.equal(platform, `${nativePlatform}-${nativeArch}`, 'Smoke must run on the native target platform');
   const names = validateAssets(directory, version, [platform]);

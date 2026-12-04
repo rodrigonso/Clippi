@@ -24,6 +24,10 @@
 #define CLIPPI_RMDIR _rmdir
 #else
 #include <errno.h>
+#if defined(__linux__)
+#include <pwd.h>
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #define CLIPPI_RMDIR rmdir
 #endif
@@ -953,6 +957,55 @@ static void TestExecSandbox(Arena* arena) {
   CHECK_ALL(deniedRead.Spawned, deniedRead.ExitCode != 0);
 
   Fs_RemoveTree(arena, StrBuf_View(&baseDir));
+#elif defined(__linux__) && defined(__NR_landlock_create_ruleset)
+  if (syscall(__NR_landlock_create_ruleset, nullptr, 0, 1u) >= 1) {
+    const char* home = getenv("HOME");
+    if (!home || home[0] != '/') {
+      struct passwd* pw = getpwuid(getuid());
+      home = pw ? pw->pw_dir : nullptr;
+    }
+    if (home && home[0] == '/' && strcmp(home, "/tmp") != 0 &&
+        strcmp(home, "/var/tmp") != 0) {
+      StrBuf baseDir = StrBuf_Make(arena, 128);
+      StrBuf_AppendCStr(&baseDir, home);
+      StrBuf_AppendCStr(&baseDir, "/.clippi-sb-test-");
+      StrBuf_AppendU64(&baseDir, MonotonicMillis());
+      StrView allowedDir = Fs_Join(arena, StrBuf_View(&baseDir), SVL("allowed"));
+      StrView blockedDir = Fs_Join(arena, StrBuf_View(&baseDir), SVL("blocked"));
+      CHECK(Fs_MkdirP(arena, allowedDir));
+      CHECK(Fs_MkdirP(arena, blockedDir));
+
+      StrView sbRoots[] = {allowedDir};
+      ExecSandbox live = {};
+      live.Enabled = true;
+      live.AllowNetwork = false;
+      live.WritableRoots = sbRoots;
+      live.WritableRootCount = 1;
+
+      StrView okFile = Fs_Join(arena, allowedDir, SVL("ok.txt"));
+      StrBuf writeOk = StrBuf_Make(arena, 160);
+      StrBuf_AppendCStr(&writeOk, "echo ok > \"");
+      StrBuf_Append(&writeOk, okFile);
+      StrBuf_AppendChar(&writeOk, '"');
+      ExecResult allowedWrite = Exec_RunStreaming(
+          arena, StrBuf_View(&writeOk), 5000, nullptr, nullptr, nullptr, &live);
+      CHECK_ALL(allowedWrite.Spawned, allowedWrite.ExitCode == 0,
+                Fs_Exists(okFile));
+
+      StrView noFile = Fs_Join(arena, blockedDir, SVL("no.txt"));
+      StrBuf writeBlocked = StrBuf_Make(arena, 160);
+      StrBuf_AppendCStr(&writeBlocked, "echo no > \"");
+      StrBuf_Append(&writeBlocked, noFile);
+      StrBuf_AppendChar(&writeBlocked, '"');
+      ExecResult blockedWrite = Exec_RunStreaming(
+          arena, StrBuf_View(&writeBlocked), 5000, nullptr, nullptr, nullptr,
+          &live);
+      CHECK_ALL(blockedWrite.Spawned, blockedWrite.ExitCode != 0,
+                !Fs_Exists(noFile));
+
+      Fs_RemoveTree(arena, StrBuf_View(&baseDir));
+    }
+  }
 #endif
 }
 

@@ -59,7 +59,9 @@ function extracted(platform = 'Windows-x86_64') {
     'libcurl 8.11.1 is statically linked',
     'unsigned unnotarized',
     'corruption, not publisher identity',
-    os === 'Windows' ? 'native Schannel' : 'native SecureTransport',
+    os === 'Windows' ? 'native Schannel'
+      : os === 'Darwin' ? 'native SecureTransport'
+      : 'system OpenSSL',
   ].join('\n'));
   return prefix;
 }
@@ -138,8 +140,8 @@ test('version rejects tag mismatch and unsafe VERSION', fixture(() => {
   }
 }));
 
-test('exactly three archives and three checksum files validate', fixture(() => {
-  assert.equal(policy.validateAssets(assets(), version).length, 6);
+test('all platform archives and checksum files validate', fixture(() => {
+  assert.equal(policy.validateAssets(assets(), version).length, policy.platforms.length * 2);
 }));
 
 test('tampered archive fails checksum validation', fixture(() => {
@@ -213,25 +215,25 @@ test('draft creation always requests draft and prerelease', fixture(async () => 
   assert.equal(mock.writes[0][1].draft, true);
   assert.equal(mock.writes[0][1].prerelease, true);
   assert.match(mock.writes[0][1].body, /unsigned/);
-  assert.equal(mock.writes.filter(([name]) => name === 'upload').length, 6);
+  assert.equal(mock.writes.filter(([name]) => name === 'upload').length, policy.platforms.length * 2);
 }));
 
-test('existing drafts replace the six known assets without publishing', fixture(async () => {
+test('existing drafts replace the known assets without publishing', fixture(async () => {
   const directory = assets();
   const mock = mockGithub({ id: 42, tag_name: `v${version}`, draft: true },
     { assets: fs.readdirSync(directory) });
   await prepareDraft(draftOptions(mock));
   assert.equal(mock.writes[0][0], 'update');
   assert.equal(mock.writes[0][1].draft, true);
-  assert.equal(mock.writes.filter(([name]) => name === 'delete').length, 6);
-  assert.equal(mock.writes.filter(([name]) => name === 'upload').length, 6);
+  assert.equal(mock.writes.filter(([name]) => name === 'delete').length, policy.platforms.length * 2);
+  assert.equal(mock.writes.filter(([name]) => name === 'upload').length, policy.platforms.length * 2);
 }));
 
 test('annotated version tag is resolved to the tested source commit', fixture(async () => {
   assets();
   const mock = mockGithub(undefined, { annotated: true });
   await prepareDraft(draftOptions(mock));
-  assert.equal(mock.writes.filter(([name]) => name === 'upload').length, 6);
+  assert.equal(mock.writes.filter(([name]) => name === 'upload').length, policy.platforms.length * 2);
 }));
 
 test('moved or deleted version tags cannot create a release or recreate a tag', fixture(async () => {
@@ -292,7 +294,8 @@ test('local native archive smoke', { skip: !process.env.CLIPPI_CI_PACKAGE_DIR },
     'tools/install/install.ps1', 'tools/install/install.sh']) {
     write(path.join('source', file), fs.readFileSync(path.join(originalRoot, file)));
   }
-  const os = process.platform === 'win32' ? 'Windows' : 'Darwin';
+  const os = process.platform === 'win32' ? 'Windows'
+    : process.platform === 'darwin' ? 'Darwin' : 'Linux';
   const arch = process.arch === 'x64' ? 'x86_64' : process.arch;
   await policy.smoke('source', path.resolve(originalRoot, process.env.CLIPPI_CI_PACKAGE_DIR), `${os}-${arch}`);
 }));

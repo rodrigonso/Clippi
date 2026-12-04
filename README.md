@@ -23,7 +23,7 @@ streaming peaks around **12 MB RSS**.
 - **Self-editable context** — per-turn `[meter]` footer plus an editable
   `context.json` for pruning turns or attaching images on demand.
 - **OS shell sandboxing** — Seatbelt (`sandbox-exec`) on macOS, restricted
-  tokens + hardened Job Objects on Windows, `no_new_privs` on Linux
+  tokens + hardened Job Objects on Windows, Landlock + `no_new_privs` on Linux
   (`--permission-mode yolo` bypasses).
 - **Providers** — OpenRouter and ChatGPT via OpenAI's Responses API.
 - **Durable sessions** — branchable JSONL logs with resume and fork.

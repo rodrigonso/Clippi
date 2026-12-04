@@ -15,7 +15,7 @@ HTTPS uses system OpenSSL and the host certificate store.
 No system trust store, user configuration, or session data is copied.
 
 The SHA256 file detects corruption, not publisher identity.
-Local packaging does not sign or publish archives.
+Local packaging creates unsigned archives; it does not sign or publish them.
 
 The project license is in licenses/clippi/LICENSE.
 Source attribution and dependency scope are in THIRD_PARTY_NOTICES.md.

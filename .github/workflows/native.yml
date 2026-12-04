@@ -29,6 +29,8 @@ jobs:
             runner: macos-15
           - platform: Darwin-x86_64
             runner: macos-15-intel
+          - platform: Linux-x86_64
+            runner: ubuntu-24.04
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
     steps:
@@ -36,6 +38,9 @@ jobs:
         with:
           persist-credentials: false
           path: source
+      - name: Install Linux TLS headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libssl-dev
       - name: Validate version and tag
         working-directory: source
         run: node tools/ci/package.cjs version
@@ -50,20 +55,20 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: source
         run: .\tools\build.ps1 -BuildDir out\ci-cli -Test -Package
-      - name: Build and test macOS core with examples
-        if: runner.os == 'macOS'
+      - name: Build and test Unix core with examples
+        if: runner.os == 'macOS' || runner.os == 'Linux'
         working-directory: source
         run: bash tools/build.sh --build-dir out/ci-core --core-only --examples --test
-      - name: Build, test and package macOS CLI
-        if: runner.os == 'macOS'
+      - name: Build, test and package Unix CLI
+        if: runner.os == 'macOS' || runner.os == 'Linux'
         working-directory: source
         run: bash tools/build.sh --build-dir out/ci-cli --test --package
       # Smoke from the workspace root: outside source/, and not in a temp or home directory.
       - name: Smoke fresh Windows archive outside source
         if: runner.os == 'Windows'
         run: node .\source\tools\ci\package.cjs smoke source source\out\ci-cli\packages Windows-x86_64
-      - name: Smoke fresh macOS archive outside source
-        if: runner.os == 'macOS'
+      - name: Smoke fresh Unix archive outside source
+        if: runner.os == 'macOS' || runner.os == 'Linux'
         env:
           EXPECTED_PLATFORM: ${{ matrix.platform }}
         run: node source/tools/ci/package.cjs smoke source source/out/ci-cli/packages "$EXPECTED_PLATFORM"

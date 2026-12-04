@@ -929,6 +929,8 @@ bool Exec_SpawnDetached(Arena* arena, StrView program, const StrView* args,
 #if defined(__linux__)
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #endif
 #include <sys/wait.h>
 #include <time.h>
@@ -1158,6 +1160,78 @@ ExecArgvResult Exec_RunArgv(Arena* arena, StrView program, const StrView* args, 
   return res;
 }
 
+#if defined(__linux__) && defined(__NR_landlock_create_ruleset) && \
+    defined(__NR_landlock_add_rule) && defined(__NR_landlock_restrict_self)
+struct ClippiLandlockRulesetAttr {
+  u64 HandledAccessFs;
+  u64 HandledAccessNet;
+};
+
+struct ClippiLandlockPathBeneathAttr {
+  u64 AllowedAccess;
+  i32 ParentFd;
+} __attribute__((packed));
+
+static void Exec_AddLandlockPath(int rulesetFd, const char* path, u64 dirAccess,
+                                 u64 fileAccess) {
+  if (!path || !path[0]) return;
+  int fd = open(path, O_PATH | O_CLOEXEC);
+  if (fd < 0) return;
+  struct stat st = {};
+  if (fstat(fd, &st) == 0) {
+    ClippiLandlockPathBeneathAttr rule = {};
+    rule.AllowedAccess = S_ISDIR(st.st_mode) ? dirAccess : fileAccess;
+    rule.ParentFd = fd;
+    (void)syscall(__NR_landlock_add_rule, rulesetFd, 1 /* PATH_BENEATH */,
+                  &rule, 0);
+  }
+  close(fd);
+}
+
+// Async-signal-safe: runs in the forked child before exec without allocating.
+static void Exec_ApplyLinuxLandlock(const char* const* writableRoots,
+                                    u32 writableRootCount, bool allowNetwork) {
+  long abi = syscall(__NR_landlock_create_ruleset, nullptr, 0, 1u);
+  if (abi < 1) return;
+
+  u64 writeFs = (1ull << 1) | (1ull << 4) | (1ull << 5) | (1ull << 6) |
+                (1ull << 7) | (1ull << 8) | (1ull << 9) | (1ull << 10) |
+                (1ull << 11) | (1ull << 12);
+  u64 fileFs = (1ull << 1);
+  if (abi >= 2) writeFs |= (1ull << 13);
+  if (abi >= 3) {
+    writeFs |= (1ull << 14);
+    fileFs |= (1ull << 14);
+  }
+
+  ClippiLandlockRulesetAttr attr = {};
+  attr.HandledAccessFs = writeFs;
+  size_t attrSize = sizeof(attr.HandledAccessFs);
+  if (abi >= 4 && !allowNetwork) {
+    attr.HandledAccessNet = (1ull << 0) | (1ull << 1);
+    attrSize = sizeof(attr);
+  }
+
+  int rulesetFd = (int)syscall(__NR_landlock_create_ruleset, &attr, attrSize, 0);
+  if (rulesetFd < 0) return;
+
+  static const char* const kDefaultWritable[] = {
+      "/tmp",      "/var/tmp", "/dev/null", "/dev/zero",
+      "/dev/full", "/dev/tty", "/dev/pts",  "/dev/shm",
+  };
+  for (u32 i = 0; i < (u32)(sizeof(kDefaultWritable) / sizeof(kDefaultWritable[0]));
+       i++) {
+    Exec_AddLandlockPath(rulesetFd, kDefaultWritable[i], writeFs, fileFs);
+  }
+  for (u32 i = 0; i < writableRootCount; i++) {
+    Exec_AddLandlockPath(rulesetFd, writableRoots[i], writeFs, fileFs);
+  }
+
+  (void)syscall(__NR_landlock_restrict_self, rulesetFd, 0);
+  close(rulesetFd);
+}
+#endif
+
 ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
                              volatile i32* abort, ExecChunkFn onData,
                              void* user, const ExecSandbox* sandbox) {
@@ -1178,6 +1252,24 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   if (sandboxed) {
     StrView profile = Exec_BuildMacOSSandboxProfile(arena, sandbox);
     sbpl = StrView_DupCStr(arena, profile);
+  }
+#elif defined(__linux__)
+  const char** writableRoots = nullptr;
+  u32 writableRootCount = 0;
+  bool allowNetwork = sandbox ? sandbox->AllowNetwork : false;
+  if (sandboxed) {
+    const char* tmp = getenv("TMPDIR");
+    u32 maxRoots = sandbox->WritableRootCount + (tmp && tmp[0] ? 1u : 0u);
+    if (maxRoots) {
+      writableRoots = ArenaPushArray(arena, const char*, maxRoots);
+      if (tmp && tmp[0]) writableRoots[writableRootCount++] = tmp;
+      for (u32 i = 0; i < sandbox->WritableRootCount; i++) {
+        if (sandbox->WritableRoots[i].Length) {
+          writableRoots[writableRootCount++] =
+              StrView_DupCStr(arena, sandbox->WritableRoots[i]);
+        }
+      }
+    }
   }
 #endif
 
@@ -1212,6 +1304,10 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
       prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
       struct rlimit rl = {0, 0};
       setrlimit(RLIMIT_CORE, &rl);
+#if defined(__NR_landlock_create_ruleset) && defined(__NR_landlock_add_rule) && \
+    defined(__NR_landlock_restrict_self)
+      Exec_ApplyLinuxLandlock(writableRoots, writableRootCount, allowNetwork);
+#endif
     }
 #endif
     execl("/bin/bash", "bash", "-lc", cmd, (char*)nullptr);
