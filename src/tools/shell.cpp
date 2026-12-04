@@ -427,8 +427,8 @@ static bool ShellDescribePermission(void* ctx, Arena* arena,
   StrView canonical =
       Shell_CanonicalPermissionCommand(arena, command, &autoAllow,
                                        &stableCanonical);
-#if !defined(_WIN32)
-  // macOS Seatbelt enforces filesystem and network boundaries at the kernel level.
+#if defined(__APPLE__)
+  // Seatbelt enforces filesystem and network boundaries at the kernel level.
   if (shell && shell->SandboxEnabled) autoAllow = true;
 #else
   (void)shell;

@@ -1,6 +1,6 @@
 #pragma once
-#if !defined(_WIN32) && !defined(__APPLE__)
-#error "Clippi supports only Windows and macOS."
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__)
+#error "Clippi supports only Windows, macOS, and Linux."
 #endif
 
 #include <stddef.h>

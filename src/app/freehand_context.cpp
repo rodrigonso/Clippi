@@ -526,7 +526,6 @@ bool ParseAndValidateContext(const FreehandContextExtension* state,
     }
   }
 
-  // Strict tool_call <-> tool pairing validation.
   Array<PendingCall> pending = Array_Make<PendingCall>(&scratch, 8);
   for (u32 i = 0; i < parsed.Count; i++) {
     Message& m = parsed.Data[i];

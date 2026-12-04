@@ -745,7 +745,7 @@ bool Fs_ForEachEntry(Arena* scratch, StrView dir, volatile i32* abort, StrBuf* e
 }
 
 struct FsListState {
-  Arena* Arena;
+  Arena* Mem;
   Array<FsEntry>* Entries;
   bool Overflow;
 };
@@ -757,7 +757,7 @@ static bool Fs_ListVisit(void* user, const FsEntry& entry) {
     return false;
   }
   FsEntry copy = entry;
-  copy.Name = StrView_Dup(state->Arena, entry.Name);
+  copy.Name = StrView_Dup(state->Mem, entry.Name);
   Array_Push(state->Entries, copy);
   return true;
 }

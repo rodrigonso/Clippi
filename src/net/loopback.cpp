@@ -42,8 +42,13 @@ int WaitReadable(LoopbackSocket s, u32 ms) {
 
 void SendAll(LoopbackSocket s, StrView data) {
   u32 sent = 0;
+#if defined(MSG_NOSIGNAL)
+  int flags = MSG_NOSIGNAL;
+#else
+  int flags = 0;
+#endif
   while (sent < data.Length) {
-    int n = (int)send((NativeSocket)s, data.Data + sent, (int)(data.Length - sent), 0);
+    int n = (int)send((NativeSocket)s, data.Data + sent, (int)(data.Length - sent), flags);
     if (n <= 0) return;
     sent += (u32)n;
   }
@@ -147,7 +152,9 @@ bool LoopbackServer_OpenPort(LoopbackServer* server, u16 port) {
   int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (s < 0) return false;
   int one = 1;
+#if defined(SO_NOSIGPIPE)
   setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
   // A fixed port is reused across attempts, so a previous attempt's TIME_WAIT must not block the bind.
   if (port) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 #endif
@@ -199,8 +206,10 @@ LoopbackWait LoopbackServer_Accept(LoopbackServer* server, Arena* arena,
 #else
     int accepted = accept((int)server->Socket, nullptr, nullptr);
     if (accepted < 0) continue;
+#if defined(SO_NOSIGPIPE)
     int one = 1;
     setsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
 #endif
     LoopbackSocket client = (LoopbackSocket)accepted;
     // Skipped connections must cost no arena memory, or a local process could exhaust the arena.

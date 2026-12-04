@@ -95,7 +95,6 @@ void TestMeterAndBatchFooter(Arena* arena) {
       meter,
       "[meter] turn 7 | context 42k/200k | total in 118k (cached 89k) out 14k | 2m14s"));
 
-  // Multi-tool batch: meter appears only on the last tool call.
   Message assistant = Message_AssistantEmpty(arena);
   Array_Push(&assistant.Content, Content_ToolCall(SVL("c1"), SVL("shell"), SVL("{\"command\":\"a\"}")));
   Array_Push(&assistant.Content, Content_ToolCall(SVL("c2"), SVL("shell"), SVL("{\"command\":\"b\"}")));
@@ -135,7 +134,6 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   app.SessionChanged(app.User, &session);
   CHECK(Contains(ext.ContextPath, "context.json"));
 
-  // Turn 1: user prompt -> assistant tool call -> tool runs without editing context.json.
   Array<Message> msgs = Array_Make<Message>(arena, 4);
   Array_Push(&msgs, Message_User(arena, SVL("original long user prompt")));
   CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.Hooks.User, arena, &msgs.Data[0])));
@@ -161,13 +159,11 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
       app.Hooks.User, arena, AgentTurnKind::Run, 0, &assistant1)));
 
-  // Snapshot must exist on disk before tool executes, with sig and without raw thinking.
   StrView snap1 = ReadText(arena, ext.ContextPath);
   CHECK(Contains(snap1, "\"sig\":\"s1\""));
   CHECK(!Contains(snap1, "encrypted_content"));
   CHECK(Contains(snap1, "original long user prompt"));
 
-  // No-op PrepareNextTurn preserves prompt cache (HasContext == false).
   Message tr1 = Message_ToolResult(arena, SVL("c1"), SVL("shell"), SVL("a.txt"), false);
   AgentTurnContext tc1 = {};
   tc1.Turn = AgentTurnKind::Run;
@@ -184,7 +180,6 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
       app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc1, &upd1)));
   CHECK(!upd1.HasContext);
 
-  // Turn 2: model edits context.json to shorten message 0 and keep assistant1 (with sig s1) + tool_call c2.
   Array<Message> msgs2 = tc1.Context;
   CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
       app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &msgs2)));
@@ -194,7 +189,6 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
       app.Hooks.User, arena, AgentTurnKind::Run, 0, &assistant2)));
 
-  // Write a real 1x1 PNG to test native image injection by path.
   static const byte kPng[] = {
       0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
       0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
@@ -242,28 +236,22 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
       app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc2, &upd2)));
   CHECK(upd2.HasContext);
   CHECK(upd2.Context.Count == 5);
-  // Message 0 has shortened text + base64-encoded PNG image loaded from shot.png.
   CHECK(upd2.Context.Data[0].Content.Count == 2);
   CHECK(StrView_EqCStr(upd2.Context.Data[0].Content.Data[0].Text, "short summary"));
   CHECK(upd2.Context.Data[0].Content.Data[1].Kind == ContentKind::Image);
   CHECK(StrView_EqCStr(upd2.Context.Data[0].Content.Data[1].ImageMimeType, "image/png"));
   StrView expectedB64 = Base64Encode(arena, kPng, sizeof(kPng));
   CHECK(StrView_Eq(upd2.Context.Data[0].Content.Data[1].ImageData, expectedB64));
-  // Message 1 reattached original Thinking + encrypted Signature via sig "s1".
   CHECK(upd2.Context.Data[1].Content.Count == 3);
   CHECK(upd2.Context.Data[1].Content.Data[0].Kind == ContentKind::Thinking);
   CHECK(Contains(upd2.Context.Data[1].Content.Data[0].Signature, "encrypted_content"));
   CHECK(StrView_EqCStr(upd2.Context.Data[1].Provider, "openai"));
-  // Message 2 has inline base64 image.
   CHECK(upd2.Context.Data[2].Content.Count == 2);
   CHECK(upd2.Context.Data[2].Content.Data[1].Kind == ContentKind::Image);
   CHECK(StrView_EqCStr(upd2.Context.Data[2].Content.Data[1].ImageData, "AAAA"));
-  // Message 4 is auto-appended tr2.
   CHECK(upd2.Context.Data[4].Kind == Role::ToolResult);
   CHECK(StrView_EqCStr(upd2.Context.Data[4].ToolCallId, "c2"));
 
-  // Multi-run persistence: Run 2 starts fresh (BeforeRun resets RunHasActiveContext)
-  // with durable context containing 5 old messages + 1 new user prompt.
   Message user2 = Message_User(arena, SVL("follow-up question"));
   Array<Message> run2Durable = Array_Make<Message>(arena, 6);
   for (u32 i = 0; i < tc2.Context.Count; i++) Array_Push(&run2Durable, tc2.Context.Data[i]);
@@ -276,7 +264,6 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   CHECK(StrView_EqCStr(run2Durable.Data[0].Content.Data[0].Text, "short summary"));
   CHECK(StrView_EqCStr(run2Durable.Data[5].Content.Data[0].Text, "follow-up question"));
 
-  // BeforeNavigation clears override.
   DurableId navTarget = {};
   CHECK(SessionResult_IsOk(
       app.Hooks.BeforeNavigation(app.Hooks.User, arena, &navTarget)));
@@ -321,7 +308,6 @@ void TestValidationRollback(Arena* arena) {
   Array_Push(&tc.Context, assistant);
   Array_Push(&tc.Context, tr);
 
-  // Case 1: Malformed JSON reverts and appends error notice to tool result.
   WriteText(arena, ext.ContextPath, SVL("{not json"));
   AgentNextTurnUpdate upd = {};
   CHECK(SessionResult_IsOk(
@@ -331,7 +317,6 @@ void TestValidationRollback(Arena* arena) {
   CHECK(Contains(upd.Context.Data[2].Content.Data[0].Text, "[context.json error:"));
   CHECK(Contains(ReadText(arena, ext.ContextPath), "\"role\":\"user\""));
 
-  // Case 2: Orphaned tool result is rejected.
   WriteText(arena, ext.ContextPath,
             SVL("[{\"role\":\"user\",\"content\":\"hi\"},"
                 "{\"role\":\"tool\",\"tool_call_id\":\"ghost\",\"content\":\"x\"}]"));
@@ -341,7 +326,6 @@ void TestValidationRollback(Arena* arena) {
   CHECK(upd.HasContext);
   CHECK(Contains(upd.Context.Data[2].Content.Data[0].Text, "orphaned"));
 
-  // Case 3: Dangling tool_call without result is rejected.
   WriteText(arena, ext.ContextPath,
             SVL("[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"x1\",\"name\":\"shell\",\"args\":{}}]},"
                 "{\"role\":\"user\",\"content\":\"next\"}]"));
@@ -351,7 +335,6 @@ void TestValidationRollback(Arena* arena) {
   CHECK(upd.HasContext);
   CHECK(Contains(upd.Context.Data[2].Content.Data[0].Text, "unpaired tool_call"));
 
-  // Case 4: Missing image path is rejected.
   WriteText(arena, ext.ContextPath,
             SVL("[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"path\":\"does_not_exist.png\"}]}]"));
   upd = {};
@@ -360,7 +343,6 @@ void TestValidationRollback(Arena* arena) {
   CHECK(upd.HasContext);
   CHECK(Contains(upd.Context.Data[2].Content.Data[0].Text, "cannot read image path"));
 
-  // --no-session temp path cleanup on Shutdown.
   AppSessionContext ephemeral = {};
   ephemeral.WorkingDirectory = dir;
   app.SessionChanged(app.User, &ephemeral);

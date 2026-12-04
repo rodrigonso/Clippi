@@ -1,10 +1,6 @@
 #pragma once
 #include "tui/linemodel.h"
 
-// Deliberate divergences from pi (docs/ARCHITECTURE.md): no OSC 8 links (Screen holds one scalar
-// per cell), no fence highlighting or LaTeX, no GFM alignment, wide list markers nest.
-
-// Nearest xterm-256 entries to pi's dark theme; Style has no 24-bit colour.
 struct MarkdownPalette {
   u8 Heading;
   u8 Code;

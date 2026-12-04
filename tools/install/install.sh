@@ -1,12 +1,12 @@
 #!/bin/sh
-# Installs or upgrades Clippi on macOS from GitHub Releases:
+# Installs or upgrades Clippi on macOS or Linux from GitHub Releases:
 #
 #   curl -fsSL https://raw.githubusercontent.com/rodrigonso/Clippi/main/tools/install/install.sh | sh
 #
 # Settings come from the environment:
 #   CLIPPI_INSTALL_VERSION  X.Y.Z to install (default: newest release)
 #   CLIPPI_INSTALL_DIR      install prefix (default: ~/.local/share/clippi)
-#   CLIPPI_INSTALL_ARCHIVE  local clippi-X.Y.Z-Darwin-<arch>.tar.gz with its
+#   CLIPPI_INSTALL_ARCHIVE  local clippi-X.Y.Z-<OS>-<arch>.tar.gz with its
 #                            .sha256 alongside, instead of downloading
 # The executable is linked as ~/.local/bin/clippi. Shell profiles are never
 # edited; a missing PATH entry is reported instead.
@@ -15,14 +15,15 @@ set -eu
 repo=rodrigonso/Clippi
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
 
-[ "$(uname -s)" = Darwin ] || fail "this installer supports macOS; use install.ps1 on Windows"
+os="$(uname -s)"
+case "$os" in Darwin|Linux) ;; *) fail "this installer supports macOS and Linux; use install.ps1 on Windows" ;; esac
 arch="$(uname -m)"
 # A shell running under Rosetta reports x86_64 on Apple Silicon.
-if [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
+if [ "$os" = Darwin ] && [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
   arch=arm64
 fi
-case "$arch" in arm64|x86_64) ;; *) fail "unsupported architecture: $arch" ;; esac
-platform="Darwin-$arch"
+case "$arch" in arm64|aarch64|x86_64) ;; *) fail "unsupported architecture: $arch" ;; esac
+platform="$os-$arch"
 
 install_dir="${CLIPPI_INSTALL_DIR:-$HOME/.local/share/clippi}"
 bin_dir="$HOME/.local/bin"
@@ -65,7 +66,11 @@ fi
 
 expected="$(awk -v name="$name" 'NF == 2 && $2 == name && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 { print $1 }' "$archive.sha256")"
 [ -n "$expected" ] || fail "invalid checksum file for $name"
-actual="$(shasum -a 256 "$archive" | awk '{ print $1 }')"
+if command -v sha256sum >/dev/null 2>&1; then
+  actual="$(sha256sum "$archive" | awk '{ print $1 }')"
+else
+  actual="$(shasum -a 256 "$archive" | awk '{ print $1 }')"
+fi
 [ "$actual" = "$expected" ] || fail "checksum mismatch for $name"
 
 tar -xzf "$archive" -C "$work"

@@ -34,8 +34,8 @@ usage: bash tools/build.sh [--core-only] [--examples] [--test] [--clean]
        [--install-prefix path] [--package] [--curl-archive path]
        [-- suite...]
 
-Requires macOS, CMake 3.28+, a C/C++23-capable toolchain and Make or Ninja.
-CLI builds use native SecureTransport. On Windows, use tools\build.ps1 instead.
+Requires macOS or Linux, CMake 3.28+, a C/C++23-capable toolchain and Make or Ninja.
+CLI builds use SecureTransport on macOS and OpenSSL on Linux. On Windows, use tools\build.ps1 instead.
 Core-only builds never fetch networking dependencies.
 CC, CXX, CPPFLAGS, CFLAGS, CXXFLAGS, LDFLAGS and JOBS are honored. CMake caches
 toolchain settings; use a new build directory when changing compilers.
@@ -55,7 +55,7 @@ case "$config" in
   *) fail "invalid build configuration: $config" ;;
 esac
 os="$(uname -s)"; arch="$(uname -m)"
-[[ "$os" == Darwin ]] || fail "this script supports only macOS; use tools\build.ps1 on Windows (host: $os)"
+[[ "$os" == Darwin || "$os" == Linux ]] || fail "this script supports only macOS and Linux; use tools\build.ps1 on Windows (host: $os)"
 if [[ -z "$build_dir" ]]; then
   if ((core)); then build_dir=out/core; else build_dir=build; fi
 fi
@@ -123,7 +123,12 @@ if [[ -n "$install_prefix" && "$target" != clippi_core ]]; then targets+=(clippi
 if ((core == 0)) && { ((package)) || [[ -n "$install_prefix" ]]; } && [[ "$target" != clippi ]]; then
   targets+=(clippi)
 fi
-jobs="${JOBS:-$(sysctl -n hw.ncpu)}"
+if [[ "$os" == Darwin ]]; then
+  default_jobs="$(sysctl -n hw.ncpu)"
+else
+  default_jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+fi
+jobs="${JOBS:-$default_jobs}"
 build_args=(--build "$build_dir" --config "$config" --parallel "$jobs")
 build_args+=(--target "${targets[@]}")
 ((clean == 0)) || build_args+=(--clean-first)

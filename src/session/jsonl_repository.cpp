@@ -577,7 +577,7 @@ SessionResult AppendBatch(void* context, SessionRecord* input, u32 count) {
 #if defined(_WIN32)
           _chsize_s(_fileno(handle->AppendFile), previousEnd);
 #else
-          (void)ftruncate(fileno(handle->AppendFile), (off_t)previousEnd);
+          if (ftruncate(fileno(handle->AppendFile), (off_t)previousEnd) != 0) {}
 #endif
         }
         handle->Faulted = true;

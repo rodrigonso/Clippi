@@ -289,7 +289,6 @@ void Tokenize(InlineCtx* ic, StrView s, Array<MdAtom>* atoms) {
       }
     }
 
-    // Image: pi renders only the alt text, unstyled.
     if (c == '!' && i + 1 < s.Length && s.Data[i + 1] == '[') {
       i32 rb = MatchDelimiter(s, i + 1, '[', ']');
       if (rb > 0 && (u32)rb + 1 < s.Length && s.Data[rb + 1] == '(') {
@@ -803,7 +802,6 @@ u32 SpansWidth(const Array<Span>* spans) {
 
 void RenderHeading(MdCtx* ctx, u32 level, StrView text) {
   FlushPendingBlank(ctx);
-  // pi strips the marker for h1/h2 and keeps a styled `### ` for h3-h6.
   u8 attr = (u8)(ATTR_BOLD | (level == 1 ? ATTR_UNDERLINE : ATTR_NONE));
   Style style = Recolour(ctx->Base, ctx->Color, ctx->Pal->Heading, attr);
   Array<Span> spans = Array_Make<Span>(ctx->A, 4);
@@ -825,7 +823,6 @@ void RenderCodeBlock(MdCtx* ctx, StrView info, const StrView* bodyLines, u32 bod
   Style body = Recolour(ctx->Base, ctx->Color, ctx->Pal->CodeBlock, ATTR_NONE);
   StrView indent = SVL("  ");
 
-  // pi always prints three backticks regardless of the source fence.
   Array<Span> open = Array_Make<Span>(ctx->A, 2);
   if (info.Length) {
     StrBuf fence = StrBuf_Make(ctx->A, info.Length + 4);
@@ -1119,7 +1116,6 @@ void RenderListItem(MdCtx* ctx, const Array<StrView>* lines, u32* index, const L
     StrBuf_AppendChar(&label, marker.Delim == ')' ? ')' : '.');
     StrBuf_AppendChar(&label, ' ');
   } else {
-    // pi normalises every bullet character to "- ".
     StrBuf_AppendCStr(&label, "- ");
   }
   if (marker.Task) StrBuf_AppendCStr(&label, marker.Checked ? "[x] " : "[ ] ");
@@ -1299,7 +1295,6 @@ void RenderParagraph(MdCtx* ctx, const Array<StrView>* lines, u32* index) {
   }
 
   FlushPendingBlank(ctx);
-  // Each source line stays its own row, matching pi.
   StrBuf joined = StrBuf_Make(ctx->A, 128);
   for (u32 i = 0; i < collected.Count; i++) {
     StrView line = collected.Data[i];
@@ -1309,7 +1304,6 @@ void RenderParagraph(MdCtx* ctx, const Array<StrView>* lines, u32* index) {
     StrBuf_Append(&joined, TrimAscii(line));
   }
   RenderParagraphText(ctx, StrBuf_View(&joined));
-  // pi omits the trailing blank when a list follows.
   ctx->PendingBlank = !(*index < lines->Count && StartsNewBlock(lines, *index) &&
                         [&] {
                           ListMarker marker;
@@ -1483,7 +1477,6 @@ StrView TrimPartialClosingFence(StrView md) {
   return Slice(md, 0, cut);
 }
 
-// pi normalises tabs to three spaces before tokenizing.
 StrView NormalizeTabs(Arena* a, StrView md) {
   bool hasTab = false;
   for (u32 i = 0; i < md.Length; i++)

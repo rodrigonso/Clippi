@@ -345,8 +345,10 @@ bool AppendToolList(const PromptContextOptions* options, StrBuf* prompt) {
 StrView RuntimeShellLabel() {
 #if defined(_WIN32)
   return SVL("Windows (PowerShell)");
-#else
+#elif defined(__APPLE__)
   return SVL("macOS (bash)");
+#else
+  return SVL("Linux (bash)");
 #endif
 }
 

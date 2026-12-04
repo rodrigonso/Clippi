@@ -1,9 +1,9 @@
 # Clippi agent rules
 
-A lightweight, native C++23 Freehand coding agent harness for Windows and macOS
-with no JavaScript runtime. Footprint and high model agency are the point:
-prefer the change that allocates less, copies less, and avoids unnecessary
-harness scaffolding.
+A lightweight, native C++23 Freehand coding agent harness for Windows, macOS,
+and Linux with no JavaScript runtime. Footprint and high model agency are the
+point: prefer the change that allocates less, copies less, and avoids
+unnecessary harness scaffolding.
 
 ## Commands
 
@@ -18,7 +18,8 @@ Build and test through the repo scripts. They are thin wrappers around CMake:
 .\build\clippi.exe -p "summarize README.md"       # run the built CLI
 ```
 
-Only Windows and macOS are supported. On macOS use `bash tools/build.sh --test`, or
+Windows, macOS, and Linux are supported. On macOS or Linux use
+`bash tools/build.sh --test`, or
 `bash tools/build.sh --core-only --examples --test` for the core SDK.
 Core-only builds default to `out/core`; use distinct build directories when
 sharing a checkout between operating systems. `-InstallPrefix` /
@@ -32,7 +33,7 @@ not replace history review, interactive qualification, or signing.
 
 Targets and sources are defined in the root `CMakeLists.txt`; pinned CLI
 dependency policy lives in `cmake/curl.cmake`. HTTPS uses native Schannel on
-Windows and SecureTransport on macOS. Suites are registered in `tests/suites.txt`
+Windows, SecureTransport on macOS, and system OpenSSL on Linux. Suites are registered in `tests/suites.txt`
 (`session`, `harness`, `tools`, `infra`, `prompt_context`,
 `freehand_context`, `memory`, ...). Run the narrowest suite that covers your
 change; use `.\tools\build.ps1 -Test` before declaring a change finished.

@@ -926,6 +926,10 @@ bool Exec_SpawnDetached(Arena* arena, StrView program, const StrView* args,
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#if defined(__linux__)
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#endif
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1169,11 +1173,13 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
 
   const char* cmd = StrView_DupCStr(arena, command);
   bool sandboxed = sandbox && sandbox->Enabled;
+#if defined(__APPLE__)
   const char* sbpl = nullptr;
   if (sandboxed) {
     StrView profile = Exec_BuildMacOSSandboxProfile(arena, sandbox);
     sbpl = StrView_DupCStr(arena, profile);
   }
+#endif
 
   pid_t pid = fork();
   if (pid < 0) {
@@ -1193,12 +1199,21 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
     dup2(fds[1], STDERR_FILENO);
     close(fds[0]);
     close(fds[1]);
+#if defined(__APPLE__)
     if (sandboxed && sbpl) {
       setenv("CLIPPI_SANDBOX", "1", 1);
       execl("/usr/bin/sandbox-exec", "sandbox-exec", "-p", sbpl, "/bin/bash",
             "-lc", cmd, (char*)nullptr);
       _exit(127);
     }
+#elif defined(__linux__)
+    if (sandboxed) {
+      setenv("CLIPPI_SANDBOX", "1", 1);
+      prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+      struct rlimit rl = {0, 0};
+      setrlimit(RLIMIT_CORE, &rl);
+    }
+#endif
     execl("/bin/bash", "bash", "-lc", cmd, (char*)nullptr);
     execl("/bin/sh", "sh", "-c", cmd, (char*)nullptr);
     _exit(127);

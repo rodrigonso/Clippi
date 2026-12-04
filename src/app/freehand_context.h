@@ -51,7 +51,6 @@ void FreehandContext_Init(FreehandContextExtension* state);
 
 AppExtension FreehandContext_Make(FreehandContextExtension* state);
 
-// Formats the one-line resource meter appended to the final tool result of each batch.
 StrView FreehandContext_FormatMeter(Arena* arena,
                                     const FreehandContextExtension* state,
                                     u64 nowMs);

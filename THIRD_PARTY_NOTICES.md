@@ -24,8 +24,8 @@ targets that old source revision.
 The build copies these notices from the exact hash-pinned dependency sources,
 not from a separate, potentially mismatched download.
 
-Schannel, SecureTransport, and the operating system's certificate stores are
-provided by Windows or macOS, not redistributed in the archives. Release
+Schannel, SecureTransport, OpenSSL, and the operating system's certificate stores
+are provided by Windows, macOS, or Linux, not redistributed in the archives. Release
 Windows binaries use the static Microsoft C runtime; building and distributing
 that runtime remains subject to the applicable Microsoft toolchain license.
 

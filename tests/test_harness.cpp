@@ -430,13 +430,6 @@ bool LimitPrompterAsk(void* user, Arena* arena, const AgentAskRequest* request,
   return true;
 }
 
-u32 CountKind(const Array<SessionRecord>* records, SessionRecordKind kind) {
-  u32 count = 0;
-  for (u32 i = 0; i < records->Count; i++)
-    if (records->Data[i].Kind == kind) count++;
-  return count;
-}
-
 bool AllNonRootAreMessages(const Array<SessionRecord>* records) {
   for (u32 i = 1; i < records->Count; i++)
     if (records->Data[i].Kind != SessionRecordKind::Message) return false;
@@ -499,6 +492,9 @@ void TallyEvent(WatchTally* tally, const AgentHarnessEvent* event) {
     case AgentHarnessEventKind::TransientRetryEnd: tally->RetryEnd++; break;
     case AgentHarnessEventKind::TransientQueueUpdate: tally->QueueUpdate++; break;
     case AgentHarnessEventKind::TransientCancelRequested: tally->CancelRequested++; break;
+    case AgentHarnessEventKind::TransientPermissionReviewStart:
+    case AgentHarnessEventKind::TransientPermissionReviewEnd:
+    case AgentHarnessEventKind::TransientEventsDropped: break;
   }
 }
 

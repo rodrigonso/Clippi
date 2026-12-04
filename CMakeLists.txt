@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.28)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" CLIPPI_VERSION LIMIT_COUNT 1)
 project(Clippi VERSION "${CLIPPI_VERSION}" LANGUAGES NONE)
-if(NOT CMAKE_HOST_SYSTEM_NAME MATCHES "^(Windows|Darwin)$" OR
-   NOT CMAKE_SYSTEM_NAME MATCHES "^(Windows|Darwin)$")
-  message(FATAL_ERROR "Clippi supports only Windows and macOS (host: ${CMAKE_HOST_SYSTEM_NAME}, target: ${CMAKE_SYSTEM_NAME}).")
+if(NOT CMAKE_HOST_SYSTEM_NAME MATCHES "^(Windows|Darwin|Linux)$" OR
+   NOT CMAKE_SYSTEM_NAME MATCHES "^(Windows|Darwin|Linux)$")
+  message(FATAL_ERROR "Clippi supports only Windows, macOS, and Linux (host: ${CMAKE_HOST_SYSTEM_NAME}, target: ${CMAKE_SYSTEM_NAME}).")
 endif()
 enable_language(C CXX)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS VERSION)

@@ -17,7 +17,6 @@ struct AgentToolGateDecision {
   bool Terminate;
 };
 
-// Model-visible; byte-for-byte parity with pi.
 constexpr StrView AGENT_TOOL_BLOCKED_FALLBACK = SVL("Tool execution was blocked");
 
 enum class AgentTurnKind : u8 { Run };

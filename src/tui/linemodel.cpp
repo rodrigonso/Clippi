@@ -500,7 +500,6 @@ void BuildThinking(LineModel* m, const Entry* entry) {
   WrapAndAppend(m, &logical);
 }
 
-// pi's token abbreviation: 842, 1.2k, 12k, 1.2M, 12M.
 void AppendTokenCount(StrBuf* out, u64 n) {
   if (n < 1000) {
     StrBuf_AppendU64(out, n);

@@ -24,7 +24,6 @@ struct HookSessionInfo {
   StrView SessionId;
   StrView WorkingDirectory;
   StrView TranscriptPath;
-  // Clippi's answer to pi's `ctx.hasUI`.
   bool Interactive;
 };
 

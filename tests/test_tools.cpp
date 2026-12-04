@@ -894,7 +894,6 @@ static void TestExecSandbox(Arena* arena) {
   StrView sbplNet = Exec_BuildMacOSSandboxProfile(arena, &net);
   CHECK(!StrView_Contains(sbplNet, "(deny network-outbound)"));
 
-  // Live sandboxed execution via ShellToolContext + AgentPermissionEngine.
   AgentPermissionEngine perms = {};
   AgentPermissionEngine_Init(&perms, AgentPermissionMode::Auto, SVL("."),
                              nullptr, {});
@@ -913,7 +912,6 @@ static void TestExecSandbox(Arena* arena) {
   CHECK(out.Content.Count == 1 &&
         StrView_Contains(out.Content.Data[0].Text, "sb=1"));
 
-  // Yolo mode bypasses the sandbox.
   AgentPermissionEngine_SetMode(&perms, AgentPermissionMode::Yolo);
   out = {};
   StrBuf_Clear(&err);
@@ -922,7 +920,7 @@ static void TestExecSandbox(Arena* arena) {
         !StrView_Contains(out.Content.Data[0].Text, "sb=1"));
   AgentPermissionEngine_Close(&perms);
 
-#if !defined(_WIN32)
+#if defined(__APPLE__)
   StrBuf baseDir = StrBuf_Make(arena, 96);
   StrBuf_AppendCStr(&baseDir, "/tmp/clippi-sb-test-");
   StrBuf_AppendU64(&baseDir, MonotonicMillis());

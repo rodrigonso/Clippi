@@ -69,7 +69,6 @@ struct Tool {
   StrView Name;
   StrView Label;
   StrView Description;
-  // pi's `promptSnippet` / `promptGuidelines`; prompt-visible parity text.
   StrView PromptSnippet;
   const StrView* PromptGuidelines;
   u32 PromptGuidelineCount;

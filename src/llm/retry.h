@@ -28,5 +28,4 @@ struct HttpRetryPolicy {
 
 HttpRetryPolicy HttpRetryPolicy_Default();
 
-// Port of pi's isRetryableAssistantError, with case-insensitive literal substrings in place of pi's regexes.
 bool IsRetryableError(StrView errorMessage);

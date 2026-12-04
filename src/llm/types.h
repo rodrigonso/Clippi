@@ -4,8 +4,7 @@
 #include "base/basics.h"
 #include "base/str.h"
 
-// Port of pi's packages/ai/src/types.ts. In a live session every StrView points into the
-// session content blob.
+// In a live session every StrView points into the session content blob.
 
 enum class Role : u8 { User, Assistant, ToolResult };
 
@@ -374,7 +373,6 @@ inline u32 ModelContextWindow_Format(char* buffer, u32 capacity,
   return length;
 }
 
-// Port of pi's AssistantMessageEvent, as a push callback instead of async iterators.
 enum class StreamEventKind : u8 {
   Start,
   TextStart,

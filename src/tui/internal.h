@@ -14,7 +14,6 @@ constexpr u64 kCopyNoticeMs = 1500;
 
 const u8 SELECTION_BG = 238;
 const u8 COPY_NOTICE_FG = 114;
-// Context bar fill escalates at pi's footer thresholds: past 70% and 90%.
 const u8 CONTEXT_FILL_FG = 250;
 const u8 CONTEXT_WARN_FG = 214;
 const u8 CONTEXT_FULL_FG = 196;
