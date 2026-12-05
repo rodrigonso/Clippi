@@ -1033,11 +1033,207 @@ static void TestExecSandbox(Arena* arena) {
 #endif
 }
 
+static StrView ExtractSessionId(StrView text) {
+  StrView prefix = SVL("session_id: ");
+  if (!StrView_StartsWith(text, prefix)) return {};
+  u32 start = prefix.Length;
+  u32 end = start;
+  while (end < text.Length && text.Data[end] != '\n' && text.Data[end] != '\r')
+    end++;
+  return StrView{text.Data + start, end - start};
+}
+
+static void TestPersistentShell(Arena* a) {
+  PersistentShellManager* mgr = PersistentShellManager_Create();
+  PersistentShellToolContext pctx = {mgr, nullptr};
+  Tool tool = PersistentShellTool(&pctx);
+
+  {
+    ToolResult out = {};
+    StrBuf err = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, SVL("{\"action\":\"list\"}"), &out, &err));
+    CHECK(out.Content.Count == 1);
+    CHECK(StrView_Contains(out.Content.Data[0].Text, "(no active sessions)"));
+  }
+
+  // Stateful interactive shell retains variables across writes.
+  {
+    ToolResult started = {};
+    StrBuf err = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, SVL("{\"action\":\"start\",\"wait_ms\":200}"),
+                  &started, &err));
+    CHECK(started.Content.Count == 1);
+    CHECK(StrView_Contains(started.Content.Data[0].Text, "status: running"));
+    StrView sid = ExtractSessionId(started.Content.Data[0].Text);
+    CHECK(sid.Length > 0);
+
+    StrBuf setArgs = StrBuf_Make(a, 128);
+    StrBuf_AppendCStr(&setArgs, "{\"action\":\"write\",\"session_id\":\"");
+    StrBuf_Append(&setArgs, sid);
+#if defined(_WIN32)
+    StrBuf_AppendCStr(&setArgs,
+                      "\",\"input\":\"$clippi_var = 'stateful42'\\n\",\"wait_ms\":500}");
+#else
+    StrBuf_AppendCStr(&setArgs,
+                      "\",\"input\":\"CLIPPI_VAR=stateful42\\n\",\"wait_ms\":500}");
+#endif
+    ToolResult setOut = {};
+    StrBuf setErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&setArgs), &setOut, &setErr));
+
+    StrBuf echoArgs = StrBuf_Make(a, 128);
+    StrBuf_AppendCStr(&echoArgs, "{\"action\":\"write\",\"session_id\":\"");
+    StrBuf_Append(&echoArgs, sid);
+#if defined(_WIN32)
+    StrBuf_AppendCStr(&echoArgs,
+                      "\",\"input\":\"Write-Output $clippi_var\\n\",\"wait_ms\":3000}");
+#else
+    StrBuf_AppendCStr(&echoArgs,
+                      "\",\"input\":\"echo $CLIPPI_VAR\\n\",\"wait_ms\":3000}");
+#endif
+    ToolResult echoOut = {};
+    StrBuf echoErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&echoArgs), &echoOut, &echoErr));
+    CHECK(echoOut.Content.Count == 1);
+    CHECK(StrView_Contains(echoOut.Content.Data[0].Text, "stateful42"));
+
+    StrBuf killArgs = StrBuf_Make(a, 64);
+    StrBuf_AppendCStr(&killArgs, "{\"action\":\"kill\",\"session_id\":\"");
+    StrBuf_Append(&killArgs, sid);
+    StrBuf_AppendCStr(&killArgs, "\"}");
+    ToolResult killOut = {};
+    StrBuf killErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&killArgs), &killOut, &killErr));
+    CHECK(killOut.Content.Count == 1);
+    CHECK(StrView_Contains(killOut.Content.Data[0].Text, "status: killed"));
+  }
+
+  // Background command: returns running, lists active, read collects exit + auto-reaps.
+  {
+    ToolResult bg = {};
+    StrBuf bgErr = StrBuf_Make(a, 128);
+#if defined(_WIN32)
+    StrView bgStart = SVL(
+        "{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 400; "
+        "Write-Output bg_done\",\"wait_ms\":50}");
+#else
+    StrView bgStart = SVL(
+        "{\"action\":\"start\",\"command\":\"sleep 0.4; echo bg_done\","
+        "\"wait_ms\":50}");
+#endif
+    CHECK(RunTool(tool, a, bgStart, &bg, &bgErr));
+    CHECK(bg.Content.Count == 1);
+    CHECK(StrView_Contains(bg.Content.Data[0].Text, "status: running"));
+    StrView sid = ExtractSessionId(bg.Content.Data[0].Text);
+    CHECK(sid.Length > 0);
+
+    ToolResult listed = {};
+    StrBuf listErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, SVL("{\"action\":\"list\"}"), &listed, &listErr));
+    CHECK(listed.Content.Count == 1);
+    CHECK(StrView_Contains(listed.Content.Data[0].Text, StrView_DupCStr(a, sid)));
+
+    StrBuf readArgs = StrBuf_Make(a, 96);
+    StrBuf_AppendCStr(&readArgs, "{\"action\":\"read\",\"session_id\":\"");
+    StrBuf_Append(&readArgs, sid);
+    StrBuf_AppendCStr(&readArgs, "\",\"wait_ms\":5000}");
+    bool sawDone = false;
+    bool sawExited = false;
+    for (u32 i = 0; i < 10 && !sawExited; i++) {
+      ToolResult rd = {};
+      StrBuf rdErr = StrBuf_Make(a, 128);
+      CHECK(RunTool(tool, a, StrBuf_View(&readArgs), &rd, &rdErr));
+      CHECK(rd.Content.Count == 1);
+      if (StrView_Contains(rd.Content.Data[0].Text, "bg_done")) sawDone = true;
+      if (StrView_Contains(rd.Content.Data[0].Text, "status: exited (code 0)"))
+        sawExited = true;
+    }
+    CHECK_ALL(sawDone, sawExited);
+
+    ToolResult after = {};
+    StrBuf afterErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, SVL("{\"action\":\"list\"}"), &after, &afterErr));
+    CHECK(after.Content.Count == 1);
+    CHECK(StrView_Contains(after.Content.Data[0].Text, "(no active sessions)"));
+  }
+
+  // close_stdin sends EOF to a command reading stdin.
+  {
+    ToolResult st = {};
+    StrBuf stErr = StrBuf_Make(a, 128);
+#if defined(_WIN32)
+    StrView eofStart = SVL(
+        "{\"action\":\"start\",\"command\":\"$t = [Console]::In.ReadToEnd(); "
+        "Write-Output ('got:' + $t.Trim())\",\"wait_ms\":100}");
+#else
+    StrView eofStart = SVL(
+        "{\"action\":\"start\",\"command\":\"read line; echo got:$line\","
+        "\"wait_ms\":100}");
+#endif
+    CHECK(RunTool(tool, a, eofStart, &st, &stErr));
+    StrView sid = ExtractSessionId(st.Content.Data[0].Text);
+    CHECK(sid.Length > 0);
+
+    StrBuf wrArgs = StrBuf_Make(a, 128);
+    StrBuf_AppendCStr(&wrArgs, "{\"action\":\"write\",\"session_id\":\"");
+    StrBuf_Append(&wrArgs, sid);
+    StrBuf_AppendCStr(
+        &wrArgs, "\",\"input\":\"hello_eof\\n\",\"close_stdin\":true,\"wait_ms\":5000}");
+    ToolResult wr = {};
+    StrBuf wrErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&wrArgs), &wr, &wrErr));
+    CHECK(wr.Content.Count == 1);
+    CHECK(StrView_Contains(wr.Content.Data[0].Text, "got:hello_eof"));
+  }
+
+  // Validation and KillAll cleanup.
+  {
+    ToolResult out = {};
+    StrBuf err = StrBuf_Make(a, 128);
+    CHECK(!RunTool(tool, a, SVL("{\"action\":\"read\",\"session_id\":\"ps-999\"}"),
+                   &out, &err));
+    CHECK(StrView_Contains(StrBuf_View(&err), "unknown"));
+
+    StrBuf err2 = StrBuf_Make(a, 128);
+    CHECK(!RunTool(tool, a, SVL("{\"action\":\"start\",\"wait_ms\":3600001}"),
+                   &out, &err2));
+
+    StrBuf err3 = StrBuf_Make(a, 128);
+    CHECK(!RunTool(tool, a, SVL("{\"action\":\"write\",\"session_id\":\"ps-1\"}"),
+                   &out, &err3));
+
+#if defined(_WIN32)
+    StrView sleepStart = SVL(
+        "{\"action\":\"start\",\"command\":\"Start-Sleep -Seconds 30\",\"wait_ms\":50}");
+#else
+    StrView sleepStart = SVL(
+        "{\"action\":\"start\",\"command\":\"sleep 30\",\"wait_ms\":50}");
+#endif
+    ToolResult s1 = {};
+    StrBuf e1 = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, sleepStart, &s1, &e1));
+    ToolResult s2 = {};
+    StrBuf e2 = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, sleepStart, &s2, &e2));
+
+    PersistentShellManager_KillAll(mgr);
+
+    ToolResult empty = {};
+    StrBuf emptyErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, SVL("{\"action\":\"list\"}"), &empty, &emptyErr));
+    CHECK(empty.Content.Count == 1);
+    CHECK(StrView_Contains(empty.Content.Data[0].Text, "(no active sessions)"));
+  }
+
+  PersistentShellManager_Destroy(mgr);
+}
+
 void TestTools() {
   Arena a = ArenaCreate();
   TestToolPermissions(&a);
   TestImageMime();
   TestShell(&a);
+  TestPersistentShell(&a);
   TestSpawnIsolation(&a);
   TestShellOverflow(&a);
   TestExecSandbox(&a);

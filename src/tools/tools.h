@@ -1,9 +1,11 @@
 #pragma once
 #include "agent/ask.h"
 #include "agent/tool.h"
+#include "app/extensions.h"
 
 struct ShellCaptureIo;
 struct AgentPermissionEngine;
+struct PersistentShellManager;
 
 // Re-read every call; mutate only while no tool runs (workers read it).
 struct ShellToolContext {
@@ -19,6 +21,18 @@ struct ShellToolContext {
 };
 
 Tool ShellTool(ShellToolContext* context = nullptr);
+
+struct PersistentShellToolContext {
+  PersistentShellManager* Manager;
+  const ShellToolContext* Shell;
+};
+
+PersistentShellManager* PersistentShellManager_Create();
+void PersistentShellManager_KillAll(PersistentShellManager* manager);
+void PersistentShellManager_Destroy(PersistentShellManager* manager);
+AppExtension PersistentShellExtension_Make(PersistentShellManager* manager);
+
+Tool PersistentShellTool(PersistentShellToolContext* context = nullptr);
 
 struct AskUserToolContext {
   AgentAskUser Ask;

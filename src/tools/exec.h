@@ -55,3 +55,16 @@ ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
 
 bool Exec_SpawnDetached(Arena* arena, StrView program, const StrView* args,
                         u32 argCount, StrView workingDirectory);
+
+struct ExecProcess;
+
+// Spawns a persistent shell with piped stdin and combined stdout/stderr.
+// Empty `command` launches a stateful shell reading commands from stdin.
+ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
+                               StrBuf* err);
+bool Exec_ProcessWrite(ExecProcess* proc, StrView data, volatile i32* abort);
+void Exec_ProcessCloseStdin(ExecProcess* proc);
+i32 Exec_ProcessRead(ExecProcess* proc, char* buf, u32 cap);
+void Exec_ProcessKill(ExecProcess* proc);
+i32 Exec_ProcessWait(ExecProcess* proc);
+void Exec_ProcessDestroy(ExecProcess* proc);

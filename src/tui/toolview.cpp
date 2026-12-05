@@ -180,6 +180,23 @@ void InitParsed(Arena* arena, Arena* scratch, ToolView* view, StrView name, StrV
     return;
   }
 
+  if (Eq(name, "persistent_shell")) {
+    view->Kind = ToolViewKind::Unknown;
+    view->Marker = SVL("$");
+    StrView action = Json_GetStr(args, "action");
+    AppendFlat(scratch, &view->Detail, action, TOOL_SUMMARY_MAX_BYTES);
+    StrView sid = Json_GetStr(args, "session_id");
+    StrView cmd = Json_GetStr(args, "command");
+    if (sid.Length) {
+      StrBuf_AppendChar(&view->Detail, ' ');
+      AppendFlat(scratch, &view->Detail, sid, TOOL_SUMMARY_MAX_BYTES);
+    } else if (cmd.Length) {
+      StrBuf_AppendChar(&view->Detail, ' ');
+      AppendFlat(scratch, &view->Detail, cmd, TOOL_SUMMARY_MAX_BYTES);
+    }
+    return;
+  }
+
   if (Eq(name, "ask_user")) {
     view->Kind = ToolViewKind::Ask;
     view->Marker = SVL("?");

@@ -85,6 +85,10 @@ struct AppExtensionsGuard {
   AppExtensions* Extensions;
   ~AppExtensionsGuard() { AppExtensions_Shutdown(Extensions); }
 };
+struct PersistentShellManagerGuard {
+  PersistentShellManager* Manager;
+  ~PersistentShellManagerGuard() { PersistentShellManager_Destroy(Manager); }
+};
 struct UpdateCheckGuard {
   UpdateCheck* Check;
   ~UpdateCheckGuard() { UpdateCheck_Stop(Check); }
@@ -577,9 +581,15 @@ int main(int argc, char** argv) {
 
   // Empty under `--no-session`: the tool falls back to the OS temp directory.
   ShellToolContext shellContext = {};
+  PersistentShellManager* persistentShell = PersistentShellManager_Create();
+  PersistentShellManagerGuard persistentShellGuard = {persistentShell};
+  PersistentShellToolContext persistentShellContext = {persistentShell,
+                                                       &shellContext};
   AskUserToolContext askContext = {};
   MemoryExtension memory = {};
-  Tool allTools[] = {ShellTool(&shellContext), AskUserTool(&askContext)};
+  Tool allTools[] = {ShellTool(&shellContext),
+                     PersistentShellTool(&persistentShellContext),
+                     AskUserTool(&askContext)};
   u32 allToolCount = sizeof(allTools) / sizeof(allTools[0]);
 
   ToolSelection toolSelection = {};
@@ -854,6 +864,8 @@ int main(int argc, char** argv) {
   }
   AppExtension extension = ShellDirectoryExtension_Make(
       &shellDirectory, &shellContext, memoryAvailable ? &memory : nullptr);
+  AppExtensions_Add(&extensions, &extension);
+  extension = PersistentShellExtension_Make(persistentShell);
   AppExtensions_Add(&extensions, &extension);
   extension = FreehandContext_Make(&freehandContext);
   AppExtensions_Add(&extensions, &extension);

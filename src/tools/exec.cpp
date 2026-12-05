@@ -920,6 +920,206 @@ bool Exec_SpawnDetached(Arena* arena, StrView program, const StrView* args,
   return true;
 }
 
+struct ExecProcess {
+  Arena Mem;
+  Mutex InLock;
+  HANDLE Process;
+  HANDLE Thread;
+  HANDLE Job;
+  HANDLE InWrite;
+  HANDLE OutRead;
+  wchar_t* TempScript;
+  bool InClosed;
+  bool Waited;
+  i32 ExitCode;
+};
+
+ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
+                               StrBuf* err) {
+  bool sandboxed = sandbox && sandbox->Enabled;
+  Arena mem = ArenaCreate((usize)16 << 10);
+
+  wchar_t* shellWide = Exec_ResolvePowerShell(&mem);
+  StrView shellPath = {};
+  if (!shellWide ||
+      !Win32_Utf8(&mem, shellWide, (u32)wcslen(shellWide), &shellPath)) {
+    if (err) StrBuf_AppendCStr(err, "failed to resolve PowerShell executable");
+    ArenaRelease(&mem);
+    return nullptr;
+  }
+
+  wchar_t* scriptWide = nullptr;
+  StrView scriptUtf8 = {};
+  if (command.Length) {
+    scriptWide = Exec_WritePowerShellTempScript(&mem, command, &scriptUtf8);
+    if (!scriptWide) {
+      if (err) StrBuf_AppendCStr(err, "failed to create temporary PowerShell script");
+      ArenaRelease(&mem);
+      return nullptr;
+    }
+  }
+
+  SECURITY_ATTRIBUTES sa = {};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE inRead = nullptr, inWrite = nullptr;
+  HANDLE outRead = nullptr, outWrite = nullptr;
+  ExecSpawnGuard spawning;
+  if (!CreatePipe(&inRead, &inWrite, &sa, 0) ||
+      !CreatePipe(&outRead, &outWrite, &sa, 0)) {
+    if (inRead) CloseHandle(inRead);
+    if (inWrite) CloseHandle(inWrite);
+    if (outRead) CloseHandle(outRead);
+    if (outWrite) CloseHandle(outWrite);
+    if (scriptWide) DeleteFileW(scriptWide);
+    if (err) StrBuf_AppendCStr(err, "failed to create pipes");
+    ArenaRelease(&mem);
+    return nullptr;
+  }
+  SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
+  SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+
+  StrBuf cmd = StrBuf_Make(&mem, shellPath.Length + scriptUtf8.Length + 128);
+  Exec_AppendWindowsArg(&cmd, shellPath);
+  if (scriptWide) {
+    StrBuf_AppendCStr(
+        &cmd, " -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ");
+    Exec_AppendWindowsArg(&cmd, scriptUtf8);
+  } else {
+    StrBuf_AppendCStr(
+        &cmd, " -NoLogo -NoProfile -ExecutionPolicy Bypass -Command -");
+  }
+
+  HANDLE job = Exec_CreateKillOnCloseJob(sandboxed);
+  if (!job) {
+    CloseHandle(inRead);
+    CloseHandle(inWrite);
+    CloseHandle(outRead);
+    CloseHandle(outWrite);
+    if (scriptWide) DeleteFileW(scriptWide);
+    if (err) StrBuf_AppendCStr(err, "failed to configure job object");
+    ArenaRelease(&mem);
+    return nullptr;
+  }
+
+  STARTUPINFOW si = {};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = inRead;
+  si.hStdOutput = outWrite;
+  si.hStdError = outWrite;
+
+  PROCESS_INFORMATION pinfo = {};
+  bool ok = Exec_StartProcess(shellPath, StrBuf_View(&cmd), &si, &pinfo, true,
+                              sandboxed);
+  CloseHandle(inRead);
+  CloseHandle(outWrite);
+  spawning.Release();
+  if (!ok) {
+    CloseHandle(job);
+    CloseHandle(inWrite);
+    CloseHandle(outRead);
+    if (scriptWide) DeleteFileW(scriptWide);
+    if (err) StrBuf_AppendCStr(err, "failed to start process");
+    ArenaRelease(&mem);
+    return nullptr;
+  }
+  if (!AssignProcessToJobObject(job, pinfo.hProcess) ||
+      ResumeThread(pinfo.hThread) == (DWORD)-1) {
+    TerminateProcess(pinfo.hProcess, 1);
+    CloseHandle(pinfo.hProcess);
+    CloseHandle(pinfo.hThread);
+    CloseHandle(job);
+    CloseHandle(inWrite);
+    CloseHandle(outRead);
+    if (scriptWide) DeleteFileW(scriptWide);
+    if (err) StrBuf_AppendCStr(err, "failed to start process in job object");
+    ArenaRelease(&mem);
+    return nullptr;
+  }
+
+  ExecProcess* proc = ArenaPushStruct(&mem, ExecProcess);
+  *proc = {};
+  proc->Mem = mem;
+  Mutex_Init(&proc->InLock);
+  proc->Process = pinfo.hProcess;
+  proc->Thread = pinfo.hThread;
+  proc->Job = job;
+  proc->InWrite = inWrite;
+  proc->OutRead = outRead;
+  proc->TempScript = scriptWide;
+  proc->ExitCode = -1;
+  return proc;
+}
+
+bool Exec_ProcessWrite(ExecProcess* proc, StrView data, volatile i32* abort) {
+  if (!proc) return false;
+  ScopedLock guard(&proc->InLock);
+  if (proc->InClosed || !proc->InWrite) return false;
+  for (u32 off = 0; off < data.Length;) {
+    if (abort && Atomic_LoadI32(abort)) return false;
+    DWORD written = 0;
+    if (!WriteFile(proc->InWrite, data.Data + off, data.Length - off, &written,
+                   nullptr) ||
+        written == 0) {
+      return false;
+    }
+    off += (u32)written;
+  }
+  return true;
+}
+
+void Exec_ProcessCloseStdin(ExecProcess* proc) {
+  if (!proc) return;
+  ScopedLock guard(&proc->InLock);
+  if (!proc->InClosed && proc->InWrite) {
+    CloseHandle(proc->InWrite);
+    proc->InWrite = nullptr;
+    proc->InClosed = true;
+  }
+}
+
+i32 Exec_ProcessRead(ExecProcess* proc, char* buf, u32 cap) {
+  if (!proc || !proc->OutRead || !buf || !cap) return -1;
+  DWORD read = 0;
+  BOOL ok = ReadFile(proc->OutRead, buf, (DWORD)cap, &read, nullptr);
+  if (ok && read > 0) return (i32)read;
+  if (!ok && GetLastError() == ERROR_BROKEN_PIPE) return 0;
+  return ok ? 0 : -1;
+}
+
+void Exec_ProcessKill(ExecProcess* proc) {
+  if (!proc) return;
+  Exec_ProcessCloseStdin(proc);
+  if (proc->Job) TerminateJobObject(proc->Job, 1);
+  if (proc->Process) TerminateProcess(proc->Process, 1);
+}
+
+i32 Exec_ProcessWait(ExecProcess* proc) {
+  if (!proc) return -1;
+  if (!proc->Waited && proc->Process) {
+    WaitForSingleObject(proc->Process, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(proc->Process, &code);
+    proc->ExitCode = (i32)code;
+    proc->Waited = true;
+  }
+  return proc->ExitCode;
+}
+
+void Exec_ProcessDestroy(ExecProcess* proc) {
+  if (!proc) return;
+  Exec_ProcessCloseStdin(proc);
+  if (proc->OutRead) CloseHandle(proc->OutRead);
+  if (proc->Process) CloseHandle(proc->Process);
+  if (proc->Thread) CloseHandle(proc->Thread);
+  if (proc->Job) CloseHandle(proc->Job);
+  if (proc->TempScript) DeleteFileW(proc->TempScript);
+  Mutex_Destroy(&proc->InLock);
+  Arena mem = proc->Mem;
+  ArenaRelease(&mem);
+}
+
 #else
 #include <poll.h>
 #include <errno.h>
@@ -1526,6 +1726,216 @@ bool Exec_SpawnDetached(Arena* arena, StrView program, const StrView* args,
   int status = 0;
   if (waitpid(pid, &status, 0) < 0) return false;
   return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+struct ExecProcess {
+  Arena Mem;
+  Mutex InLock;
+  pid_t Pid;
+  int InWrite;
+  int OutRead;
+  bool InClosed;
+  bool Waited;
+  i32 ExitCode;
+};
+
+ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
+                               StrBuf* err) {
+  Exec_IgnoreSigPipeOnce();
+  Arena mem = ArenaCreate((usize)16 << 10);
+
+  const char* cmd = command.Length ? StrView_DupCStr(&mem, command) : nullptr;
+  bool sandboxed = sandbox && sandbox->Enabled;
+#if defined(__APPLE__)
+  const char* sbpl = nullptr;
+  if (sandboxed) {
+    StrView profile = Exec_BuildMacOSSandboxProfile(&mem, sandbox);
+    sbpl = StrView_DupCStr(&mem, profile);
+  }
+#elif defined(__linux__)
+  const char** writableRoots = nullptr;
+  u32 writableRootCount = 0;
+  bool allowNetwork = sandbox ? sandbox->AllowNetwork : false;
+  if (sandboxed) {
+    const char* tmp = getenv("TMPDIR");
+    u32 maxRoots = sandbox->WritableRootCount + (tmp && tmp[0] ? 1u : 0u);
+    if (maxRoots) {
+      writableRoots = ArenaPushArray(&mem, const char*, maxRoots);
+      if (tmp && tmp[0]) writableRoots[writableRootCount++] = tmp;
+      for (u32 i = 0; i < sandbox->WritableRootCount; i++) {
+        if (sandbox->WritableRoots[i].Length) {
+          writableRoots[writableRootCount++] =
+              StrView_DupCStr(&mem, sandbox->WritableRoots[i]);
+        }
+      }
+    }
+  }
+#endif
+
+  int inPipe[2] = {-1, -1};
+  int outPipe[2] = {-1, -1};
+  ExecSpawnGuard spawning;
+  if (Exec_Pipe(inPipe) != 0) {
+    if (err) StrBuf_AppendCStr(err, "pipe failed");
+    ArenaRelease(&mem);
+    return nullptr;
+  }
+  if (Exec_Pipe(outPipe) != 0) {
+    close(inPipe[0]);
+    close(inPipe[1]);
+    if (err) StrBuf_AppendCStr(err, "pipe failed");
+    ArenaRelease(&mem);
+    return nullptr;
+  }
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(inPipe[0]);
+    close(inPipe[1]);
+    close(outPipe[0]);
+    close(outPipe[1]);
+    if (err) StrBuf_AppendCStr(err, "fork failed");
+    ArenaRelease(&mem);
+    return nullptr;
+  }
+  if (pid == 0) {
+    setpgid(0, 0);
+    dup2(inPipe[0], STDIN_FILENO);
+    dup2(outPipe[1], STDOUT_FILENO);
+    dup2(outPipe[1], STDERR_FILENO);
+    close(inPipe[0]);
+    close(inPipe[1]);
+    close(outPipe[0]);
+    close(outPipe[1]);
+#if defined(__APPLE__)
+    if (sandboxed && sbpl) {
+      setenv("CLIPPI_SANDBOX", "1", 1);
+      if (cmd) {
+        execl("/usr/bin/sandbox-exec", "sandbox-exec", "-p", sbpl, "/bin/bash",
+              "-lc", cmd, (char*)nullptr);
+      } else {
+        execl("/usr/bin/sandbox-exec", "sandbox-exec", "-p", sbpl, "/bin/bash",
+              "-l", (char*)nullptr);
+      }
+      _exit(127);
+    }
+#elif defined(__linux__)
+    if (sandboxed) {
+      setenv("CLIPPI_SANDBOX", "1", 1);
+      prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+      struct rlimit rl = {0, 0};
+      setrlimit(RLIMIT_CORE, &rl);
+#if defined(__NR_landlock_create_ruleset) && defined(__NR_landlock_add_rule) && \
+    defined(__NR_landlock_restrict_self)
+      Exec_ApplyLinuxLandlock(writableRoots, writableRootCount, allowNetwork);
+#endif
+    }
+#endif
+    if (cmd) {
+      execl("/bin/bash", "bash", "-lc", cmd, (char*)nullptr);
+      execl("/bin/sh", "sh", "-c", cmd, (char*)nullptr);
+    } else {
+      execl("/bin/bash", "bash", "-l", (char*)nullptr);
+      execl("/bin/sh", "sh", (char*)nullptr);
+    }
+    _exit(127);
+  }
+
+  close(inPipe[0]);
+  close(outPipe[1]);
+  spawning.Release();
+  setpgid(pid, pid);
+
+  int inFlags = fcntl(inPipe[1], F_GETFL, 0);
+  if (inFlags >= 0) fcntl(inPipe[1], F_SETFL, inFlags | O_NONBLOCK);
+
+  ExecProcess* proc = ArenaPushStruct(&mem, ExecProcess);
+  *proc = {};
+  proc->Mem = mem;
+  Mutex_Init(&proc->InLock);
+  proc->Pid = pid;
+  proc->InWrite = inPipe[1];
+  proc->OutRead = outPipe[0];
+  proc->ExitCode = -1;
+  return proc;
+}
+
+bool Exec_ProcessWrite(ExecProcess* proc, StrView data, volatile i32* abort) {
+  if (!proc) return false;
+  ScopedLock guard(&proc->InLock);
+  if (proc->InClosed || proc->InWrite < 0) return false;
+  for (u32 off = 0; off < data.Length;) {
+    if (abort && Atomic_LoadI32(abort)) return false;
+    ssize_t n = write(proc->InWrite, data.Data + off, data.Length - off);
+    if (n > 0) {
+      off += (u32)n;
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      struct pollfd p = {proc->InWrite, POLLOUT, 0};
+      int pr = poll(&p, 1, 50);
+      if (pr < 0 && errno != EINTR) return false;
+      if (pr > 0 && (p.revents & (POLLERR | POLLHUP | POLLNVAL))) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+void Exec_ProcessCloseStdin(ExecProcess* proc) {
+  if (!proc) return;
+  ScopedLock guard(&proc->InLock);
+  if (!proc->InClosed && proc->InWrite >= 0) {
+    close(proc->InWrite);
+    proc->InWrite = -1;
+    proc->InClosed = true;
+  }
+}
+
+i32 Exec_ProcessRead(ExecProcess* proc, char* buf, u32 cap) {
+  if (!proc || proc->OutRead < 0 || !buf || !cap) return -1;
+  for (;;) {
+    ssize_t n = read(proc->OutRead, buf, cap);
+    if (n > 0) return (i32)n;
+    if (n == 0) return 0;
+    if (errno == EINTR) continue;
+    return -1;
+  }
+}
+
+void Exec_ProcessKill(ExecProcess* proc) {
+  if (!proc) return;
+  Exec_ProcessCloseStdin(proc);
+  if (proc->Pid > 0) kill(-proc->Pid, SIGKILL);
+}
+
+i32 Exec_ProcessWait(ExecProcess* proc) {
+  if (!proc) return -1;
+  if (!proc->Waited && proc->Pid > 0) {
+    int status = 0;
+    for (;;) {
+      pid_t r = waitpid(proc->Pid, &status, 0);
+      if (r == proc->Pid) break;
+      if (r < 0 && errno == EINTR) continue;
+      proc->ExitCode = -1;
+      proc->Waited = true;
+      return proc->ExitCode;
+    }
+    proc->ExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    proc->Waited = true;
+  }
+  return proc->ExitCode;
+}
+
+void Exec_ProcessDestroy(ExecProcess* proc) {
+  if (!proc) return;
+  Exec_ProcessCloseStdin(proc);
+  if (proc->OutRead >= 0) close(proc->OutRead);
+  Mutex_Destroy(&proc->InLock);
+  Arena mem = proc->Mem;
+  ArenaRelease(&mem);
 }
 
 #endif

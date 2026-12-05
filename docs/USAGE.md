@@ -26,12 +26,16 @@ Set `CLIPPI_PRINT_MEM=1` to print peak RSS on exit. Honors `NO_COLOR`.
 
 ## Tools
 
-Built-in tools: `shell` and `ask_user`.
+Built-in tools: `shell`, `persistent_shell`, and `ask_user`.
 
 - **`shell`:** Runs PowerShell (Windows) or `/bin/bash -lc` (macOS/Linux).
   Keeps the tail up to **2,000 lines / 50 KiB**; overflow spills to
   `shell-<hex>.log` in the session artifact directory (or OS temp under
   `--no-session`). Optional `timeout_ms` per call (max 3,600,000 ms; no default timeout).
+- **`persistent_shell`:** Manages up to 8 long-lived piped shell sessions
+  across turns (`start`, `write`, `read`, `kill`, `list`) with a 256 KiB
+  background output ring buffer per session. Sessions are automatically
+  terminated on session switch and exit.
 - **`ask_user`:** Free-form or multiple-choice user prompt (runs alone; errors
   in non-interactive `-p` / `--mode json` runs).
 
