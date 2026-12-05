@@ -7,19 +7,6 @@ static StrView Trunc_Slice(StrView content, u32 start, u32 end) {
   return StrView{content.Data + start, end - start};
 }
 
-static u32 Trunc_HeadLineEnd(StrView content, u32 maxLines) {
-  if (maxLines == 0) return 0;
-
-  u32 lines = 0;
-  for (u32 i = 0; i < content.Length; i++) {
-    if (content.Data[i] == '\n') {
-      lines++;
-      if (lines == maxLines) return i + 1;
-    }
-  }
-  return content.Length;
-}
-
 static u32 Trunc_TailLineStart(StrView content, u32 totalLines, u32 maxLines) {
   if (maxLines == 0) return content.Length;
   if (totalLines <= maxLines) return 0;
@@ -37,29 +24,10 @@ static u32 Trunc_TailLineStart(StrView content, u32 totalLines, u32 maxLines) {
 
 static bool Trunc_IsUtf8Continuation(char c) { return ((u8)c & 0xC0) == 0x80; }
 
-// Providers reject invalid UTF-8; past 3 bytes the input was already invalid.
-static u32 Trunc_SnapBack(StrView content, u32 offset) {
-  if (offset >= content.Length) return offset;
-  u32 limit = offset > 3 ? offset - 3 : 0;
-  while (offset > limit && Trunc_IsUtf8Continuation(content.Data[offset])) offset--;
-  return offset;
-}
-
 static u32 Trunc_SnapForward(StrView content, u32 offset) {
   u32 limit = offset + 3 < content.Length ? offset + 3 : content.Length;
   while (offset < limit && Trunc_IsUtf8Continuation(content.Data[offset])) offset++;
   return offset;
-}
-
-static u32 Trunc_HeadByteEnd(StrView content, u32 end, u32 maxBytes) {
-  if (end <= maxBytes) return end;
-  if (maxBytes == 0) return 0;
-
-  u32 result = 0;
-  for (u32 i = 0; i < maxBytes; i++) {
-    if (content.Data[i] == '\n') result = i + 1;
-  }
-  return result ? result : Trunc_SnapBack(content, maxBytes);
 }
 
 static u32 Trunc_TailByteStart(StrView content, u32 start, u32 maxBytes) {
@@ -91,13 +59,6 @@ static TruncResult Trunc_MakeResult(Arena* arena, StrView content, u32 start, u3
 
   result.OutputLines = Trunc_CountLines(result.Content);
   return result;
-}
-
-TruncResult Trunc_Head(Arena* arena, StrView content, u32 maxLines, u32 maxBytes) {
-  u32 lineEnd = Trunc_HeadLineEnd(content, maxLines);
-  u32 byteEnd = Trunc_HeadByteEnd(content, lineEnd, maxBytes);
-  bool byBytes = byteEnd < lineEnd;
-  return Trunc_MakeResult(arena, content, 0, byteEnd, byBytes);
 }
 
 TruncResult Trunc_Tail(Arena* arena, StrView content, u32 maxLines, u32 maxBytes) {

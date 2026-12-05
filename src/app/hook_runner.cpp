@@ -16,7 +16,6 @@ struct HookQueueItem {
   u32 ToolNameLength;
 };
 
-// Too long is absent, not truncated: a consumer would act on half a path.
 void StoreField(char* destination, u32 capacity, u32* outLength, StrView value) {
   if (value.Length > capacity) {
     *outLength = 0;
@@ -61,7 +60,6 @@ struct HookRunner {
   bool StopRequested;
   bool Abandon;
   bool Busy;
-  // Separate from StopRequested so the terminal event still runs after stop.
   volatile i32 Abort;
 
   Thread Worker;
@@ -109,7 +107,6 @@ void HookRunner_BuildPayload(StrBuf* out, HookEvent event, const HookSessionInfo
 
 namespace {
 
-// Caller-owned snapshot: HookRunner_SetSession may rewrite runner->Session.
 void RunOne(HookRunner* runner, Arena* scratch, const HookQueueItem* item,
             const HookSessionInfo* session, volatile i32* abort) {
   StrView toolName = {item->ToolName, item->ToolNameLength};
@@ -126,9 +123,7 @@ void RunOne(HookRunner* runner, Arena* scratch, const HookQueueItem* item,
   HookRunner_BuildPayload(&payload, item->Event, session, &toolInfo);
   StrView payloadView = StrBuf_View(&payload);
 
-  // Output and exit code are ignored: a broken hook is not an agent failure.
   for (u32 i = 0; i < count; i++) {
-    // Also checked between commands, so an abandoned shutdown stops spawning.
     if (abort && Atomic_LoadI32(abort)) break;
     Exec_RunShellInput(scratch, commands[i]->Command, payloadView, commands[i]->TimeoutMs,
                        abort);
@@ -148,7 +143,6 @@ void RunHookWorker(void* user) {
     HookQueueItem item = runner->Items[runner->Head];
     runner->Head = (runner->Head + 1) % HOOK_QUEUE_CAPACITY;
     runner->Count--;
-    // By value: HookRunner_SetSession may rewrite the copy after unlock.
     HookSessionStorage session = runner->Session;
     runner->Busy = true;
     Mutex_Unlock(&runner->Lock);
@@ -172,8 +166,6 @@ HookRunner* HookRunner_Create(Arena* arena, const HookConfig* config,
   if (!arena || !config || !config->CommandCount) return nullptr;
 
   HookRunner* runner = ArenaPushStruct(arena, HookRunner);
-  // memset: the volatile Abort makes copy-assignment ill-formed and crashes
-  // MSVC.
   memset(runner, 0, sizeof(*runner));
   runner->Config = config;
   HookSession_Store(&runner->Session, session);
@@ -192,7 +184,6 @@ HookRunner* HookRunner_Create(Arena* arena, const HookConfig* config,
 void HookRunner_SetSession(HookRunner* runner, const HookSessionInfo* session) {
   if (!runner || !session) return;
 
-  // Copied under the lock so the worker never observes a half-updated identity.
   Mutex_Lock(&runner->Lock);
   HookSession_Store(&runner->Session, session);
   Mutex_Unlock(&runner->Lock);
@@ -200,7 +191,6 @@ void HookRunner_SetSession(HookRunner* runner, const HookSessionInfo* session) {
 
 void HookRunner_Dispatch(HookRunner* runner, HookEvent event, StrView toolName) {
   if (!runner || !runner->Started) return;
-  // Never truncate a tool name into a shorter prefix that could match the wrong hook.
   if (toolName.Length >= HOOK_TOOL_NAME_CAPACITY) return;
 
   HookQueueItem item = {};
@@ -232,7 +222,7 @@ void HookRunner_Shutdown(HookRunner* runner, HookEvent finalEvent) {
     bool idle = !runner->Count && !runner->Busy;
     if (!idle && MonotonicMillis() >= deadline) {
       runner->Abandon = true;
-      runner->Abort = 1;
+      Atomic_StoreI32(&runner->Abort, 1);
       idle = true;
     }
     Mutex_Unlock(&runner->Lock);
@@ -243,8 +233,7 @@ void HookRunner_Shutdown(HookRunner* runner, HookEvent finalEvent) {
   Thread_Join(&runner->Worker);
   runner->Started = false;
 
-  // Caller's thread, uncancelled: the one report consumers cannot do without.
-  runner->Abort = 0;
+  Atomic_StoreI32(&runner->Abort, 0);
   HookQueueItem terminal = {};
   terminal.Event = finalEvent;
   HookSessionInfo info = HookSession_View(&runner->Session);

@@ -4,7 +4,6 @@
 #include "tui/tui.h"
 #include "ui/ui.h"
 
-// Every function assumes the caller already holds `Tui::Lock` unless its name says otherwise.
 namespace TuiInternal {
 
 extern const char* kSpinner[10];
@@ -14,7 +13,6 @@ constexpr u64 kCopyNoticeMs = 1500;
 
 const u8 SELECTION_BG = 238;
 const u8 COPY_NOTICE_FG = 114;
-// Context bar fill escalates at pi's footer thresholds: past 70% and 90%.
 const u8 CONTEXT_FILL_FG = 250;
 const u8 CONTEXT_WARN_FG = 214;
 const u8 CONTEXT_FULL_FG = 196;
@@ -25,7 +23,6 @@ Style TuiSt(const Tui* t, u8 fg, u8 attr);
 void Wake(Tui* t);
 void WakeInput(Tui* t);
 
-// Each stops at `cap - 1` bytes and keeps the buffer NUL-terminated.
 void Put(char* buf, u32 cap, u32* len, const char* s);
 void PutView(char* buf, u32 cap, u32* len, StrView s);
 u32 PutViewCells(char* buf, u32 cap, u32* len, StrView s, u32 maxCells);
@@ -57,7 +54,6 @@ void ArmCopyNotice(Tui* t, StrView text);
 void AdvanceCopyNotice(Tui* t, u64 nowMs);
 
 TuiDisplayEvent* QueueDisplayEvent(Tui* t, TuiDisplayEventKind kind);
-// `startMs` is wall clock; 0 when no run is live.
 void ResetRunStats(Tui* t, u64 startMs);
 void SetDisplayPayload(TuiDisplayEvent* ev, StrView text);
 void QueueText(Tui* t, StrView text);
@@ -71,15 +67,12 @@ void ResetScrollbar(Tui* t);
 void ClearTranscriptSelection(Tui* t);
 void ResetCommandPalette(Tui* t);
 
-// Compact past this floor, then only once the arena doubles the live set measured
-// at the last compaction, so copying stays amortized at any scrollback cap.
 constexpr usize TUI_SESSION_COMPACT_FLOOR = (usize)2 << 20;
 
 void ClearSessionScopedStringsLocked(Tui* t);
 bool SessionArenaSwapSafeLocked(const Tui* t);
 void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
                              bool allowSwap);
-
 
 struct ModalComponentData {
   Tui* Controller;
@@ -97,7 +90,6 @@ void FinishModal(Tui* t, TuiModalResult result);
 void RequestStopLocked(Tui* t);
 void HandleSelectKey(Tui* t, const Key& k);
 void HandleTextKey(Tui* t, const Key& k);
-
 
 struct TranscriptSelection {
   u32 FirstRow;

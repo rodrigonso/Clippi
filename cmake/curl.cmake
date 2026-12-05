@@ -25,8 +25,10 @@ if(WIN32)
   set(CURL_USE_SCHANNEL ON CACHE BOOL "" FORCE)
 elseif(APPLE)
   set(CURL_USE_SECTRANSP ON CACHE BOOL "" FORCE)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(CURL_USE_OPENSSL ON CACHE BOOL "" FORCE)
 else()
-  message(FATAL_ERROR "Clippi requires native Windows or macOS TLS.")
+  message(FATAL_ERROR "Clippi requires Windows, macOS, or Linux TLS.")
 endif()
 
 clippi_pinned_url(curl_url curl "https://curl.se/download/curl-${curl_version}.tar.xz"

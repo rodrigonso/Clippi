@@ -135,7 +135,7 @@ void MoveFocus(UiContext* ui, i32 direction) {
   }
 }
 
-}  // namespace
+}
 
 UiEvent Ui_EventFromKey(const Key& key) {
   UiEvent event = {};

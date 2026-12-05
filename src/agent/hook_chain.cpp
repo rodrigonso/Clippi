@@ -67,10 +67,6 @@ SessionResult GetFollowUpMessages(void* user, Arena* arena,
   return Pipeline(user, &AgentHarnessHooks::GetFollowUpMessages, arena, outMessages);
 }
 
-SessionResult BeforeCompaction(void* user, Arena* arena, DurableId headId) {
-  return Pipeline(user, &AgentHarnessHooks::BeforeCompaction, arena, headId);
-}
-
 SessionResult BeforeNavigation(void* user, Arena* arena,
                                DurableId* ioTargetEntryId) {
   return Pipeline(user, &AgentHarnessHooks::BeforeNavigation, arena, ioTargetEntryId);
@@ -188,8 +184,6 @@ AgentHarnessHooks AgentHookChain_Compose(AgentHookChain* chain) {
     composed.GetSteeringMessages = GetSteeringMessages;
   if (AnyLink(chain, &AgentHarnessHooks::GetFollowUpMessages))
     composed.GetFollowUpMessages = GetFollowUpMessages;
-  if (AnyLink(chain, &AgentHarnessHooks::BeforeCompaction))
-    composed.BeforeCompaction = BeforeCompaction;
   if (AnyLink(chain, &AgentHarnessHooks::BeforeNavigation))
     composed.BeforeNavigation = BeforeNavigation;
   if (AnyLink(chain, &AgentHarnessHooks::AfterTurn)) composed.AfterTurn = AfterTurn;

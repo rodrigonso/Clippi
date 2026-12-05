@@ -114,7 +114,6 @@ void TestSubstitute(Arena* a) {
             SubIs(a, "${@:9}", "a b c", ""),
             SubIs(a, "${@:2:0}", "a b c", ""));
 
-  // Repeated placeholders exceeding the expansion cap return empty instead of trapping.
   StrBuf bigArg = StrBuf_Make(a, 65537);
   for (u32 i = 0; i < 65536; i++) StrBuf_AppendChar(&bigArg, 'a');
   StrBuf repeats = StrBuf_Make(a, 256);

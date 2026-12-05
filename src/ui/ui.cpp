@@ -59,7 +59,7 @@ u32 AddNode(UiContext* ui, UiNodeDesc desc, bool enter) {
   return index;
 }
 
-}  // namespace
+}
 
 void Ui_Init(UiContext* ui) {
   FFI(!ui);

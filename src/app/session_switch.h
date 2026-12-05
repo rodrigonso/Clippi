@@ -2,8 +2,6 @@
 
 #include "app/runtime.h"
 
-// RuntimeSwitchToLog moves everything together and rolls back on failure.
-
 enum class TrustChoice : u8 {
   TrustCurrent,
   TrustParent,
@@ -16,9 +14,9 @@ constexpr u32 TRUST_CHOICE_CAPACITY = 5;
 
 struct TrustDecision {
   bool Trusted;
-  bool Persist;  // false for the session-only choices
+  bool Persist;
   StrView DecisionPath;
-  StrView RemovePath;  // a parent-scoped decision supersedes any child entry
+  StrView RemovePath;
 };
 
 struct SessionOptionList {
@@ -27,7 +25,6 @@ struct SessionOptionList {
   u32 Count;
 };
 
-// Each out array must hold at least TRUST_CHOICE_CAPACITY entries.
 u32 BuildTrustChoices(Arena* arena, StrView parent, bool includeSessionOnly,
                       StrView* outOptions, TrustChoice* outChoices);
 TrustDecision ResolveTrustChoice(TrustChoice choice, StrView cwd, StrView parent);

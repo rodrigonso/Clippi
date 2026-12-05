@@ -6,7 +6,6 @@
 
 namespace {
 
-// Clippi identifies itself to the backend the way pi and the Codex CLI do.
 const StrView ORIGINATOR = SVL("clippi");
 
 u32 FindChar(StrView s, char c) {

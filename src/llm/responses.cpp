@@ -42,7 +42,6 @@ bool BuildResponsesHeaders(Arena* arena, ProviderAuth auth,
     headers[(*count)++] = HttpHeader{SVL("chatgpt-account-id"), auth.AccountId};
     headers[(*count)++] =
         HttpHeader{SVL("OpenAI-Beta"), SVL("responses=experimental")};
-    // The backend expects every request to name its client.
     headers[(*count)++] = HttpHeader{SVL("originator"), SVL("clippi")};
   }
   return true;

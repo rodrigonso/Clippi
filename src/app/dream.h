@@ -4,35 +4,17 @@
 #include "app/wiki.h"
 #include "session/repository.h"
 
-// Only a finished pass advances `.dream/state.json`; a failed one is retried.
-
-constexpr u32 DREAM_INBOX_MAX_BYTES = 2u << 20;
-constexpr u32 DREAM_MESSAGE_MAX_BYTES = 16u << 10;
-constexpr u32 DREAM_TOOL_RESULT_MAX_BYTES = 1500;
-constexpr u32 DREAM_TOOL_ARGS_MAX_BYTES = 400;
 constexpr u32 DREAM_SNAPSHOTS_KEPT = 3;
-constexpr u32 DREAM_LINT_FOLLOW_UPS = 2;
 constexpr u64 DREAM_RECHECK_MS = 7ull * 24 * 60 * 60 * 1000;
 constexpr u64 DREAM_FORGET_MS = 90ull * 24 * 60 * 60 * 1000;
 
 StrView Dream_ExpandPrompt(Arena* arena, StrView prompt, const WikiLocation* location);
 
-struct DreamDigest {
-  StrView Markdown;
-  u64 FirstSeq;
-  u64 LastSeq;
-  bool Truncated;
-};
-
-// Reasoning is never included.
-void Dream_RenderDigest(Arena* arena, const SessionRecord* records, u32 count,
-                        u64 afterSeq, StrView sessionId, StrView workingDirectory,
-                        u32 maxBytes, DreamDigest* out);
-
 struct DreamSessionState {
   StrView SessionId;
   StrView ProjectKey;
   StrView WorkingDirectory;
+  StrView TranscriptPath;
   u64 Seq;
   u64 SeenMs;
 };
@@ -42,7 +24,6 @@ struct DreamState {
   Array<DreamSessionState> Sessions;
 };
 
-// An unreadable file is an error so a pass never silently starts over.
 bool DreamState_Load(Arena* arena, StrView path, DreamState* out);
 bool DreamState_Save(Arena* arena, StrView path, const DreamState* state);
 
@@ -59,7 +40,6 @@ struct DreamRun {
   StrView ReviewerModel;
   AgentRetryPolicy Retry;
   AgentTurnLimitPolicy TurnLimit;
-  AgentCompactionPolicy Compaction;
   StrView SystemPrompt;
   AgentHarnessEventObserver Events;
   u64 NowMs;
@@ -75,11 +55,7 @@ struct DreamResult {
   StrView Message;
 };
 
-// Temporarily changes the process working directory. Results owned by `arena`.
 void Dream_Execute(Arena* arena, const DreamRun* run, DreamResult* out);
-
-// Only the dream lock holder writes progress.json, atomically, before
-// unlocking.
 
 enum class DreamPhase : u8 { Preparing, Dreaming, Finished };
 
@@ -108,12 +84,9 @@ enum class DreamWatchState : u8 {
 
 constexpr u64 DREAM_WATCH_START_TIMEOUT_MS = 20000;
 
-// Progress older than `sinceMs` is an earlier pass's; 0 follows the lock
-// holder.
 DreamWatchState Dream_WatchState(bool running, const DreamProgress* progress,
                                  u64 sinceMs, u64 nowMs);
 
-// Lock first, then progress, so a pass seen without the lock is seen finished.
 bool Dream_ReadProgress(Arena* arena, const WikiLocation* location, bool* running,
                         DreamProgress* out);
 
@@ -146,7 +119,6 @@ struct DreamStatus {
   bool HasLastDream;
   WikiJournalEntry LastDream;
   u32 PendingSessions;
-  u32 PendingNotes;
   u32 Snapshots;
 };
 

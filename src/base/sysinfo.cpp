@@ -8,13 +8,14 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-// psapi.h must follow windows.h
 #include <psapi.h>
 #include "base/win32_utf8.h"
 #else
 #include <limits.h>
+#if defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
+#endif
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -53,16 +54,34 @@ u64 NowMillis() {
 u64 PeakRssBytes() {
   struct rusage r;
   if (getrusage(RUSAGE_SELF, &r) != 0) return 0;
-  return (u64)r.ru_maxrss;  // bytes on macOS
+#if defined(__APPLE__)
+  return (u64)r.ru_maxrss;
+#else
+  u64 peak = (u64)r.ru_maxrss * 1024ull;
+  u64 cur = CurrentRssBytes();
+  return cur > peak ? cur : peak;
+#endif
 }
 
 u64 CurrentRssBytes() {
+#if defined(__APPLE__)
   mach_task_basic_info_data_t info = {};
   mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
   kern_return_t result =
       task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info,
                 &count);
   return result == KERN_SUCCESS ? (u64)info.resident_size : 0;
+#else
+  FILE* file = fopen("/proc/self/statm", "r");
+  if (!file) return 0;
+  unsigned long long sizePages = 0;
+  unsigned long long residentPages = 0;
+  int matched = fscanf(file, "%llu %llu", &sizePages, &residentPages);
+  fclose(file);
+  if (matched != 2) return 0;
+  long pageSize = sysconf(_SC_PAGESIZE);
+  return pageSize > 0 ? (u64)residentPages * (u64)pageSize : 0;
+#endif
 }
 #endif
 
@@ -174,7 +193,6 @@ StrView Sys_CurrentDir(Arena* a) {
   StrView utf8 = {};
   if (!Win32_Utf8(a, buf, length, &utf8)) return StrView{nullptr, 0};
   StrView trimmed = StripTrailingSep(utf8);
-  // Win32_Utf8 allocated the buffer, so terminating the trimmed view in place is safe.
   ((char*)trimmed.Data)[trimmed.Length] = 0;
   return trimmed;
 #else
@@ -196,7 +214,7 @@ StrView Sys_ExecutablePath(Arena* a) {
     Win32_Utf8(a, path, length, &result);
     break;
   }
-#else
+#elif defined(__APPLE__)
   uint32_t capacity = 512;
   char* path = ArenaPushArray(&scratch, char, capacity);
   int status = _NSGetExecutablePath(path, &capacity);
@@ -207,6 +225,21 @@ StrView Sys_ExecutablePath(Arena* a) {
   if (status == 0) {
     char* resolved = ArenaPushArray(&scratch, char, PATH_MAX);
     if (realpath(path, resolved)) result = DupCStr(a, SV(resolved));
+  }
+#else
+  for (u32 capacity = 512; capacity <= 32768; capacity *= 2) {
+    char* path = ArenaPushArray(&scratch, char, capacity);
+    ssize_t length = readlink("/proc/self/exe", path, capacity - 1);
+    if (length <= 0) break;
+    if ((u32)length >= capacity - 1) continue;
+    path[length] = '\0';
+    char* resolved = ArenaPushArray(&scratch, char, PATH_MAX);
+    if (realpath(path, resolved)) {
+      result = DupCStr(a, SV(resolved));
+    } else {
+      result = DupCStr(a, StrView{path, (u32)length});
+    }
+    break;
   }
 #endif
   ArenaRelease(&scratch);
@@ -301,7 +334,6 @@ StrView Git_CommonDirFromFile(StrView c) {
 
 namespace {
 
-// Stops at the first `.git`, so an unreadable `.git` file yields empty rather than an outer repository.
 StrView FindGitDir(Arena* a, StrView dir, StrView* workTree = nullptr) {
   StrView cur = StripTrailingSep(dir);
   for (u32 guard = 0; guard < 260 && cur.Length > 0; guard++) {

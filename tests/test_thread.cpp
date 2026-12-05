@@ -39,7 +39,6 @@ struct AtomicFlagWaiter {
   volatile i32 Observed;
 };
 
-// A cached read would spin forever and hang the join below.
 void AtomicFlagWorker(void* arg) {
   AtomicFlagWaiter* w = (AtomicFlagWaiter*)arg;
   while (Atomic_LoadI32(w->Flag) == 0) Sleep_Ms(1);
@@ -91,7 +90,7 @@ void TestMonotonicMicros() {
   u64 msElapsed = MonotonicMillis() - msStart;
   u64 usElapsed = (MonotonicMicros() - usStart) / 1000;
   u64 skew = msElapsed > usElapsed ? msElapsed - usElapsed : usElapsed - msElapsed;
-  CHECK(skew <= 25);  // GetTickCount64 can advance on a ~16 ms tick.
+  CHECK(skew <= 25);
 }
 
 }

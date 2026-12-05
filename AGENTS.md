@@ -1,8 +1,9 @@
 # Clippi agent rules
 
-A C++23 reimplementation of the core of [`earendil-works/pi`](https://github.com/earendil-works/pi)
-without a JavaScript runtime. Footprint is the point: prefer the change that
-allocates less and copies less.
+A lightweight, native C++23 Freehand coding agent harness for Windows, macOS,
+and Linux with no JavaScript runtime. Footprint and high model agency are the
+point: prefer the change that allocates less, copies less, and avoids
+unnecessary harness scaffolding.
 
 ## Commands
 
@@ -14,11 +15,15 @@ Build and test through the repo scripts. They are thin wrappers around CMake:
 .\tools\build.ps1 -Test -TestArgs session,tools    # build + run named suites
 .\tools\build.ps1 -Test                           # full offline sweep
 .\tools\build.ps1 -CoreOnly -Examples -Test        # no networking dependencies
+.\tools\build.ps1 -BuildDir out\asan -Sanitize address -Config RelWithDebInfo -Test
 .\build\clippi.exe -p "summarize README.md"       # run the built CLI
 ```
 
-Only Windows and macOS are supported. On macOS use `bash tools/build.sh --test`, or
-`bash tools/build.sh --core-only --examples --test` for the core SDK.
+Windows, macOS, and Linux are supported. On macOS or Linux use
+`bash tools/build.sh --test`,
+`bash tools/build.sh --core-only --examples --test` for the core SDK, or
+`bash tools/build.sh --build-dir out/asan --sanitize address --config RelWithDebInfo --test`
+(`--sanitize thread` for TSan on Unix).
 Core-only builds default to `out/core`; use distinct build directories when
 sharing a checkout between operating systems. `-InstallPrefix` /
 `--install-prefix` installs the SDK and enabled CLI; `-Package` / `--package`
@@ -30,11 +35,11 @@ SDK distributions. Release automation must create drafts only; native CI does
 not replace history review, interactive qualification, or signing.
 
 Targets and sources are defined in the root `CMakeLists.txt`; pinned CLI
-dependency policies live in `cmake/curl.cmake` and `cmake/pcre2.cmake`. HTTPS
-uses native Schannel on Windows and SecureTransport on macOS. Suites are
-registered in `tests/suites.txt` (`session`, `harness`, `compaction`,
-`tools`, `infra`, `prompt_context`, ...). Run the narrowest suite that covers
-your change; use `.\tools\build.ps1 -Test` before declaring a change finished.
+dependency policy lives in `cmake/curl.cmake`. HTTPS uses native Schannel on
+Windows, SecureTransport on macOS, and system OpenSSL on Linux. Suites are registered in `tests/suites.txt`
+(`session`, `harness`, `tools`, `infra`, `prompt_context`,
+`freehand_context`, `memory`, ...). Run the narrowest suite that covers your
+change; use `.\tools\build.ps1 -Test` before declaring a change finished.
 Network-tagged suites only run with `--all` and are not part of a normal pass.
 
 For ad-hoc scripts, `write` them to a temp file (e.g. the OS temp directory or
@@ -57,8 +62,8 @@ session switch.
 ## Code conventions
 
 - **No C++ standard library**, no exceptions, no RTTI. Only the C runtime and
-  platform/libcurl/PCRE2 C APIs. Builds run with `/GR- /EHs-c- /W4` and must stay
-  warning-clean.
+  platform/libcurl C APIs. Builds run with warnings as errors (`/GR- /EHs-c- /W4 /WX`
+  on MSVC; `-nostdinc++ -Wall -Wextra -Werror` on GCC/Clang) and must stay warning-clean.
 - Use the house types: `Arena` for all allocation, `Array<T>`, `StrView` /
   `StrBuf` for UTF-8 text. Fields are PascalCase; `FFI(cond)` is the fastfail.
 - Arenas are the memory model. A function that needs temporary space creates a
@@ -74,24 +79,33 @@ session switch.
   closers, no trailing labels. Tests carry intent in names and checks, not
   comments.
 
-## Behavioral parity with pi
+## Freehand harness design
 
 Prompt prose lives in `prompts/*.md`, embedded at build time as
 `PROMPT_<STEM>` (`prompts/prompt_text.h`); code fills in `{{placeholders}}`.
-Each tool's description, snippet, and guidelines stay with the tool. Prompt-visible strings
-(the default system prompt preamble, tool prompt snippets, guideline bullets,
-and the `<project_context>` framing) are aligned byte-for-byte with pi's
-`buildSystemPrompt`. Do not reword them casually; a reword is a parity change.
-The `<memory_wiki>` block is a deliberate divergence: it is appended only when
-memory is on, and with memory off the prompt must stay byte-identical.
+The agent exposes `shell` (PowerShell on Windows, `/bin/bash -lc` on
+macOS/Linux), `persistent_shell` (piped cross-turn sessions), and `ask_user`,
+keeping the system prompt short and unconstrained.
 
-The provider layer is a deliberate divergence: Clippi speaks only OpenAI's
-Responses API (`src/llm/responses*`), not pi's per-vendor protocols. A provider
-is a row in `src/app/provider_registry.cpp` pairing a `ProviderSpec` with a
-`ResponsesEndpoint`; adding a compatible vendor means adding a row, not writing
-wire code. A backend whose Responses surface differs (ChatGPT's Codex backend)
-gets a `ResponsesDialect` in the endpoint rather than a separate client.
-Thinking blocks *are* replayed, as opaque encrypted reasoning items
+`FreehandContextExtension` (`src/app/freehand_context.{h,cpp}`) appends a
+per-turn `[meter]` usage footer to the last tool result of each turn and
+materializes an editable `<session-id>/context.json` file that the agent can
+inspect, prune, or attach native images to via `shell` without breaking prompt
+caching when left unmodified.
+
+Shell execution (`src/tools/exec.cpp`) supports OS-level sandboxing via
+`ExecSandbox`: Seatbelt (`sandbox-exec` SBPL) on macOS restricting writes to
+`WritableRoots`, denying sensitive credential reads, and gating network;
+Landlock + `no_new_privs` on Linux; and hardened Job Objects (`UI_RESTRICTIONS`
++ `ACTIVE_PROCESS` + `KILL_ON_JOB_CLOSE`) with `CreateRestrictedToken` on
+Windows (`--permission-mode yolo` bypasses the sandbox).
+
+The provider layer speaks OpenAI's Responses API (`src/llm/responses*`). A
+provider is a row in `src/app/provider_registry.cpp` pairing a `ProviderSpec`
+with a `ResponsesEndpoint`; adding a compatible vendor means adding a row, not
+writing wire code. A backend whose Responses surface differs (ChatGPT's Codex
+backend) gets a `ResponsesDialect` in the endpoint rather than a separate
+client. Thinking blocks *are* replayed, as opaque encrypted reasoning items
 carried in `Content::Signature`, and `reasoning_effort` is passed through at
 full fidelity rather than clamped.
 
@@ -99,7 +113,8 @@ full fidelity rather than clamped.
 
 - Session logs: `~/.clippi/sessions/v2/<project-key>/<session-id>.jsonl`, with a
   `<session-id>.lock` sentinel that exists only while a writer holds it and a
-  `<session-id>/` directory for that session's other artifacts.
+  `<session-id>/` directory for that session's other artifacts (including
+  `context.json` and `shell-<hex>.log`).
 - Config: `~/.clippi/settings.json`, `auth.json`, `trust.json`, and
   `.clippi/hooks.json` per project. All config writes go through
   `ConfigFile_WriteAtomic`, which writes a sibling temp file and removes it on
@@ -107,10 +122,11 @@ full fidelity rather than clamped.
 - Model catalogs: `~/.clippi/models/<provider>.json` caches the last
   successful live listing. Create models through `ModelCache_CreateModel`, not
   `spec->CreateModel`, so they carry the cached context window and effort tiers.
-- Memory wikis: `~/.clippi/memory/<repo-key>/` with `pages/`, `journal.jsonl`,
-  and `.dream/`, keyed by the git common directory so every worktree of a
-  repository shares one. The journal is append-only and written by Clippi;
-  the agent's `write` and `edit` are refused there.
+- Cross-session memory: `~/.clippi/memory/<repo-key>/` with plain Markdown files
+  under `pages/` (`INDEX.md` capped at 4 KB is inlined into `<memory path="...">`
+  at session start), `journal.jsonl`, and `.dream/`, keyed by the git common
+  directory so every worktree shares one. `/dream` runs a minimal `shell`-only
+  agent over new session transcripts.
 - The `shell` tool spills output over the truncation limit to a randomly named
   file in the session's artifact directory (`shell-<hex>.log`) and reports the
   path in the tool result. That file is intentionally left for the user to

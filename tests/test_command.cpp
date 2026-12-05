@@ -167,34 +167,34 @@ bool PromptTemplate(void* user, const AppCommandUx* ux, StrView name,
 }
 
 void TestParse() {
-  CHECK_ALL(AppCommandSpec_Count() == 20,
+  CHECK_ALL(AppCommandSpec_Count() == 19,
             AppCommandSpec_At(AppCommandSpec_Count()) == nullptr,
             AppCommandSpec_At(0)->Kind == AppCommandKind::Auth,
             StrView_EqCStr(AppCommandSpec_At(0)->Name, "auth"),
             AppCommandSpec_At(0)->Alias.Length == 0,
             AppCommandSpec_At(0)->Arguments ==
                 AppCommandArgumentPolicy::None,
-            AppCommandSpec_At(12)->Kind == AppCommandKind::Permissions,
-            StrView_EqCStr(AppCommandSpec_At(12)->Name, "permissions"),
-            AppCommandSpec_At(12)->Arguments ==
+            AppCommandSpec_At(11)->Kind == AppCommandKind::Permissions,
+            StrView_EqCStr(AppCommandSpec_At(11)->Name, "permissions"),
+            AppCommandSpec_At(11)->Arguments ==
                 AppCommandArgumentPolicy::Optional,
-            AppCommandSpec_At(14)->Kind == AppCommandKind::Memory,
-            AppCommandSpec_At(15)->Kind == AppCommandKind::Dream,
-            AppCommandSpec_At(15)->Arguments == AppCommandArgumentPolicy::Optional,
-            AppCommandSpec_At(16)->Kind == AppCommandKind::Debug,
+            AppCommandSpec_At(13)->Kind == AppCommandKind::Memory,
+            AppCommandSpec_At(14)->Kind == AppCommandKind::Dream,
+            AppCommandSpec_At(14)->Arguments == AppCommandArgumentPolicy::Optional,
+            AppCommandSpec_At(15)->Kind == AppCommandKind::Debug,
+            AppCommandSpec_At(15)->Arguments ==
+                AppCommandArgumentPolicy::Optional,
+            AppCommandSpec_At(16)->Kind == AppCommandKind::Rounded,
+            StrView_EqCStr(AppCommandSpec_At(16)->Name, "rounded"),
             AppCommandSpec_At(16)->Arguments ==
                 AppCommandArgumentPolicy::Optional,
-            AppCommandSpec_At(17)->Kind == AppCommandKind::Rounded,
-            StrView_EqCStr(AppCommandSpec_At(17)->Name, "rounded"),
+            AppCommandSpec_At(17)->Kind == AppCommandKind::Skill,
+            StrView_EqCStr(AppCommandSpec_At(17)->Name, "skill"),
             AppCommandSpec_At(17)->Arguments ==
                 AppCommandArgumentPolicy::Optional,
-            AppCommandSpec_At(18)->Kind == AppCommandKind::Skill,
-            StrView_EqCStr(AppCommandSpec_At(18)->Name, "skill"),
-            AppCommandSpec_At(18)->Arguments ==
-                AppCommandArgumentPolicy::Optional,
-            AppCommandSpec_At(19)->Kind == AppCommandKind::Exit,
-            StrView_EqCStr(AppCommandSpec_At(19)->Alias, "quit"),
-            AppCommandSpec_At(19)->Description.Length != 0,
+            AppCommandSpec_At(18)->Kind == AppCommandKind::Exit,
+            StrView_EqCStr(AppCommandSpec_At(18)->Alias, "quit"),
+            AppCommandSpec_At(18)->Description.Length != 0,
             StrView_EqCStr(AppCommand_Usage(AppCommandKind::Resume),
                            "Usage: /resume [session-id]"),
             StrView_EqCStr(AppCommand_Usage(AppCommandKind::Debug),
@@ -207,7 +207,7 @@ void TestParse() {
             StrView_EqCStr(AppCommand_Usage(AppCommandKind::Skill),
                            "Usage: /skill:<name> [instructions]"),
             StrView_EqCStr(AppCommand_Usage(AppCommandKind::Memory),
-                           "Usage: /memory [lint|on|off|restore]"),
+                           "Usage: /memory [on|off|restore]"),
             StrView_EqCStr(AppCommand_Usage(AppCommandKind::Dream),
                            "Usage: /dream [watch]"),
             AppCommand_Usage(AppCommandKind::Unknown).Length == 0);
@@ -217,7 +217,7 @@ void TestParse() {
     const AppCommandSpec* spec = AppCommandSpec_At(i);
     if (spec->Kind == AppCommandKind::Permissions) permissionsIndex = i;
   }
-  CHECK_ALL(permissionsIndex == 12,
+  CHECK_ALL(permissionsIndex == 11,
             AppCommandSpec_At(permissionsIndex)->Alias.Length == 0,
             AppCommandSpec_At(permissionsIndex)->Arguments ==
                 AppCommandArgumentPolicy::Optional,
@@ -252,8 +252,6 @@ void TestParse() {
       {SVL("/tree"), AppCommandKind::Tree},
       {SVL("/checkout abc"), AppCommandKind::Checkout},
       {SVL("/fork"), AppCommandKind::Fork},
-      {SVL("/compact"), AppCommandKind::Compact},
-      {SVL("/compact keep the parser work"), AppCommandKind::Compact},
       {SVL("/trust"), AppCommandKind::Trust},
       {SVL("/permissions"), AppCommandKind::Permissions},
       {SVL("/permissions auto"), AppCommandKind::Permissions},
@@ -298,14 +296,6 @@ void TestParse() {
   AppCommand args = AppCommand_Parse(SVL(" /model \t claude-test \n"));
   CHECK_ALL(args.Kind == AppCommandKind::Model,
             StrView_EqCStr(args.Arguments, "claude-test"));
-
-  AppCommand compact = AppCommand_Parse(SVL("  /compact  focus on the parser \n"));
-  CHECK_ALL(compact.Kind == AppCommandKind::Compact,
-            StrView_EqCStr(compact.Arguments, "focus on the parser"));
-
-  AppCommand bareCompact = AppCommand_Parse(SVL("/compact"));
-  CHECK_ALL(bareCompact.Kind == AppCommandKind::Compact,
-            bareCompact.Arguments.Length == 0);
 }
 
 void TestDispatch() {

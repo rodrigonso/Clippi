@@ -7,11 +7,11 @@ enum class TextInputMode : u8 { Plain, Secret };
 struct LineEdit {
   Arena* Mem;
   StrBuf Text;
-  u32 Cursor;       // byte offset in [0, Text.Length]
-  u32 Anchor;       // selection anchor, or UINT32_MAX when inactive
+  u32 Cursor;
+  u32 Anchor;
   u16 DesiredCol;
   Array<StrView> History;
-  i32 HistPos;      // -1 = editing live buffer; else index into History
+  i32 HistPos;
   StrBuf Stash;
 };
 
@@ -24,7 +24,6 @@ struct LineEditLayout {
 };
 
 void LineEdit_Init(LineEdit* e, Arena* mem);
-// Copies every editor state field and deep-owns text/history in mem.
 void LineEdit_Clone(LineEdit* out, const LineEdit* source, Arena* mem);
 void LineEdit_Clear(LineEdit* e);
 
@@ -65,5 +64,4 @@ bool LineEdit_OnLastLine(const LineEdit* e);
 void LineEdit_HistoryPrev(LineEdit* e);
 void LineEdit_HistoryNext(LineEdit* e);
 
-// The returned text is arena-stable.
 StrView LineEdit_Submit(LineEdit* e);

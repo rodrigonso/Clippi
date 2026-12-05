@@ -392,7 +392,7 @@ void LayoutNode(UiContext* ui, u32 index, UiRect rect, UiRect parentClip) {
   ArenaRestore(&ui->FrameMem, allocationMark);
 }
 
-}  // namespace
+}
 
 UiRect Ui_Intersect(UiRect a, UiRect b) {
   i32 left = a.X > b.X ? a.X : b.X;

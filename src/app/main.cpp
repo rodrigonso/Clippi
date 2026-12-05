@@ -5,11 +5,13 @@
 
 #include "agent/harness.h"
 #include "app/auth_flow.h"
+#include "app/cli.h"
 #include "app/command.h"
 #include "app/commands.h"
 #include "app/config_paths.h"
 #include "app/dream.h"
 #include "app/event_pump.h"
+#include "app/freehand_context.h"
 #include "app/hook_extension.h"
 #include "app/memory.h"
 #include "app/model_cache.h"
@@ -37,7 +39,6 @@
 #include "tools/tools.h"
 #include "tools/tool_select.h"
 #include "tools/fs.h"
-#include "tools/filelock.h"
 #include "session/jsonl_repository.h"
 #include "session/memory_repository.h"
 
@@ -59,10 +60,74 @@ static void OnSigint(int) {
 }
 
 struct HarnessEventPump;
+struct ArenaGuard {
+  Arena* Mem;
+  ~ArenaGuard() { ArenaRelease(Mem); }
+};
+struct HttpGuard {
+  ~HttpGuard() { Http_GlobalShutdown(); }
+};
+struct SessionRepositoryGuard {
+  SessionRepository* Repo;
+  ~SessionRepositoryGuard() {
+    if (Repo && Repo->Close) Repo->Close(Repo->Ctx);
+  }
+};
 struct PromptContextLifetime {
   PromptContext* Context;
   ~PromptContextLifetime() { PromptContext_Release(Context); }
 };
+struct AgentHarnessGuard {
+  AgentHarness* Harness;
+  ~AgentHarnessGuard() { AgentHarness_Close(Harness); }
+};
+struct AppExtensionsGuard {
+  AppExtensions* Extensions;
+  ~AppExtensionsGuard() { AppExtensions_Shutdown(Extensions); }
+};
+struct PersistentShellManagerGuard {
+  PersistentShellManager* Manager;
+  ~PersistentShellManagerGuard() { PersistentShellManager_Destroy(Manager); }
+};
+struct UpdateCheckGuard {
+  UpdateCheck* Check;
+  ~UpdateCheckGuard() { UpdateCheck_Stop(Check); }
+};
+
+static bool ResolveModelAndProfile(Arena* arena, StrView agentDirectory,
+                                   const ProviderSpec* spec, StrView modelId,
+                                   ModelRequestProfile basePreference,
+                                   bool hasEffortOverride,
+                                   ModelEffort effortOverride,
+                                   bool warnUnsupported, Model* outModel,
+                                   ModelRequestProfile* outPreference,
+                                   ModelRequestProfile* outProfile) {
+  Model model = ModelCache_CreateModel(arena, agentDirectory, spec, modelId);
+  if (hasEffortOverride) basePreference.Effort = ModelEffort::None;
+  bool unsupported = false;
+  ModelRequestProfile preference = Model_NormalizeRequestPreference(
+      &model, basePreference, warnUnsupported ? &unsupported : nullptr);
+  ModelRequestProfile profile = Model_ResolveRequestProfile(&model, preference);
+  if (unsupported) {
+    fprintf(stderr,
+            "warning: saved effort/context preferences are unsupported by model "
+            "'%.*s'; using model defaults where needed\n",
+            (int)model.Id.Length, model.Id.Data);
+  }
+  if (hasEffortOverride) {
+    StrBuf effortError = StrBuf_Make(arena, 128);
+    if (!ApplyEffortOverride(&model, &preference, &profile, effortOverride,
+                             &effortError)) {
+      fprintf(stderr, "error: %.*s\n", (int)effortError.Length,
+              effortError.Data);
+      return false;
+    }
+  }
+  *outModel = model;
+  *outPreference = preference;
+  *outProfile = profile;
+  return true;
+}
 
 static void MaybeReportMem() {
   if (getenv("CLIPPI_PRINT_MEM")) {
@@ -71,7 +136,6 @@ static void MaybeReportMem() {
   }
 }
 
-// Owned by main so its refresh is joined before HTTP shuts down.
 static UpdateCheck g_updateCheck;
 
 static void StartUpdateCheck(InteractiveRuntime* rt, const AppCommandUx* ux) {
@@ -85,10 +149,14 @@ static void PrintHelp() {
       "Usage: clippi [options]\n"
       "       clippi upgrade [--version X.Y.Z]\n"
       "                    Install the newest (or given) release over this copy\n\n"
+      "  --provider <id>   Override the configured provider for this run only\n"
       "  -m <model>        Override the configured model for this run only\n"
+      "  --effort <none|low|medium|high|xhigh|max|ultra>\n"
+      "                    Override reasoning effort for this run only\n"
       "  --permission-mode <ask|auto|yolo>\n"
       "                    Override tool permissions for this run only\n"
-      "  -p <prompt>       Run a single prompt and exit (print mode)\n"
+      "  -p <prompt>       Run a single prompt and exit (print mode; '-' reads\n"
+      "                    stdin, '@path' reads a file)\n"
       "  --mode <text|json>\n"
       "                    Print-mode output: human text (default) or an\n"
       "                    NDJSON event stream on stdout. Requires -p\n"
@@ -120,10 +188,10 @@ static void PrintHelp() {
       "  --logout PROV     Remove stored credentials for a provider\n"
       "  --version         Print the version and exit\n"
       "  --help            Show this help\n\n"
-      "Auth: run `/auth` inside the TUI to sign in to OpenRouter or ChatGPT, or\n"
-     "set the OPENROUTER_API_KEY environment variable.\n"
+      "Auth: run `/auth` inside the TUI to sign in to OpenRouter, OpenAI, or\n"
+      "ChatGPT, or set OPENROUTER_API_KEY / OPENAI_API_KEY.\n"
       "Interactive commands: /session, /name, /sessions, /resume, /tree,\n"
-      "/checkout, /fork, /compact, /trust, /reload, /memory, /dream, /debug,\n"
+      "/checkout, /fork, /trust, /reload, /memory, /dream, /debug,\n"
       "/auth, /model, /permissions, /skill:<name>, /clear, /exit.\n");
 }
 
@@ -209,34 +277,13 @@ static void MaybeCompactTuiSession(InteractiveRuntime* rt, Tui* tui) {
   ArenaRelease(&snapshotMem);
 }
 
-// The provider has surely dropped its prompt cache, so the next request pays
-// for the whole prefix anyway: folding history now costs no cache hits, and the
-// dream gets the session while it is fresh.
-static void RunColdCacheWork(InteractiveRuntime* rt, Tui* tui, const AppCommandUx* ux) {
+static void RunColdCacheWork(InteractiveRuntime* rt, const AppCommandUx* ux) {
+  if (!rt->Memory || !rt->MemoryEnabled) return;
   Arena scratch = ArenaCreate((usize)1 << 20);
-  u32 minutes = RuntimeCacheIdleMinutes(rt);
-  bool compacted = false;
-  *Tui_Abort(tui) = 0;
-  SessionResult result = AgentHarness_CompactIdle(rt->Harness, &compacted);
-  if (!SessionResult_IsOk(result) && result.Status != SessionStatus::Cancelled) {
-    StrBuf message = StrBuf_Make(&scratch, result.Message.Length + 48);
-    StrBuf_AppendCStr(&message, "Idle compaction failed: ");
-    StrBuf_Append(&message, result.Message);
-    EmitCommandError(ux, StrBuf_View(&message));
-  } else if (compacted) {
-    StrBuf message = StrBuf_Make(&scratch, 128);
-    StrBuf_AppendCStr(&message, "Compacted older context after ");
-    StrBuf_AppendU64(&message, minutes);
-    StrBuf_AppendCStr(&message, minutes == 1 ? " minute" : " minutes");
-    StrBuf_AppendCStr(&message, " idle; the prompt cache had expired.");
-    EmitCommandNotice(ux, StrBuf_View(&message));
-  }
-  if (rt->Memory && rt->MemoryEnabled) {
-    if (Dream_SpawnBackground(&scratch, rt->WorkingDirectory))
-      EmitCommandNotice(ux, SVL("Dreaming in the background; /dream watch follows it."));
-    else
-      EmitCommandError(ux, SVL("Idle dreaming could not be started."));
-  }
+  if (Dream_SpawnBackground(&scratch, rt->WorkingDirectory))
+    EmitCommandNotice(ux, SVL("Dreaming in the background; /dream watch follows it."));
+  else
+    EmitCommandError(ux, SVL("Idle dreaming could not be started."));
   ArenaRelease(&scratch);
 }
 
@@ -307,7 +354,7 @@ static void RunTuiRepl(InteractiveRuntime* rt) {
     if (waited == TuiWaitResult::Stopped) break;
     if (waited == TuiWaitResult::Deadline) {
       coldDeadline = 0;
-      if (coldGeneration == rt->SessionGeneration) RunColdCacheWork(rt, &tui, &commandUx);
+      if (coldGeneration == rt->SessionGeneration) RunColdCacheWork(rt, &commandUx);
       continue;
     }
     if (submission.Kind == TuiSubmissionKind::PermissionMode) {
@@ -342,7 +389,7 @@ static void RunTuiRepl(InteractiveRuntime* rt) {
     bool authenticated = RuntimeCheckAuth(rt, &commandUx, true);
     bool cancelled = Tui_EndOperation(&tui);
     if (!authenticated || cancelled) continue;
-    *Tui_Abort(&tui) = 0;
+    Atomic_StoreI32(Tui_Abort(&tui), 0);
     if (!Tui_AcceptPrompt(&tui, submission.Text)) continue;
     SessionResult run = RunHarnessPrompt(rt->Harness, submission.Text);
     u32 idleMinutes = RuntimeCacheIdleMinutes(rt);
@@ -361,260 +408,57 @@ static void RunTuiRepl(InteractiveRuntime* rt) {
 
 int main(int argc, char** argv) {
   Arena arena = ArenaCreate((usize)2 << 30);
-  const char* modelOverride = nullptr;
-  AgentPermissionMode permissionModeOverride = AgentPermissionMode::Auto;
-  bool hasPermissionModeOverride = false;
-  const char* onePrompt = nullptr;
-  bool jsonMode = false;
-  const char* logoutProvider = nullptr;
-  const char* resumeSession = nullptr;
-  bool hasExplicitSystemPrompt = false;
-  StrView explicitSystemPrompt = {};
-  Array<StrView> explicitAppendPrompts = Array_Make<StrView>(&arena, 4);
-  ProjectTrustOverride trustOverride = ProjectTrustOverride::Unspecified;
-  bool noSession = false;
-  bool noContextFiles = false;
-  bool noSkills = false;
-  Array<StrView> explicitSkills = Array_Make<StrView>(&arena, 4);
-  bool noPromptTemplates = false;
-  Array<StrView> explicitPromptTemplates = Array_Make<StrView>(&arena, 4);
-  Array<StrView> toolAllow = {};
-  Array<StrView> toolExclude = {};
-  bool noTools = false;
-  bool continueSession = false;
-  bool hasMaxTurnsOverride = false;
-  u32 maxTurnsOverride = 0;
-  bool noMemory = false;
-  bool dream = false;
+  ArenaGuard arenaGuard = {&arena};
+  HttpGuard httpGuard;
 
-  if (argc > 1 && strcmp(argv[1], "upgrade") == 0) {
-    const char* version = nullptr;
-    if (argc == 4 && strcmp(argv[2], "--version") == 0) {
-      version = argv[3];
-    } else if (argc != 2) {
-      fprintf(stderr, "usage: clippi upgrade [--version X.Y.Z]\n");
-      ArenaRelease(&arena);
-      return 1;
-    }
-    int rc = RunUpgrade(&arena, version);
-    ArenaRelease(&arena);
-    return rc;
+  CliOptions cli = {};
+  StrBuf cliError = StrBuf_Make(&arena, 256);
+  CliParseStatus parsed = Cli_ParseArgs(&arena, argc, argv, &cli, &cliError);
+  if (parsed == CliParseStatus::Help) {
+    PrintHelp();
+    return 0;
   }
-
-  for (int i = 1; i < argc; i++) {
-    if (strcmp(argv[i], "-m") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: -m requires a model\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      modelOverride = argv[++i];
-    } else if (strcmp(argv[i], "--permission-mode") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr,
-                "error: --permission-mode requires ask, auto, or yolo\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      if (!AgentPermissionMode_Parse(SV(argv[++i]),
-                                     &permissionModeOverride)) {
-        fprintf(stderr,
-                "error: unknown permission mode '%s' (expected ask, auto, or "
-                "yolo)\n",
-                argv[i]);
-        ArenaRelease(&arena);
-        return 1;
-      }
-      hasPermissionModeOverride = true;
-    } else if (strcmp(argv[i], "-p") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: -p requires a prompt\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      onePrompt = argv[++i];
-    } else if (strcmp(argv[i], "--max-turns") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: --max-turns requires a count (0 for unlimited)\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      const char* value = argv[++i];
-      char* end = nullptr;
-      unsigned long parsed = strtoul(value, &end, 10);
-      if (!*value || !end || *end || parsed > 100000) {
-        fprintf(stderr,
-                "error: --max-turns expects a count from 0 to 100000, got '%s'\n",
-                value);
-        ArenaRelease(&arena);
-        return 1;
-      }
-      hasMaxTurnsOverride = true;
-      maxTurnsOverride = (u32)parsed;
-    } else if (strcmp(argv[i], "--mode") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: --mode requires text or json\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      const char* value = argv[++i];
-      if (strcmp(value, "json") == 0) {
-        jsonMode = true;
-      } else if (strcmp(value, "text") != 0) {
-        fprintf(stderr, "error: unknown mode '%s' (expected text or json)\n", value);
-        ArenaRelease(&arena);
-        return 1;
-      }
-    } else if (strcmp(argv[i], "--system-prompt") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: --system-prompt requires a value\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      hasExplicitSystemPrompt = true;
-      explicitSystemPrompt = SV(argv[++i]);
-    } else if (strcmp(argv[i], "--append-system-prompt") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: --append-system-prompt requires a value\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      Array_Push(&explicitAppendPrompts, SV(argv[++i]));
-    } else if (strcmp(argv[i], "-nc") == 0 ||
-               strcmp(argv[i], "--no-context-files") == 0) {
-      noContextFiles = true;
-    } else if (strcmp(argv[i], "--skill") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: --skill requires a path\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      Array_Push(&explicitSkills, SV(argv[++i]));
-    } else if (strcmp(argv[i], "--no-skills") == 0) {
-      noSkills = true;
-    } else if (strcmp(argv[i], "--prompt-template") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: --prompt-template requires a path\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      Array_Push(&explicitPromptTemplates, SV(argv[++i]));
-    } else if (strcmp(argv[i], "--no-prompt-templates") == 0) {
-      noPromptTemplates = true;
-    } else if (strcmp(argv[i], "-t") == 0 ||
-               strcmp(argv[i], "--tools") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: --tools requires a comma-separated list\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      ToolSelect_SplitNames(&arena, SV(argv[++i]), &toolAllow);
-    } else if (strcmp(argv[i], "-xt") == 0 ||
-               strcmp(argv[i], "--exclude-tools") == 0) {
-      if (i + 1 >= argc) {
-        fprintf(stderr,
-                "error: --exclude-tools requires a comma-separated list\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      ToolSelect_SplitNames(&arena, SV(argv[++i]), &toolExclude);
-    } else if (strcmp(argv[i], "-nt") == 0 ||
-               strcmp(argv[i], "--no-tools") == 0 ||
-               strcmp(argv[i], "-nbt") == 0 ||
-               strcmp(argv[i], "--no-builtin-tools") == 0) {
-      noTools = true;
-    } else if (strcmp(argv[i], "-a") == 0 ||
-               strcmp(argv[i], "--approve") == 0) {
-      if (trustOverride == ProjectTrustOverride::Untrusted) {
-        fprintf(stderr,
-                "error: choose only one of --approve or --no-approve\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      trustOverride = ProjectTrustOverride::Trusted;
-    } else if (strcmp(argv[i], "-na") == 0 ||
-               strcmp(argv[i], "--no-approve") == 0) {
-      if (trustOverride == ProjectTrustOverride::Trusted) {
-        fprintf(stderr,
-                "error: choose only one of --approve or --no-approve\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      trustOverride = ProjectTrustOverride::Untrusted;
-    } else if (strcmp(argv[i], "--no-session") == 0) {
-      noSession = true;
-    } else if (strcmp(argv[i], "--no-memory") == 0) {
-      noMemory = true;
-    } else if (strcmp(argv[i], "--dream") == 0) {
-      dream = true;
-    } else if (strcmp(argv[i], "-c") == 0 ||
-               strcmp(argv[i], "--continue") == 0) {
-      continueSession = true;
-    } else if ((strcmp(argv[i], "-r") == 0 ||
-                strcmp(argv[i], "--resume") == 0)) {
-      if (i + 1 >= argc) {
-        fprintf(stderr, "error: --resume requires a session ID\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-      resumeSession = argv[++i];
-    } else if (strcmp(argv[i], "--logout") == 0) {
-      if (i + 1 < argc && argv[i + 1][0] != '-') {
-        logoutProvider = argv[++i];
-      } else {
-        fprintf(stderr, "error: --logout requires a provider id\n");
-        ArenaRelease(&arena);
-        return 1;
-      }
-    } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-      PrintHelp();
-      ArenaRelease(&arena);
-      return 0;
-    } else if (strcmp(argv[i], "--version") == 0) {
-      printf("clippi %s\n", CLIPPI_VERSION);
-      ArenaRelease(&arena);
-      return 0;
-    } else {
-      fprintf(stderr, "error: unknown option '%s'\n", argv[i]);
-      ArenaRelease(&arena);
-      return 1;
-    }
+  if (parsed == CliParseStatus::Version) {
+    printf("clippi %s\n", CLIPPI_VERSION);
+    return 0;
   }
-
-  if ((continueSession && resumeSession) ||
-      (noSession && (continueSession || resumeSession))) {
-    fprintf(stderr,
-            "error: choose only one of --no-session, --continue, or --resume\n");
-    ArenaRelease(&arena);
+  if (parsed == CliParseStatus::Upgrade) {
+    return RunUpgrade(&arena, cli.UpgradeVersion);
+  }
+  if (parsed != CliParseStatus::Ok) {
+    fprintf(stderr, "%.*s\n", (int)cliError.Length, cliError.Data);
     return 1;
   }
 
-  if (jsonMode && !onePrompt) {
-    fprintf(stderr, "error: --mode json requires -p <prompt>\n");
-    ArenaRelease(&arena);
-    return 1;
+  StrView resolvedPrompt = {};
+  if (cli.OnePrompt) {
+    StrBuf promptInputError = StrBuf_Make(&arena, 160);
+    if (!ResolvePromptInput(&arena, SV(cli.OnePrompt), stdin, &resolvedPrompt,
+                            &promptInputError)) {
+      fprintf(stderr, "error: %.*s\n", (int)promptInputError.Length,
+              promptInputError.Data);
+      return 1;
+    }
   }
 
   StrView authPath = AuthStore_DefaultPath(&arena);
   StrView settingsPath = AppSettings_DefaultPath(&arena);
   signal(SIGINT, OnSigint);
 
-  if (logoutProvider) {
-    int rc = RunCommandLineLogout(&arena, authPath, logoutProvider);
-    ArenaRelease(&arena);
-    return rc;
-  }
+  if (cli.LogoutProvider)
+    return RunCommandLineLogout(&arena, authPath, cli.LogoutProvider);
 
   const char* noMemoryEnv = getenv("CLIPPI_NO_MEMORY");
   bool memoryAvailable =
-      !noMemory && !(noMemoryEnv && *noMemoryEnv && strcmp(noMemoryEnv, "0") != 0);
+      !cli.NoMemory &&
+      !(noMemoryEnv && *noMemoryEnv && strcmp(noMemoryEnv, "0") != 0);
   StrView memoryStore = Wiki_DefaultStore(&arena);
-  if (dream) {
-    if (!memoryAvailable || onePrompt || noSession || continueSession || resumeSession) {
+  if (cli.Dream) {
+    if (!memoryAvailable || cli.OnePrompt || cli.NoSession ||
+        cli.ContinueSession || cli.ResumeSession) {
       fprintf(stderr,
               "error: --dream runs on its own and needs memory; drop --no-memory, "
               "CLIPPI_NO_MEMORY, -p, --no-session, --continue, and --resume\n");
-      ArenaRelease(&arena);
       return 1;
     }
     EnableTerminal();
@@ -626,27 +470,36 @@ int main(int argc, char** argv) {
     dreamOptions.SettingsPath = settingsPath;
     dreamOptions.AuthPath = authPath;
     dreamOptions.TrustPath = ProjectTrust_DefaultPath(&arena);
-    dreamOptions.ModelOverride = modelOverride;
-    int rc = Dream_RunCommandLine(&arena, &dreamOptions);
-    ArenaRelease(&arena);
-    return rc;
+    dreamOptions.ModelOverride = cli.ModelOverride;
+    return Dream_RunCommandLine(&arena, &dreamOptions);
   }
 
   AppAuth appAuth = {};
   appAuth.Mem = &arena;
   appAuth.Path = authPath;
-  RuntimeSelection selected =
-      LoadRuntimeSelection(&arena, settingsPath, modelOverride);
+  bool unknownProvider = false;
+  RuntimeSelection selected = LoadRuntimeSelection(
+      &arena, settingsPath, cli.ModelOverride, cli.ProviderOverride,
+      &unknownProvider);
+  if (unknownProvider) {
+    fprintf(stderr, "error: unknown provider '%s' (available:",
+            cli.ProviderOverride);
+    for (u32 i = 0; i < ProviderRegistry_Count(); i++) {
+      const ProviderSpec* spec = ProviderRegistry_At(i);
+      fprintf(stderr, "%s%.*s", i ? ", " : " ", (int)spec->Id.Length,
+              spec->Id.Data);
+    }
+    fprintf(stderr, ")\n");
+    return 1;
+  }
   if (!selected.Spec || !selected.Spec->CreateProvider || !selected.Spec->CreateModel) {
     fprintf(stderr, "error: no usable built-in provider is registered\n");
-    Http_GlobalShutdown();
-    ArenaRelease(&arena);
     return 1;
   }
   AgentPermissionMode persistedPermissionMode = selected.Settings.PermissionMode;
-  if (hasPermissionModeOverride)
-    selected.Settings.PermissionMode = permissionModeOverride;
-  if ((onePrompt || !Term_IsInteractive()) &&
+  if (cli.HasPermissionModeOverride)
+    selected.Settings.PermissionMode = cli.PermissionModeOverride;
+  if ((cli.OnePrompt || !Term_IsInteractive()) &&
       selected.Settings.PermissionMode == AgentPermissionMode::Yolo &&
       !selected.Settings.YoloAcknowledged) {
     fprintf(stderr, "YOLO enabled: Clippi permission checks disabled\n");
@@ -655,14 +508,13 @@ int main(int argc, char** argv) {
   StrView workingDirectory = Sys_CurrentDir(&arena);
   if (!workingDirectory.Length) {
     fprintf(stderr, "error: could not determine the current working directory\n");
-    ArenaRelease(&arena);
     return 1;
   }
   StrView projectKey = SessionProjectKey(&arena, workingDirectory);
   MemoryRepository memoryRepository = {};
   JsonlRepository jsonlRepository = {};
   SessionRepository sessions = {};
-  if (noSession) {
+  if (cli.NoSession) {
     MemoryRepository_Init(&memoryRepository);
     sessions = MemoryRepository_AsRepository(&memoryRepository);
   } else {
@@ -670,14 +522,13 @@ int main(int argc, char** argv) {
     JsonlRepository_Init(&jsonlRepository, dataRoot);
     sessions = JsonlRepository_AsRepository(&jsonlRepository);
   }
+  SessionRepositoryGuard sessionsGuard = {&sessions};
 
   SessionInfo resolvedResume = {};
   DurableId resolvedResumeId = {};
-  if (resumeSession) {
-    if (!DurableId_Parse(SV(resumeSession), &resolvedResumeId)) {
+  if (cli.ResumeSession) {
+    if (!DurableId_Parse(SV(cli.ResumeSession), &resolvedResumeId)) {
       fprintf(stderr, "error: invalid session ID\n");
-      sessions.Close(sessions.Ctx);
-      ArenaRelease(&arena);
       return 1;
     }
     SessionResult resolved = sessions.Resolve(
@@ -685,8 +536,6 @@ int main(int argc, char** argv) {
     if (!SessionResult_IsOk(resolved)) {
       fprintf(stderr, "error: session startup failed: %.*s\n",
               (int)resolved.Message.Length, resolved.Message.Data);
-      sessions.Close(sessions.Ctx);
-      ArenaRelease(&arena);
       return 1;
     }
     if (!Fs_IsDir(resolvedResume.WorkingDirectory)) {
@@ -694,16 +543,12 @@ int main(int argc, char** argv) {
               "error: session working directory no longer exists: %.*s\n",
               (int)resolvedResume.WorkingDirectory.Length,
               resolvedResume.WorkingDirectory.Data);
-      sessions.Close(sessions.Ctx);
-      ArenaRelease(&arena);
       return 1;
     }
     if (!Sys_SetCurrentDir(resolvedResume.WorkingDirectory)) {
       fprintf(stderr, "error: could not enter session working directory: %.*s\n",
               (int)resolvedResume.WorkingDirectory.Length,
               resolvedResume.WorkingDirectory.Data);
-      sessions.Close(sessions.Ctx);
-      ArenaRelease(&arena);
       return 1;
     }
     workingDirectory =
@@ -714,46 +559,42 @@ int main(int argc, char** argv) {
   StrView trustPath = ProjectTrust_DefaultPath(&arena);
   bool projectTrusted = false;
   bool hasProjectResources = false;
-  bool trustInteractive = !onePrompt && Term_IsInteractive();
+  bool trustInteractive = !cli.OnePrompt && Term_IsInteractive();
   if (!ResolveStartupProjectTrust(
           &arena, trustPath, workingDirectory, selected.Settings.DefaultTrust,
-          trustOverride, trustInteractive, &projectTrusted,
+          cli.TrustOverride, trustInteractive, &projectTrusted,
           &hasProjectResources)) {
-    sessions.Close(sessions.Ctx);
-    ArenaRelease(&arena);
     return 1;
   }
 
-  Model model = ModelCache_CreateModel(&arena, agentDirectory, selected.Spec,
-                                       selected.ModelId);
-  bool unsupportedProfilePreference = false;
-  ModelRequestProfile preference = Model_NormalizeRequestPreference(
-      &model, selected.Settings.Profile, &unsupportedProfilePreference);
-  ModelRequestProfile profile = Model_ResolveRequestProfile(&model, preference);
-  if (unsupportedProfilePreference) {
-    fprintf(stderr,
-            "warning: saved effort/context preferences are unsupported by model "
-            "'%.*s'; using model defaults where needed\n",
-            (int)model.Id.Length, model.Id.Data);
+  Model model = {};
+  ModelRequestProfile preference = {};
+  ModelRequestProfile profile = {};
+  if (!ResolveModelAndProfile(&arena, agentDirectory, selected.Spec,
+                              selected.ModelId, selected.Settings.Profile,
+                              cli.HasEffortOverride, cli.EffortOverride, true,
+                              &model, &preference, &profile)) {
+    return 1;
   }
-  FileLock_Init();
-  // Empty under `--no-session`: the tool falls back to the OS temp directory.
+
   ShellToolContext shellContext = {};
+  PersistentShellManager* persistentShell = PersistentShellManager_Create();
+  PersistentShellManagerGuard persistentShellGuard = {persistentShell};
+  PersistentShellToolContext persistentShellContext = {persistentShell,
+                                                       &shellContext};
   AskUserToolContext askContext = {};
   MemoryExtension memory = {};
-  Tool allTools[] = {ReadTool(),  WriteTool(), EditTool(),
-                     LsTool(),    FindTool(),  GrepTool(),
-                     ShellTool(&shellContext), AskUserTool(&askContext),
-                     RememberTool(&memory)};
+  Tool allTools[] = {ShellTool(&shellContext),
+                     PersistentShellTool(&persistentShellContext),
+                     AskUserTool(&askContext)};
   u32 allToolCount = sizeof(allTools) / sizeof(allTools[0]);
-  if (!memoryAvailable || !selected.Settings.Memory) allToolCount--;
 
   ToolSelection toolSelection = {};
-  toolSelection.Allow = toolAllow.Data;
-  toolSelection.AllowCount = toolAllow.Count;
-  toolSelection.Exclude = toolExclude.Data;
-  toolSelection.ExcludeCount = toolExclude.Count;
-  toolSelection.NoTools = noTools;
+  toolSelection.Allow = cli.ToolAllow.Data;
+  toolSelection.AllowCount = cli.ToolAllow.Count;
+  toolSelection.Exclude = cli.ToolExclude.Data;
+  toolSelection.ExcludeCount = cli.ToolExclude.Count;
+  toolSelection.NoTools = cli.NoTools;
   Array<StrView> unknownTools = {};
   ToolSelect_UnknownNames(&arena, allTools, allToolCount, &toolSelection,
                           &unknownTools);
@@ -766,8 +607,13 @@ int main(int argc, char** argv) {
       fprintf(stderr, " %.*s", (int)allTools[i].Name.Length,
               allTools[i].Name.Data);
     fprintf(stderr, "\n");
-    ArenaRelease(&arena);
     return 1;
+  }
+  if (cli.OnePrompt) {
+    if (!cli.ToolExclude.Capacity) cli.ToolExclude = Array_Make<StrView>(&arena, 4);
+    Array_Push(&cli.ToolExclude, SVL("ask_user"));
+    toolSelection.Exclude = cli.ToolExclude.Data;
+    toolSelection.ExcludeCount = cli.ToolExclude.Count;
   }
   Tool tools[sizeof(allTools) / sizeof(allTools[0])];
   u32 toolCount =
@@ -778,20 +624,20 @@ int main(int argc, char** argv) {
   promptOptions.AgentDirectory = agentDirectory;
   promptOptions.Tools = tools;
   promptOptions.ToolCount = toolCount;
-  promptOptions.NoContextFiles = noContextFiles;
-  promptOptions.NoSkills = noSkills;
-  promptOptions.NoPromptTemplates = noPromptTemplates;
+  promptOptions.NoContextFiles = cli.NoContextFiles;
+  promptOptions.NoSkills = cli.NoSkills;
+  promptOptions.NoPromptTemplates = cli.NoPromptTemplates;
   promptOptions.ProjectTrusted = projectTrusted;
-  promptOptions.HasExplicitSystemPrompt = hasExplicitSystemPrompt;
-  promptOptions.ExplicitSystemPrompt = explicitSystemPrompt;
-  promptOptions.ExplicitAppendPrompts = explicitAppendPrompts.Data;
-  promptOptions.ExplicitAppendPromptCount = explicitAppendPrompts.Count;
-  promptOptions.SkillPaths = explicitSkills.Data;
-  promptOptions.SkillPathCount = explicitSkills.Count;
+  promptOptions.HasExplicitSystemPrompt = cli.HasExplicitSystemPrompt;
+  promptOptions.ExplicitSystemPrompt = cli.ExplicitSystemPrompt;
+  promptOptions.ExplicitAppendPrompts = cli.ExplicitAppendPrompts.Data;
+  promptOptions.ExplicitAppendPromptCount = cli.ExplicitAppendPrompts.Count;
+  promptOptions.SkillPaths = cli.ExplicitSkills.Data;
+  promptOptions.SkillPathCount = cli.ExplicitSkills.Count;
   promptOptions.SettingsSkillPaths = selected.Settings.Skills.Data;
   promptOptions.SettingsSkillPathCount = selected.Settings.Skills.Count;
-  promptOptions.PromptTemplatePaths = explicitPromptTemplates.Data;
-  promptOptions.PromptTemplatePathCount = explicitPromptTemplates.Count;
+  promptOptions.PromptTemplatePaths = cli.ExplicitPromptTemplates.Data;
+  promptOptions.PromptTemplatePathCount = cli.ExplicitPromptTemplates.Count;
   promptOptions.SettingsPromptTemplatePaths = selected.Settings.PromptTemplates.Data;
   promptOptions.SettingsPromptTemplatePathCount = selected.Settings.PromptTemplates.Count;
   promptOptions.MemoryStore =
@@ -801,12 +647,10 @@ int main(int argc, char** argv) {
   if (!PromptContext_Build(&promptOptions, &promptContext, &promptError)) {
     fprintf(stderr, "error: %.*s\n", (int)promptError.Length,
             promptError.Data);
-    sessions.Close(sessions.Ctx);
-    ArenaRelease(&arena);
     return 1;
   }
   PromptContextLifetime promptLifetime = {&promptContext};
-  if (onePrompt) {
+  if (cli.OnePrompt) {
     if (hasProjectResources && !projectTrusted)
       fprintf(stderr,
               "warning: project .clippi prompt files are disabled because the project is untrusted\n");
@@ -821,14 +665,13 @@ int main(int argc, char** argv) {
   harnessConfig.ProviderImpl = selected.Spec->CreateProvider(&arena, selected.Spec);
   harnessConfig.Stream.Profile = profile;
   harnessConfig.ToolExec = ToolExecution::Parallel;
-  harnessConfig.Compaction = selected.Settings.Compaction;
   harnessConfig.Retry = selected.Settings.Retry;
   harnessConfig.TurnLimit = selected.Settings.TurnLimit;
   harnessConfig.PermissionMode = selected.Settings.PermissionMode;
   harnessConfig.WorkingDirectory = workingDirectory;
-  if (hasMaxTurnsOverride) {
-    harnessConfig.TurnLimit.Enabled = maxTurnsOverride != 0;
-    harnessConfig.TurnLimit.MaxTurns = maxTurnsOverride;
+  if (cli.HasMaxTurnsOverride) {
+    harnessConfig.TurnLimit.Enabled = cli.MaxTurnsOverride != 0;
+    harnessConfig.TurnLimit.MaxTurns = cli.MaxTurnsOverride;
   }
   harnessConfig.AuthUser = &appAuth;
   harnessConfig.ResolveAuth = AppResolveAuth;
@@ -841,8 +684,8 @@ int main(int argc, char** argv) {
   SessionLog sessionLog = {};
   SessionInfo sessionInfo = {};
   SessionResult sessionResult = {};
-  bool openedExisting = continueSession || resumeSession;
-  if (continueSession) {
+  bool openedExisting = cli.ContinueSession || cli.ResumeSession;
+  if (cli.ContinueSession) {
     Array<SessionInfo> items = {};
     SessionListOptions list = {};
     list.Scope = SessionListScope::CurrentProject;
@@ -866,7 +709,7 @@ int main(int argc, char** argv) {
       sessionResult =
           sessions.Open(sessions.Ctx, &arena, &open, &sessionLog, &sessionInfo);
     }
-  } else if (resumeSession) {
+  } else if (cli.ResumeSession) {
     SessionOpenOptions open = {};
     open.SessionId = resolvedResumeId;
     open.ProjectKey = resolvedResume.ProjectKey;
@@ -883,9 +726,6 @@ int main(int argc, char** argv) {
   if (!SessionResult_IsOk(sessionResult)) {
     fprintf(stderr, "error: session startup failed: %.*s\n",
             (int)sessionResult.Message.Length, sessionResult.Message.Data);
-    sessions.Close(sessions.Ctx);
-    Http_GlobalShutdown();
-    ArenaRelease(&arena);
     return 1;
   }
 
@@ -895,57 +735,55 @@ int main(int argc, char** argv) {
   if (!SessionResult_IsOk(initialized)) {
     fprintf(stderr, "error: session restore failed: %.*s\n",
             (int)initialized.Message.Length, initialized.Message.Data);
-    sessions.Close(sessions.Ctx);
-    Http_GlobalShutdown();
-    ArenaRelease(&arena);
     return 1;
   }
+  AgentHarnessGuard harnessGuard = {&harness};
 
   if (openedExisting) {
     Arena scratch = ArenaCreate();
+    ArenaGuard scratchGuard = {&scratch};
     AgentHarnessSummary state = {};
     SessionResult snapshot =
         AgentHarness_Summarize(&scratch, &harness, &state);
     if (SessionResult_IsOk(snapshot) && state.Provider.Length &&
         state.Model.Length) {
-      {
-        const ProviderSpec* restored = ProviderRegistry_Find(state.Provider);
-        if (!restored || !restored->CreateProvider ||
-            !restored->CreateModel) {
-          fprintf(stderr,
-                  "error: session uses unavailable provider '%.*s'\n",
-                  (int)state.Provider.Length, state.Provider.Data);
-          ArenaRelease(&scratch);
-          AgentHarness_Close(&harness);
-          sessions.Close(sessions.Ctx);
-          ArenaRelease(&arena);
+      const ProviderSpec* restored =
+          cli.ProviderOverride ? selected.Spec
+                               : ProviderRegistry_Find(state.Provider);
+      if (!restored || !restored->CreateProvider || !restored->CreateModel) {
+        fprintf(stderr, "error: session uses unavailable provider '%.*s'\n",
+                (int)state.Provider.Length, state.Provider.Data);
+        return 1;
+      }
+      bool providerChanged =
+          cli.ProviderOverride && !StrView_Eq(restored->Id, state.Provider);
+      StrView restoredModelId =
+          cli.ModelOverride ? SV(cli.ModelOverride)
+                            : (providerChanged ? restored->DefaultModel
+                                               : state.Model);
+      selected.Spec = restored;
+      if (!ResolveModelAndProfile(&arena, agentDirectory, restored,
+                                  restoredModelId, preference,
+                                  cli.HasEffortOverride, cli.EffortOverride,
+                                  false, &model, &preference, &profile)) {
+        return 1;
+      }
+      harness.Config.ModelInfo = model;
+      harness.Config.ProviderImpl = restored->CreateProvider(&arena, restored);
+      harness.Config.Stream.Profile = profile;
+      harness.Config.PermissionReviewer = PermissionReviewer_ForProvider(
+          &arena, agentDirectory, restored,
+          ProviderModelChoice_Find(&selected.Settings.PermissionReviewerModels,
+                                   restored->Id),
+          harness.Config.ProviderImpl, harness.Config.AuthUser,
+          harness.Config.ResolveAuth, &harness.Config.PermissionReviewerModel);
+      if (cli.ModelOverride || cli.ProviderOverride || cli.HasEffortOverride) {
+        SessionResult overridden = AgentHarness_SetModel(
+            &harness, model, harness.Config.ProviderImpl, profile);
+        if (!SessionResult_IsOk(overridden)) {
+          fprintf(stderr, "error: failed to apply model override: %.*s\n",
+                  (int)overridden.Message.Length, overridden.Message.Data);
           return 1;
-        }
-        selected.Spec = restored;
-        model = ModelCache_CreateModel(
-            &arena, agentDirectory, restored,
-            modelOverride ? SV(modelOverride) : state.Model);
-        profile = Model_ResolveRequestPreference(&model, preference);
-        harness.Config.ModelInfo = model;
-        harness.Config.ProviderImpl = restored->CreateProvider(&arena, restored);
-        harness.Config.Stream.Profile = profile;
-        harness.Config.PermissionReviewer = PermissionReviewer_ForProvider(
-            &arena, agentDirectory, restored,
-            ProviderModelChoice_Find(&selected.Settings.PermissionReviewerModels, restored->Id),
-            harness.Config.ProviderImpl, harness.Config.AuthUser, harness.Config.ResolveAuth,
-            &harness.Config.PermissionReviewerModel);
-        if (modelOverride) {
-          SessionResult overridden = AgentHarness_SetModel(
-              &harness, model, harness.Config.ProviderImpl, profile);
-          if (!SessionResult_IsOk(overridden)) {
-            fprintf(stderr, "error: failed to apply model override: %.*s\n",
-                    (int)overridden.Message.Length, overridden.Message.Data);
-            ArenaRelease(&scratch);
-            AgentHarness_Close(&harness);
-            sessions.Close(sessions.Ctx);
-            ArenaRelease(&arena);
-            return 1;
-          }
         }
       }
     } else if (SessionResult_IsOk(snapshot)) {
@@ -955,23 +793,15 @@ int main(int argc, char** argv) {
         fprintf(stderr, "error: failed to initialize session model: %.*s\n",
                 (int)selectedModel.Message.Length,
                 selectedModel.Message.Data);
-        ArenaRelease(&scratch);
-        AgentHarness_Close(&harness);
-        sessions.Close(sessions.Ctx);
-        ArenaRelease(&arena);
         return 1;
       }
     }
-    ArenaRelease(&scratch);
   } else {
     SessionResult selectedModel = AgentHarness_SetModel(
         &harness, model, harnessConfig.ProviderImpl, profile);
     if (!SessionResult_IsOk(selectedModel)) {
       fprintf(stderr, "error: failed to persist initial model: %.*s\n",
               (int)selectedModel.Message.Length, selectedModel.Message.Data);
-      AgentHarness_Close(&harness);
-      sessions.Close(sessions.Ctx);
-      ArenaRelease(&arena);
       return 1;
     }
   }
@@ -987,21 +817,21 @@ int main(int argc, char** argv) {
   runtime.PersistedPermissionMode = persistedPermissionMode;
   runtime.PermissionReviewerModels = selected.Settings.PermissionReviewerModels;
   runtime.YoloAcknowledged = selected.Settings.YoloAcknowledged;
-  runtime.PermissionModeOverridden = hasPermissionModeOverride;
+  runtime.PermissionModeOverridden = cli.HasPermissionModeOverride;
   runtime.Harness = &harness;
   runtime.Sessions = &sessions;
-  runtime.JsonlSessions = noSession ? nullptr : &jsonlRepository;
+  runtime.JsonlSessions = cli.NoSession ? nullptr : &jsonlRepository;
   runtime.ProjectKey = projectKey;
   runtime.WorkingDirectory = workingDirectory;
   runtime.AgentDirectory = agentDirectory;
   runtime.TrustPath = trustPath;
-  runtime.NoSession = noSession;
+  runtime.NoSession = cli.NoSession;
   runtime.ProjectTrusted = projectTrusted;
   runtime.HasProjectResources = hasProjectResources;
   runtime.TrustCoversProjectResources =
       hasProjectResources ||
-      trustOverride != ProjectTrustOverride::Unspecified;
-  runtime.TrustOverride = trustOverride;
+      cli.TrustOverride != ProjectTrustOverride::Unspecified;
+  runtime.TrustOverride = cli.TrustOverride;
   runtime.DefaultTrust = selected.Settings.DefaultTrust;
   runtime.Rounded = selected.Settings.Rounded;
   runtime.Prompt = &promptContext;
@@ -1010,24 +840,33 @@ int main(int argc, char** argv) {
   runtime.Interactive = trustInteractive;
   askContext.Ask = RuntimeAskUser(&runtime);
   askContext.Permissions = &harness.Permissions;
+  shellContext.Permissions = &harness.Permissions;
   harness.Config.AskUser = askContext.Ask;
 
-  // Read even under `--no-session`: hooks.json carries the PreToolUse gate.
   AppExtensions extensions = {};
+  AppExtensionsGuard extensionsGuard = {&extensions};
   ShellDirectoryExtension shellDirectory = {};
+  FreehandContextExtension freehandContext = {};
+  FreehandContext_Init(&freehandContext);
   HookExtension hookExtension = {};
   HookExtension_Init(&hookExtension, &arena, HookConfig_DefaultPath(&arena),
-                     !noSession, trustInteractive, &harness.AbortFlag);
-  AppExtension extension = ShellDirectoryExtension_Make(&shellDirectory, &shellContext);
-  AppExtensions_Add(&extensions, &extension);
-  extension = HookExtension_Make(&hookExtension);
-  AppExtensions_Add(&extensions, &extension);
+                     !cli.NoSession, trustInteractive, &harness.AbortFlag);
   if (memoryAvailable) {
     MemoryExtension_Init(&memory, &harness, memoryStore, selected.Settings.Memory);
-    extension = MemoryExtension_Make(&memory);
-    AppExtensions_Add(&extensions, &extension);
+    AppExtension memExt = MemoryExtension_Make(&memory);
+    AppExtensions_Add(&extensions, &memExt);
     runtime.Memory = &memory;
   }
+  AppExtension extension = ShellDirectoryExtension_Make(
+      &shellDirectory, &shellContext, memoryAvailable ? &memory : nullptr);
+  AppExtensions_Add(&extensions, &extension);
+  extension = PersistentShellExtension_Make(persistentShell);
+  AppExtensions_Add(&extensions, &extension);
+  extension = FreehandContext_Make(&freehandContext);
+  AppExtensions_Add(&extensions, &extension);
+  runtime.FreehandContext = &freehandContext;
+  extension = HookExtension_Make(&hookExtension);
+  AppExtensions_Add(&extensions, &extension);
   runtime.MemoryEnabled = selected.Settings.Memory;
   runtime.DreamModel = selected.Settings.DreamModel;
   runtime.HasCacheIdleMinutes = selected.Settings.HasCacheIdleMinutes;
@@ -1036,59 +875,38 @@ int main(int argc, char** argv) {
   runtime.Extensions = &extensions;
   RuntimeAnnounceSession(&runtime, sessionInfo.ProjectKey, sessionInfo.SessionId);
 
-  if (onePrompt) {
+  if (cli.OnePrompt) {
     EnableTerminal();
     Http_GlobalInit();
     Atomic_StoreI32(&g_abort, 0);
     if (!ResolvePromptAuth(&harness, &g_abort)) {
-      if (Atomic_LoadI32(&g_abort)) {
-        AppExtensions_Shutdown(&extensions);
-        AgentHarness_Close(&harness);
-        sessions.Close(sessions.Ctx);
-        Http_GlobalShutdown();
-        ArenaRelease(&arena);
-        return 130;
-      }
+      if (Atomic_LoadI32(&g_abort)) return 130;
       StrView authGuidance = AuthGuidance(&arena, runtime.Spec, false);
       fprintf(stderr, "error: %.*s\n", (int)authGuidance.Length, authGuidance.Data);
-      AppExtensions_Shutdown(&extensions);
-      AgentHarness_Close(&harness);
-      sessions.Close(sessions.Ctx);
-      Http_GlobalShutdown();
-      ArenaRelease(&arena);
       return 1;
     }
     HarnessEventPump pump = {};
     HarnessJsonOutput json = {};
     HarnessEventSink sink = {nullptr, ReplSink};
-    SessionResult watching = jsonMode
+    SessionResult watching = cli.JsonMode
         ? StartHarnessJsonOutput(&harness, &json, {}, &extensions)
         : StartHarnessEventPump(&harness, sink, nullptr, &pump, &extensions);
     if (!SessionResult_IsOk(watching)) {
       ReportHarnessResult(watching);
-      AppExtensions_Shutdown(&extensions);
-      AgentHarness_Close(&harness);
-      sessions.Close(sessions.Ctx);
-      Http_GlobalShutdown();
-      ArenaRelease(&arena);
       return 1;
     }
     Atomic_StoreI32(&g_abort, 0);
-    SessionResult run = RunHarnessPrompt(&harness, SV(onePrompt));
-    if (jsonMode)
+    SessionResult run = RunHarnessPrompt(&harness, resolvedPrompt);
+    if (cli.JsonMode)
       run = FinishHarnessJsonOutput(&json, run);
     else
       StopHarnessEventPump(&pump);
-    if (!jsonMode || !SessionResult_IsOk(run)) ReportHarnessResult(run);
+    if (!cli.JsonMode || !SessionResult_IsOk(run)) ReportHarnessResult(run);
     MaybeReportMem();
-    AppExtensions_Shutdown(&extensions);
-    AgentHarness_Close(&harness);
-    sessions.Close(sessions.Ctx);
-    Http_GlobalShutdown();
-    ArenaRelease(&arena);
     return SessionResult_IsOk(run) ? 0 : 1;
   }
 
+  UpdateCheckGuard updateGuard = {&g_updateCheck};
   if (Term_IsInteractive())
     RunTuiRepl(&runtime);
   else {
@@ -1097,11 +915,5 @@ int main(int argc, char** argv) {
   }
 
   MaybeReportMem();
-  UpdateCheck_Stop(&g_updateCheck);
-  AppExtensions_Shutdown(&extensions);
-  AgentHarness_Close(&harness);
-  sessions.Close(sessions.Ctx);
-  Http_GlobalShutdown();
-  ArenaRelease(&arena);
   return 0;
 }

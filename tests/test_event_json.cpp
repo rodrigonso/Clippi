@@ -35,22 +35,26 @@ void TestTransientShapes(Arena* arena) {
   StrView line = WriteEvent(arena, &agentStart, &wrote);
   CHECK_ALL(wrote, StrView_EqCStr(line, "{\"type\":\"agent_start\",\"turn\":\"run\"}"));
 
-  AgentHarnessEvent compactionStart = agentStart;
-  compactionStart.Turn.Kind = AgentTurnKind::Compaction;
-  line = WriteEvent(arena, &compactionStart, &wrote);
-  CHECK_ALL(wrote,
-            StrView_EqCStr(line, "{\"type\":\"agent_start\",\"turn\":\"compaction\"}"));
-
   AgentHarnessEvent agentEnd = {};
   agentEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
   agentEnd.Turn.Kind = AgentTurnKind::Run;
   agentEnd.Turn.Outcome = AgentTurnOutcome::Failed;
   agentEnd.Turn.Error = SVL("boom");
+  agentEnd.Turn.Metrics.Turns = 3;
+  agentEnd.Turn.Metrics.DurationMs = 450;
+  agentEnd.Turn.Metrics.InputTokens = 100;
+  agentEnd.Turn.Metrics.OutputTokens = 25;
+  agentEnd.Turn.Metrics.CacheReadTokens = 40;
+  agentEnd.Turn.Metrics.ReasoningTokens = 10;
+  agentEnd.Turn.Metrics.TotalTokens = 165;
   line = WriteEvent(arena, &agentEnd, &wrote);
   CHECK_ALL(wrote,
             StrView_EqCStr(
                 line,
-                "{\"type\":\"agent_end\",\"turn\":\"run\",\"outcome\":\"failed\",\"error\":\"boom\"}"));
+                "{\"type\":\"agent_end\",\"turn\":\"run\",\"outcome\":\"failed\","
+                "\"error\":\"boom\",\"turns\":3,\"durationMs\":450,"
+                "\"usage\":{\"input\":100,\"output\":25,\"cacheRead\":40,"
+                "\"reasoning\":10,\"totalTokens\":165}}"));
 
   AgentHarnessEvent turnEnd = {};
   turnEnd.Kind = AgentHarnessEventKind::TransientTurnEnd;
@@ -233,8 +237,10 @@ void TestRunStream(Arena* arena) {
   steps[0].Text = SVL("working");
   steps[0].Tools = calls;
   steps[0].ToolCount = 1;
+  steps[0].Use = {120, 30, 80, 15, 230};
   steps[1].Text = SVL("done");
   steps[1].Stop = StopReason::Stop;
+  steps[1].Use = {50, 20, 100, 5, 0};
   ScriptProvider script = {steps, 2, 0};
 
   AgentHarnessConfig config = {};
@@ -306,6 +312,19 @@ void TestRunStream(Arena* arena) {
   CHECK_ALL(StrView_Contains(firstLine, "\"type\":\"agent_start\""),
             StrView_Contains(lastLine, "\"type\":\"agent_end\""),
             StrView_Contains(lastLine, "\"outcome\":\"succeeded\""));
+  JsonValue* endObj = Json_Parse(arena, lastLine);
+  CHECK(Json_IsObject(endObj));
+  if (Json_IsObject(endObj)) {
+    JsonValue* usage = Json_Get(endObj, "usage");
+    CHECK(Json_IsObject(usage));
+    CHECK_ALL(Json_GetInt(endObj, "turns", -1) == 2,
+              Json_GetInt(endObj, "durationMs", -1) >= 0,
+              Json_GetInt(usage, "input", -1) == 170,
+              Json_GetInt(usage, "output", -1) == 50,
+              Json_GetInt(usage, "cacheRead", -1) == 180,
+              Json_GetInt(usage, "reasoning", -1) == 20,
+              Json_GetInt(usage, "totalTokens", -1) == 400);
+  }
 
   CHECK(SessionResult_IsOk(AgentHarness_WatchClose(&watch)));
   CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));

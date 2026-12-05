@@ -20,7 +20,6 @@ struct Entry {
 };
 
 bool CompleteStoreDocument(StrView content) {
-  // The shared parser accepts unterminated empty containers; check nesting and closure first.
   char stack[16] = {};
   u32 depth = 0;
   bool quoted = false;
@@ -47,7 +46,6 @@ bool CompleteStoreDocument(StrView content) {
   return !quoted && depth == 0;
 }
 
-// 2^53: larger expiries do not survive the JSON double round trip exactly.
 constexpr f64 MAX_EXACT_TIMESTAMP_MS = 9007199254740992.0;
 
 bool IsTimestamp(JsonValue* v) {
@@ -86,7 +84,6 @@ bool ParseCred(JsonValue* v, Credential* out) {
   return true;
 }
 
-// Members this build does not write are refused so a rewrite never drops them.
 u32 SchemaMemberCount(JsonValue* v, const Credential* c) {
   if (c->Kind == CredentialKind::ApiKey) return 2;
   return Json_Get(v, "accountId") ? 5 : 4;

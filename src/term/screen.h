@@ -3,8 +3,6 @@
 #include "base/str.h"
 #include "term/cell.h"
 
-// Owned by a single (render) thread.
-
 typedef void (*ScreenWriter)(void* user, const char* data, u32 len);
 
 struct Screen {

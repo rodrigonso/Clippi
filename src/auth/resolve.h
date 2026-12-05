@@ -7,7 +7,7 @@ struct AuthTokenCache {
   StrView Provider;
   StrView Value;
   StrView AccountId;
-  u64 ExpiresAtMs;  // zero for a key that does not expire
+  u64 ExpiresAtMs;
 };
 
 void AuthTokenCache_Invalidate(AuthTokenCache* cache);

@@ -29,7 +29,6 @@ struct SkillLoadOptions {
   u32 ExplicitPathCount;
 };
 
-// Results are owned by `arena`. The first skill to claim a name wins.
 void Skills_Load(Arena* arena, const SkillLoadOptions* options, SkillSet* out);
 
 bool Skills_ParseFile(Arena* arena, StrView filePath, StrView content,
@@ -39,8 +38,6 @@ StrView Skills_ExtractBody(Arena* arena, StrView content);
 
 const Skill* Skills_Find(const SkillSet* skills, StrView name);
 
-// pi's `<available_skills>` block; appends nothing if it would exceed
-// `maxBytes`.
 bool Skills_AppendPromptBlock(StrBuf* out, const SkillSet* skills, u32 maxBytes);
 
 StrView Skills_FormatInvocation(Arena* arena, const Skill* skill, StrView body,

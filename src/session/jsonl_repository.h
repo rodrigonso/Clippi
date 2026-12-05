@@ -9,13 +9,11 @@ struct JsonlLogHandle;
 struct JsonlWriterClaim {
   DurableId SessionId;
   StrView ProjectKey;
-  // Null between Acquire and the handle being constructed.
   JsonlLogHandle* Handle;
   bool Active;
 };
 
 struct JsonlRepository {
-  // Lock guards shared handle/claim allocations; Init/Destroy are exclusive.
   Arena Mem;
   Mutex Lock;
   StrView Root;

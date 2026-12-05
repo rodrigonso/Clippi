@@ -12,32 +12,10 @@ const u32 TOOL_LABEL_MAX_BYTES = 32;
 const u32 TOOL_SUMMARY_MAX_BYTES = 240;
 const u32 TOOL_ANSWER_MAX_BYTES = 60;
 const u32 TOOL_ARGS_PREVIEW_BYTES = 160;
-const u32 TOOL_PATH_MAX_BYTES = 300;
-const u32 TOOL_FILTER_MAX_BYTES = 320;
 const usize TOOL_PARSE_SCRATCH_BASE = (usize)64 * 1024;
 const usize TOOL_PARSE_SCRATCH_SCALE = 16;
 
 bool Eq(StrView s, const char* text) { return StrView_EqCStr(s, text); }
-
-StrView ReadMarker(StrView path) {
-  if (StrView_EndsWithInsensitiveAscii(path, SVL(".cpp")) ||
-      StrView_EndsWithInsensitiveAscii(path, SVL(".cc")) ||
-      StrView_EndsWithInsensitiveAscii(path, SVL(".cxx")))
-    return SVL("C+");
-  if (StrView_EndsWithInsensitiveAscii(path, SVL(".h")) ||
-      StrView_EndsWithInsensitiveAscii(path, SVL(".hpp")))
-    return SVL("H");
-  if (StrView_EndsWithInsensitiveAscii(path, SVL(".md"))) return SVL("MD");
-  if (StrView_EndsWithInsensitiveAscii(path, SVL(".json"))) return SVL("J");
-  if (StrView_EndsWithInsensitiveAscii(path, SVL(".ts")) ||
-      StrView_EndsWithInsensitiveAscii(path, SVL(".tsx")))
-    return SVL("TS");
-  if (StrView_EndsWithInsensitiveAscii(path, SVL(".js")) ||
-      StrView_EndsWithInsensitiveAscii(path, SVL(".jsx")))
-    return SVL("JS");
-  if (StrView_EndsWithInsensitiveAscii(path, SVL(".py"))) return SVL("PY");
-  return SVL("R");
-}
 
 void AppendFlat(Arena* scratch, StrBuf* out, StrView text, u32 maxBytes) {
   StrBuf clean = StrBuf_Make(scratch, text.Length + 1);
@@ -79,7 +57,8 @@ void AppendCount(StrBuf* b, u32 count, const char* singular, const char* plural)
 bool IsNoticeLine(StrView line) {
   if (line.Length < 2 || line.Data[0] != '[') return false;
   return StrView_Contains(line, "limit reached") || StrView_Contains(line, "Showing lines") ||
-         StrView_Contains(line, "more lines in file") || StrView_Contains(line, "exceeds");
+         StrView_Contains(line, "more lines in file") || StrView_Contains(line, "exceeds") ||
+         StrView_StartsWith(line, SVL("[meter]"));
 }
 
 StrView PayloadBeforeNotice(StrView text) {
@@ -92,89 +71,15 @@ StrView PayloadBeforeNotice(StrView text) {
   return text;
 }
 
-void AppendResultCount(StrBuf* out, u32 count, const char* singular,
-                       const char* plural, StrView result) {
-  AppendCount(out, count, singular, plural);
-  u32 start = result.Length;
-  while (start && result.Data[start - 1] != '\n') start--;
-  StrView notice{result.Data ? result.Data + start : nullptr, result.Length - start};
-  if (IsNoticeLine(notice) && StrView_Contains(notice, "limit reached"))
-    StrBuf_AppendCStr(out, " shown");
-}
-
-void AppendBytes(StrBuf* out, u32 bytes) {
-  if (bytes < 1024) {
-    AppendCount(out, bytes, "byte", "bytes");
-    return;
-  }
-  u64 divisor = bytes >= 1024 * 1024 ? 1024 * 1024 : 1024;
-  u64 tenths = ((u64)bytes * 10 + divisor / 2) / divisor;
-  StrBuf_AppendU64(out, tenths / 10);
-  StrBuf_AppendChar(out, '.');
-  StrBuf_AppendU64(out, tenths % 10);
-  StrBuf_AppendCStr(out, divisor == 1024 ? " KiB" : " MiB");
-}
-
-u32 CountLines(StrView text, bool skipEmpty, bool skipNotice) {
+u32 CountLines(StrView text) {
   if (text.Length == 0) return 0;
   u32 count = 0;
   u32 i = 0;
   while (i < text.Length) {
-    u32 start = i;
     while (i < text.Length && text.Data[i] != '\n') i++;
-    u32 end = i;
-    if (end > start && text.Data[end - 1] == '\r') end--;
-    StrView line{text.Data + start, end - start};
-    if ((!skipEmpty || line.Length != 0) && (!skipNotice || !IsNoticeLine(line))) count++;
+    count++;
     if (i >= text.Length) break;
     i++;
-  }
-  return count;
-}
-
-bool IsGrepMatchLine(StrView line) {
-  for (u32 i = 0; i + 2 < line.Length; i++) {
-    if (line.Data[i] != ':' || line.Data[i + 1] < '0' || line.Data[i + 1] > '9') continue;
-    u32 j = i + 1;
-    while (j < line.Length && line.Data[j] >= '0' && line.Data[j] <= '9') j++;
-    if (j < line.Length && line.Data[j] == ':') return true;
-  }
-  return false;
-}
-
-// The digit check keeps prose lines that start with '-' from being miscounted.
-void CountDiffLines(StrView text, u32* added, u32* removed) {
-  *added = 0;
-  *removed = 0;
-  u32 i = 0;
-  while (i < text.Length) {
-    u32 start = i;
-    while (i < text.Length && text.Data[i] != '\n') i++;
-    u32 end = i;
-    if (end > start && text.Data[end - 1] == '\r') end--;
-    if (end - start >= 2) {
-      char prefix = text.Data[start];
-      char next = text.Data[start + 1];
-      if (next >= '0' && next <= '9') {
-        if (prefix == '+') (*added)++;
-        else if (prefix == '-') (*removed)++;
-      }
-    }
-    if (i >= text.Length) break;
-    i++;
-  }
-}
-
-u32 CountGrepMatches(StrView text) {
-  u32 count = 0;
-  u32 i = 0;
-  while (i < text.Length) {
-    u32 start = i;
-    while (i < text.Length && text.Data[i] != '\n') i++;
-    u32 end = i;
-    if (end > start && text.Data[end - 1] == '\r') end--;
-    if (IsGrepMatchLine(StrView{text.Data + start, end - start})) count++;
-    if (i < text.Length) i++;
   }
   return count;
 }
@@ -201,7 +106,7 @@ void AppendShellSuccess(StrBuf* out, StrView result) {
     StrBuf_AppendCStr(out, "no output");
     return;
   }
-  u64 lines = CountLines(payload, false, false);
+  u64 lines = CountLines(payload);
   if (payload.Length + 2 < result.Length) {
     u64 total = ShellNoticeTotal(
         StrView{result.Data + payload.Length + 2, result.Length - payload.Length - 2});
@@ -214,7 +119,14 @@ void AppendShellFailure(StrBuf* out, StrView result) {
   StrView reason = result;
   for (u32 i = result.Length; i >= 2; i--) {
     if (result.Data[i - 2] != '\n' || result.Data[i - 1] != '\n') continue;
-    reason = StrView{result.Data + i, result.Length - i};
+    StrView cand{result.Data + i, result.Length - i};
+    if (StrView_StartsWith(cand, SVL("[meter]"))) {
+      result = StrView{result.Data, i - 2};
+      reason = result;
+      i = result.Length + 1;
+      continue;
+    }
+    reason = cand;
     break;
   }
   StrView exited = SVL("Command exited with code ");
@@ -268,82 +180,19 @@ void InitParsed(Arena* arena, Arena* scratch, ToolView* view, StrView name, StrV
     return;
   }
 
-  if (Eq(name, "read")) {
-    view->Kind = ToolViewKind::Read;
-    StrView path = Json_GetStr(args, "path");
-    view->Marker = ReadMarker(path);
-    i64 offset = Json_GetInt(args, "offset", 0);
-    i64 limit = Json_GetInt(args, "limit", 0);
-    AppendFlat(scratch, &view->Detail, path, TOOL_SUMMARY_MAX_BYTES);
-    if (offset > 0) {
-      StrBuf_AppendCStr(&view->Detail, " L");
-      StrBuf_AppendI64(&view->Detail, offset);
-      if (limit > 0) {
-        StrBuf_AppendChar(&view->Detail, ':');
-        StrBuf_AppendI64(&view->Detail, offset + limit - 1);
-      }
-    }
-    return;
-  }
-
-  if (Eq(name, "grep")) {
-    view->Kind = ToolViewKind::Grep;
-    view->Marker = SVL("/");
-    AppendQuoted(scratch, &view->Detail, Json_GetStr(args, "pattern"));
-    StrBuf_AppendCStr(&view->Detail, " in ");
-    StrView path = Json_GetStr(args, "path");
-    AppendFlat(scratch, &view->Detail, path.Length ? path : SVL("."), TOOL_PATH_MAX_BYTES);
-    StrView glob = Json_GetStr(args, "glob");
-    if (glob.Length) {
-      StrBuf_AppendCStr(&view->Detail, " (");
-      AppendFlat(scratch, &view->Detail, glob, TOOL_FILTER_MAX_BYTES);
-      StrBuf_AppendChar(&view->Detail, ')');
-    }
-    return;
-  }
-
-  if (Eq(name, "find")) {
-    view->Kind = ToolViewKind::Find;
-    view->Marker = SVL("/");
-    AppendQuoted(scratch, &view->Detail, Json_GetStr(args, "pattern"));
-    StrBuf_AppendCStr(&view->Detail, " in ");
-    StrView path = Json_GetStr(args, "path");
-    AppendFlat(scratch, &view->Detail, path.Length ? path : SVL("."), TOOL_PATH_MAX_BYTES);
-    return;
-  }
-
-  if (Eq(name, "ls")) {
-    view->Kind = ToolViewKind::Ls;
-    view->Marker = SVL("L");
-    StrView path = Json_GetStr(args, "path");
-    AppendFlat(scratch, &view->Detail, path.Length ? path : SVL("."),
-               TOOL_SUMMARY_MAX_BYTES);
-    return;
-  }
-
-  if (Eq(name, "write")) {
-    view->Kind = ToolViewKind::Write;
-    view->Marker = SVL("+");
-    AppendFlat(scratch, &view->Detail, Json_GetStr(args, "path"), TOOL_SUMMARY_MAX_BYTES);
-    view->CountHint = Json_GetStr(args, "content").Length;
-    return;
-  }
-
-  if (Eq(name, "edit")) {
-    view->Kind = ToolViewKind::Edit;
-    view->Marker = SVL("~");
-    AppendFlat(scratch, &view->Detail, Json_GetStr(args, "path"), TOOL_SUMMARY_MAX_BYTES);
-    JsonValue* edits = Json_Get(args, "edits");
-    if (Json_IsString(edits)) {
-      StrBuf nested = StrBuf_Make(scratch, edits->Str.Length + 1);
-      StrBuf_Append(&nested, edits->Str);
-      edits = Json_Parse(scratch, StrBuf_View(&nested));
-    }
-    if (Json_IsArray(edits)) {
-      view->CountHint = edits->Count;
-    } else if (Json_IsString(Json_Get(args, "oldText")) &&
-               Json_IsString(Json_Get(args, "newText"))) {
-      view->CountHint = 1;
+  if (Eq(name, "persistent_shell")) {
+    view->Kind = ToolViewKind::Unknown;
+    view->Marker = SVL("$");
+    StrView action = Json_GetStr(args, "action");
+    AppendFlat(scratch, &view->Detail, action, TOOL_SUMMARY_MAX_BYTES);
+    StrView sid = Json_GetStr(args, "session_id");
+    StrView cmd = Json_GetStr(args, "command");
+    if (sid.Length) {
+      StrBuf_AppendChar(&view->Detail, ' ');
+      AppendFlat(scratch, &view->Detail, sid, TOOL_SUMMARY_MAX_BYTES);
+    } else if (cmd.Length) {
+      StrBuf_AppendChar(&view->Detail, ' ');
+      AppendFlat(scratch, &view->Detail, cmd, TOOL_SUMMARY_MAX_BYTES);
     }
     return;
   }
@@ -358,13 +207,6 @@ void InitParsed(Arena* arena, Arena* scratch, ToolView* view, StrView name, StrV
       StrBuf_AppendCStr(&view->Detail, "permission request");
       view->CountHint = 1;
     }
-    return;
-  }
-
-  if (Eq(name, "remember")) {
-    view->Kind = ToolViewKind::Remember;
-    view->Marker = SVL("*");
-    AppendQuoted(scratch, &view->Detail, Json_GetStr(args, "note"));
     return;
   }
 
@@ -439,61 +281,8 @@ void ToolView_Finish(ToolView* view, StrView result, bool isError) {
     case ToolViewKind::Shell:
       AppendShellSuccess(&view->Outcome, result);
       break;
-    case ToolViewKind::Read: {
-      if (StrView_Contains(result, "Read image file [")) {
-        StrBuf_AppendCStr(&view->Outcome, "image read");
-        break;
-      }
-      u32 count = CountLines(PayloadBeforeNotice(result), false, false);
-      AppendCount(&view->Outcome, count, "line", "lines");
-    } break;
-    case ToolViewKind::Grep: {
-      if (StrView_Contains(result, "No matches found")) {
-        StrBuf_AppendCStr(&view->Outcome, "no matches");
-        break;
-      }
-      u32 count = CountGrepMatches(PayloadBeforeNotice(result));
-      AppendResultCount(&view->Outcome, count, "matching line", "matching lines", result);
-    } break;
-    case ToolViewKind::Find: {
-      if (StrView_Contains(result, "No files found matching pattern")) {
-        StrBuf_AppendCStr(&view->Outcome, "no files found");
-        break;
-      }
-      u32 count = CountLines(PayloadBeforeNotice(result), true, true);
-      AppendResultCount(&view->Outcome, count, "file", "files", result);
-    } break;
-    case ToolViewKind::Ls: {
-      if (StrView_Contains(result, "(empty directory)")) {
-        StrBuf_AppendCStr(&view->Outcome, "empty");
-        break;
-      }
-      u32 count = CountLines(PayloadBeforeNotice(result), true, true);
-      AppendResultCount(&view->Outcome, count, "entry", "entries", result);
-    } break;
-    case ToolViewKind::Write:
-      AppendBytes(&view->Outcome, view->CountHint);
-      break;
-    case ToolViewKind::Edit: {
-      u32 added = 0;
-      u32 removed = 0;
-      CountDiffLines(result, &added, &removed);
-      if (added == 0 && removed == 0) {
-        AppendCount(&view->Outcome, view->CountHint, "block replaced", "blocks replaced");
-        break;
-      }
-      StrBuf_AppendChar(&view->Outcome, '+');
-      StrBuf_AppendU64(&view->Outcome, added);
-      StrBuf_AppendChar(&view->Outcome, ' ');
-      view->OutcomeSplit = view->Outcome.Length;
-      StrBuf_AppendChar(&view->Outcome, '-');
-      StrBuf_AppendU64(&view->Outcome, removed);
-    } break;
     case ToolViewKind::Ask:
       AppendAskOutcome(&view->Outcome, result, view->CountHint != 0);
-      break;
-    case ToolViewKind::Remember:
-      StrBuf_AppendCStr(&view->Outcome, "noted");
       break;
     case ToolViewKind::Unknown:
       StrBuf_AppendCStr(&view->Outcome, "completed");

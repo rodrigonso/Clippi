@@ -3,6 +3,8 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 #include "base/str.h"
@@ -11,10 +13,8 @@
 
 namespace {
 
-// Reuse one serialized easy handle to retain connection, DNS, and TLS caches.
 CURL* g_curl;
 Mutex g_lock;
-// 0 = uninitialized, 1 = transitioning, 2 = ready.
 volatile i32 g_initState;
 
 bool CasState(volatile i32* target, i32 expected, i32 desired) {
@@ -76,7 +76,6 @@ size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* userdata) {
   StrView line = StripEol(StrView{buffer, (u32)n});
   if (line.Length == 0) return n;
   if (line.Length >= 5 && memcmp(line.Data, "HTTP/", 5) == 0) {
-    // A new status line starts a new header block (redirects, 100-continue); keep only the final one's hints.
     w->meta = HttpRetryMeta{};
     w->meta.RetryAfterMs = -1;
     w->errBody = {};
@@ -91,7 +90,7 @@ size_t HeaderCb(char* buffer, size_t size, size_t nitems, void* userdata) {
 size_t WriteCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
   XferCtx* w = (XferCtx*)userdata;
   size_t n = size * nmemb;
-  if (w->abort && *w->abort) {
+  if (w->abort && Atomic_LoadI32(w->abort)) {
     w->aborted = true;
     return 0;
   }
@@ -117,9 +116,9 @@ size_t WriteCb(char* ptr, size_t size, size_t nmemb, void* userdata) {
 
 int XferCb(void* p, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
   XferCtx* w = (XferCtx*)p;
-  if (w->abort && *w->abort) {
+  if (w->abort && Atomic_LoadI32(w->abort)) {
     w->aborted = true;
-    return 1;  // non-zero aborts the transfer
+    return 1;
   }
   return 0;
 }
@@ -159,7 +158,7 @@ void HttpRetryMeta_ParseHeaderLine(HttpRetryMeta* meta, StrView line) {
     if (ParseU64(value, &ms))
       meta->RetryAfterMs = ms > (u64)INT64_MAX ? INT64_MAX : (i64)ms;
   } else if (StrView_EqInsensitiveAscii(name, SVL("retry-after"))) {
-    if (meta->RetryAfterMs < 0) {  // retry-after-ms already claimed priority
+    if (meta->RetryAfterMs < 0) {
       u64 secs;
       if (ParseU64(value, &secs)) {
         meta->RetryAfterMs =
@@ -215,6 +214,25 @@ void Http_GlobalShutdown() {
     Sleep_Ms(1);
   }
 }
+
+#if defined(__linux__)
+static const char* FindLinuxCaBundle() {
+  const char* env = getenv("CURL_CA_BUNDLE");
+  if (env && *env) return env;
+  env = getenv("SSL_CERT_FILE");
+  if (env && *env) return env;
+  static const char* kCandidates[] = {
+      "/etc/ssl/certs/ca-certificates.crt",
+      "/etc/pki/tls/certs/ca-bundle.crt",
+      "/etc/ssl/ca-bundle.pem",
+      "/etc/ssl/cert.pem",
+  };
+  for (const char* path : kCandidates) {
+    if (access(path, R_OK) == 0) return path;
+  }
+  return nullptr;
+}
+#endif
 
 HttpResult Http_Stream(Arena* arena, const HttpRequest* req, HttpStreamSink sink, volatile i32* abort) {
   HttpResult res = {};
@@ -285,6 +303,10 @@ HttpResult Http_Stream(Arena* arena, const HttpRequest* req, HttpStreamSink sink
   curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &w);
   curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
   curl_easy_setopt(curl, CURLOPT_USERAGENT, "clippi/" CLIPPI_VERSION);
+#if defined(__linux__)
+  if (const char* caBundle = FindLinuxCaBundle())
+    curl_easy_setopt(curl, CURLOPT_CAINFO, caBundle);
+#endif
   if (req->FollowRedirects) {
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
@@ -354,7 +376,7 @@ bool HttpRetry_ShouldRetry(const HttpRetryPolicy* policy, i32 status, bool trans
                            const HttpRetryMeta* meta, u32 attemptsMade) {
   if (!policy || !policy->Enabled) return false;
   if (attemptsMade >= policy->MaxRetries + 1) return false;
-  if (meta && meta->HasShouldRetry) return meta->ShouldRetry;  // server signal wins
+  if (meta && meta->HasShouldRetry) return meta->ShouldRetry;
   if (transportFailure) return true;
   return HttpStatus_IsRetryable(status);
 }
@@ -401,9 +423,9 @@ HttpResult Http_StreamWithRetryDeps(Arena* arena, const HttpRequest* req, HttpSt
     attempts++;
 
     if (!policy || !policy->Enabled) return r;
-    if (r.BodyStarted) return r;                // already forwarded success bytes -> never retry
+    if (r.BodyStarted) return r;
     if (r.BodyLimitExceeded) return r;
-    if (abort && Atomic_LoadI32(abort)) return r;              // user cancellation isn't masked by a retry
+    if (abort && Atomic_LoadI32(abort)) return r;
 
     bool transportFailure = r.Status < 0;
     if (!HttpRetry_ShouldRetry(policy, r.Status, transportFailure, &r.Meta, attempts)) return r;

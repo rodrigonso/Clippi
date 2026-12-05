@@ -37,7 +37,6 @@ static void Clear(Key* out) {
   out->MouseY = 0;
 }
 
-// Modifier params are 1 + bitmask on both the legacy and enhanced encodings.
 static void ApplyMods(u32 mods, Key* out) {
   u32 m = mods >= 2 ? mods - 1 : 0;
   out->Shift = (m & 1) != 0;
@@ -68,8 +67,6 @@ static bool MapControlByte(u32 b, Key* out) {
 const u32 kModsAlt = 3;
 const u32 kKeypadEnter = 57414;
 
-// Enabling kitty or modifyOtherKeys re-encodes Escape, Ctrl+letter and Alt+key, so every binding
-// has to survive this path.
 static void MapEnhancedKey(u32 code, u32 mods, Key* out) {
   Clear(out);
   ApplyMods(mods, out);
@@ -86,7 +83,6 @@ static void MapEnhancedKey(u32 code, u32 mods, Key* out) {
     case 0x7f: out->Kind = out->Alt ? KeyKind::CtrlW : KeyKind::Backspace; return;
     default: break;
   }
-  // Ctrl+Alt+<letter> must not alias onto the plain Ctrl binding, or Ctrl+Alt+D would quit.
   if (out->Ctrl && !out->Alt && code >= 'a' && code <= 'z') {
     if (!MapControlByte(code & 0x1f, out)) out->Kind = KeyKind::None;
     return;
@@ -95,7 +91,6 @@ static void MapEnhancedKey(u32 code, u32 mods, Key* out) {
     if (code == 'b') { out->Kind = KeyKind::WordLeft; return; }
     if (code == 'f') { out->Kind = KeyKind::WordRight; return; }
   }
-  // kitty reports functional keys in the private use area; they are not text.
   if (!out->Ctrl && code >= 0x20 && code <= 0x10ffff &&
       !(code >= 0xe000 && code <= 0xf8ff)) {
     out->Kind = KeyKind::Char;
@@ -176,11 +171,8 @@ static bool ParseCsi(KeyDecoder* d, Key* out) {
   u32 total = i + 1;
   u32 mod = (np >= 1 && haveDigit) ? p[1] : 0;
 
-  // Enhanced keyboard reports: kitty sends CSI <code> ; <mods> u, xterm's
-  // modifyOtherKeys sends CSI 27 ; <mods> ; <code> ~.
   if (fin == 'u' && haveDigit) {
     u32 code = p[0];
-    // kitty reports the base layout key rather than the shifted character.
     if (mod == 2 && code >= 'a' && code <= 'z') code -= 'a' - 'A';
     MapEnhancedKey(code, mod, out);
     Consume(d, total);
@@ -200,7 +192,7 @@ static bool ParseCsi(KeyDecoder* d, Key* out) {
     case 'D': k = KeyKind::Left; break;
     case 'H': k = KeyKind::Home; break;
     case 'F': k = KeyKind::End; break;
-    case 'Z': k = KeyKind::Tab; break;  // legacy xterm BackTab
+    case 'Z': k = KeyKind::Tab; break;
     case '~':
       switch (p[0]) {
         case 1:
@@ -337,14 +329,13 @@ bool KeyDecoder_Next(KeyDecoder* d, Key* out) {
     return DecodeUtf8(d, out);
   }
 
-  if (d->Len < 2) return false;  // lone ESC pends until the next byte
+  if (d->Len < 2) return false;
   unsigned char c1 = (unsigned char)d->Buf[1];
   if (c1 == 0x1b) {
     if (d->Len == 2) {
       Consume(d, 2);
       d->PendingEscape = true;
     } else {
-      // Leave the second ESC to decode a following CSI/Alt sequence.
       Consume(d, 1);
     }
     out->Kind = KeyKind::Escape;

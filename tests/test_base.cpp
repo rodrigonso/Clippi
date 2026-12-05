@@ -59,11 +59,11 @@ void TestArena() {
   memset(bytes, 0x5a, 513);
   usize committed = secret.Committed;
   ArenaResetSecure(&secret);
-  bool cleared = true;
-  for (u32 i = 0; i < 513; i++) cleared = cleared && bytes[i] == 0;
-  CHECK_ALL(cleared, secret.Used == 0, secret.Committed == committed);
-  bytes = (byte*)ArenaAlloc(&secret, 513, 1);
-  CHECK(bytes[512] == 0);
+  CHECK_ALL(secret.Used == 0, secret.Committed == committed);
+  byte* reused = (byte*)ArenaAlloc(&secret, 513, 1);
+  bool cleared = reused == bytes;
+  for (u32 i = 0; i < 513; i++) cleared = cleared && reused[i] == 0;
+  CHECK(cleared);
   ArenaReleaseSecure(&secret);
   CHECK_ALL(secret.Base == nullptr, secret.Used == 0, secret.Committed == 0);
   ArenaReleaseSecure(&secret);

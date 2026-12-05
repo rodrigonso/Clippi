@@ -17,7 +17,8 @@ void TestEmbeddedText() {
   CHECK_ALL(Prompt_Split(PROMPT_SYSTEM, SVL("tools"), &before, &after),
             Prompt_Split(PROMPT_SKILLS, SVL("skills"), &before, &after),
             Prompt_Split(PROMPT_PROJECT_CONTEXT, SVL("files"), &before, &after),
-            StrView_Contains(PROMPT_DREAM, "{{inbox}}"));
+            StrView_Contains(PROMPT_DREAM, "{{pages}}"),
+            StrView_Contains(PROMPT_DREAM, "{{repo}}"));
 }
 
 void TestExpansion(Arena* a) {

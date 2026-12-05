@@ -20,14 +20,12 @@ targets that old source revision.
 | Component | Pin | License | Notice in runtime archives |
 |---|---|---|---|
 | [libcurl](https://curl.se/) | 8.11.1; archive SHA256 in `cmake/curl.cmake` | curl license (MIT/X-derived) | `licenses/curl/COPYING` |
-| [PCRE2](https://github.com/PCRE2Project/pcre2) | 10.48; archive SHA256 in `cmake/pcre2.cmake` | BSD-3-Clause WITH PCRE2-exception | `licenses/pcre2/LICENCE.md` |
 
 The build copies these notices from the exact hash-pinned dependency sources,
-not from a separate, potentially mismatched download. PCRE2's JIT is disabled;
-the separately licensed SLJIT compiler is not compiled into Clippi.
+not from a separate, potentially mismatched download.
 
-Schannel, SecureTransport, and the operating system's certificate stores are
-provided by Windows or macOS, not redistributed in the archives. Release
+Schannel, SecureTransport, OpenSSL, and the operating system's certificate stores
+are provided by Windows, macOS, or Linux, not redistributed in the archives. Release
 Windows binaries use the static Microsoft C runtime; building and distributing
 that runtime remains subject to the applicable Microsoft toolchain license.
 
@@ -35,5 +33,5 @@ that runtime remains subject to the applicable Microsoft toolchain license.
 
 CLI archives and installed SDKs carry this file under `share/clippi`, the
 project license under `share/clippi/licenses/clippi`, and the retained pi
-notice under `share/clippi/licenses`. Only CLI distributions contain libcurl
-and PCRE2; the core SDK has neither.
+notice under `share/clippi/licenses`. Only CLI distributions contain libcurl;
+the core SDK has none.

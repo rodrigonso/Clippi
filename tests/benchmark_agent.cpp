@@ -496,7 +496,6 @@ int RunAgentBenchmark(int argc, char** argv) {
     printf("}%s\n", i + 1 == caseCount ? "" : ",");
   }
   printf("]\n");
-  // Reported once at the end: the OS peak working set is a process-wide high-water mark.
   printf("{\"runtime\":\"clippi\",\"peakRssKb\":%llu}\n",
          (unsigned long long)(PeakRssBytes() / 1024));
   ArenaRelease(&arena);

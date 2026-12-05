@@ -49,7 +49,6 @@ inline StrView Base64UrlEncode(Arena* arena, const byte* data, u32 len) {
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", false);
 }
 
-// As JWT segments carry it: padding is optional and '+' and '/' are accepted too.
 inline bool Base64UrlDecode(Arena* arena, StrView text, StrView* out) {
   *out = {};
   u32 length = text.Length;

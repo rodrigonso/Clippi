@@ -4,8 +4,8 @@
 
 namespace {
 
-StrView TurnKindName(AgentTurnKind kind) {
-  return kind == AgentTurnKind::Compaction ? SVL("compaction") : SVL("run");
+StrView TurnKindName(AgentTurnKind) {
+  return SVL("run");
 }
 
 StrView OutcomeName(AgentTurnOutcome outcome) {
@@ -43,7 +43,6 @@ void WritePermissionReview(JsonWriter* w, const AgentHarnessEvent* event) {
   }
 }
 
-// Image blocks are deliberately skipped, not base64-inlined.
 void WriteToolContent(JsonWriter* w, const ToolResult* result) {
   StrBuf text = StrBuf_Make(w->Out->Backing, 128);
   if (result) {
@@ -64,6 +63,20 @@ void WriteOutcome(JsonWriter* w, const AgentHarnessEvent* event) {
   JsonWrite_String(w, "turn", TurnKindName(event->Turn.Kind));
   JsonWrite_String(w, "outcome", OutcomeName(event->Turn.Outcome));
   if (event->Turn.Error.Length) JsonWrite_String(w, "error", event->Turn.Error);
+}
+
+void WriteRunMetrics(JsonWriter* w, const AgentRunMetrics* metrics) {
+  JsonWrite_U64(w, "turns", metrics->Turns);
+  JsonWrite_U64(w, "durationMs", metrics->DurationMs);
+  JsonWrite_Key(w, "usage");
+  JsonWriter u = {};
+  JsonWrite_Begin(&u, w->Out);
+  JsonWrite_U64(&u, "input", metrics->InputTokens);
+  JsonWrite_U64(&u, "output", metrics->OutputTokens);
+  JsonWrite_U64(&u, "cacheRead", metrics->CacheReadTokens);
+  JsonWrite_U64(&u, "reasoning", metrics->ReasoningTokens);
+  JsonWrite_U64(&u, "totalTokens", metrics->TotalTokens);
+  JsonWrite_End(&u);
 }
 
 void WriteRetry(JsonWriter* w, const AgentHarnessEvent* event) {
@@ -88,7 +101,6 @@ const char* StreamDeltaType(StreamEventKind kind) {
 SessionResult AgentEventJson_Write(StrBuf* out, const AgentHarnessEvent* event) {
   if (!out || !event) return SessionResult_Invalid("event JSON arguments are invalid");
 
-  // A rejected event must leave `out` byte-for-byte unchanged.
   u32 mark = out->Length;
   auto restore = [out, mark](SessionResult result) {
     out->Length = mark;
@@ -117,6 +129,7 @@ SessionResult AgentEventJson_Write(StrBuf* out, const AgentHarnessEvent* event) 
     case AgentHarnessEventKind::TransientAgentEnd:
       JsonWrite_String(&w, "type", SVL("agent_end"));
       WriteOutcome(&w, event);
+      WriteRunMetrics(&w, &event->Turn.Metrics);
       break;
     case AgentHarnessEventKind::TransientTurnStart:
       JsonWrite_String(&w, "type", SVL("turn_start"));

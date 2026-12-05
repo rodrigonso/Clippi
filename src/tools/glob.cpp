@@ -172,7 +172,6 @@ static bool Glob_MatchSegments(const GlobSegment* input, u32 inputCount, const c
       while (next[0].Pos < next[0].End && next[0].Data[next[0].Pos] == '*')
         next[0].Pos++;
 
-      // Brace alternatives are slices; use the matched prefix's component boundary.
       bool directoryStar = doubleStar && (pathPos == 0 || path[pathPos - 1] == '/') &&
                            next[0].Pos < next[0].End && next[0].Data[next[0].Pos] == '/';
       if (directoryStar) {
@@ -267,43 +266,4 @@ bool Glob_MatchChecked(StrView pattern, StrView path, bool caseInsensitive, bool
   GlobSegment seg = GlobSegment{pattern.Data, 0, pattern.Length};
   *matched = Glob_MatchSegments(&seg, 1, path.Data, path.Length, 0, caseInsensitive, 0, &work);
   return !work.Limited;
-}
-
-static bool Glob_ParseError(StrBuf* err, const char* message) {
-  StrBuf_AppendCStr(err, "glob parse error: ");
-  StrBuf_AppendCStr(err, message);
-  return false;
-}
-
-bool Glob_Validate(StrView pattern, StrBuf* err) {
-  if (pattern.Length > 16384) return Glob_ParseError(err, "pattern exceeds 16 KiB limit");
-  bool brace = false;
-  for (u32 i = 0; i < pattern.Length; i++) {
-    char ch = pattern.Data[i];
-    if (!ch) return Glob_ParseError(err, "NUL byte in pattern");
-    if (ch == '\\') {
-      if (++i == pattern.Length) return Glob_ParseError(err, "dangling escape");
-      if (!pattern.Data[i]) return Glob_ParseError(err, "NUL byte in pattern");
-    } else if (ch == '{') {
-      if (brace) return Glob_ParseError(err, "nested brace alternatives are unsupported");
-      brace = true;
-    } else if (ch == '}') {
-      if (!brace) return Glob_ParseError(err, "unmatched closing brace");
-      brace = false;
-    } else if (ch == '[') {
-      u32 start = ++i;
-      if (i < pattern.Length && (pattern.Data[i] == '!' || pattern.Data[i] == '^')) i++;
-      if (i < pattern.Length && pattern.Data[i] == ']') i++;
-      for (; i < pattern.Length && pattern.Data[i] != ']'; i++) {
-        if (!pattern.Data[i]) return Glob_ParseError(err, "NUL byte in character class");
-        if (pattern.Data[i] == '\\') {
-          if (++i == pattern.Length) break;
-          if (!pattern.Data[i]) return Glob_ParseError(err, "NUL byte in character class");
-        }
-      }
-      if (i == pattern.Length || i == start)
-        return Glob_ParseError(err, "unclosed or empty character class");
-    }
-  }
-  return brace ? Glob_ParseError(err, "unclosed brace alternatives") : true;
 }

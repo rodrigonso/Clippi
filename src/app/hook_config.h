@@ -4,8 +4,6 @@
 #include "base/basics.h"
 #include "base/str.h"
 
-// Not in settings.json: AppSettings_Save drops keys it does not model.
-
 constexpr u32 HOOK_DEFAULT_TIMEOUT_MS = 10000;
 
 struct HookCommand {
@@ -33,7 +31,6 @@ enum class HookConfigLoadResult : u8 {
 
 StrView HookConfig_DefaultPath(Arena* arena);
 
-// Successful strings are owned by `arena`.
 HookConfigLoadResult HookConfig_Load(Arena* arena, StrView path, HookConfig* out);
 HookConfigLoadResult HookConfig_Parse(Arena* arena, StrView text, HookConfig* out);
 

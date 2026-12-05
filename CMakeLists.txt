@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.28)
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" CLIPPI_VERSION LIMIT_COUNT 1)
 project(Clippi VERSION "${CLIPPI_VERSION}" LANGUAGES NONE)
-if(NOT CMAKE_HOST_SYSTEM_NAME MATCHES "^(Windows|Darwin)$" OR
-   NOT CMAKE_SYSTEM_NAME MATCHES "^(Windows|Darwin)$")
-  message(FATAL_ERROR "Clippi supports only Windows and macOS (host: ${CMAKE_HOST_SYSTEM_NAME}, target: ${CMAKE_SYSTEM_NAME}).")
+if(NOT CMAKE_HOST_SYSTEM_NAME MATCHES "^(Windows|Darwin|Linux)$" OR
+   NOT CMAKE_SYSTEM_NAME MATCHES "^(Windows|Darwin|Linux)$")
+  message(FATAL_ERROR "Clippi supports only Windows, macOS, and Linux (host: ${CMAKE_HOST_SYSTEM_NAME}, target: ${CMAKE_SYSTEM_NAME}).")
 endif()
 enable_language(C CXX)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS VERSION)
@@ -11,6 +11,15 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS VERSION)
 option(CLIPPI_BUILD_CLI "Build the CLI and its networking dependencies" ON)
 option(CLIPPI_BUILD_TESTS "Build the offline-by-default test runner" OFF)
 option(CLIPPI_BUILD_EXAMPLES "Build the offline core example" OFF)
+option(CLIPPI_WERROR "Treat Clippi compiler warnings as errors" ON)
+set(CLIPPI_SANITIZE "none" CACHE STRING "Sanitizer mode: none, address, thread")
+set_property(CACHE CLIPPI_SANITIZE PROPERTY STRINGS none address thread)
+if(NOT CLIPPI_SANITIZE MATCHES "^(none|address|thread)$")
+  message(FATAL_ERROR "CLIPPI_SANITIZE must be none, address, or thread (got: ${CLIPPI_SANITIZE})")
+endif()
+if(MSVC AND CLIPPI_SANITIZE STREQUAL "thread")
+  message(FATAL_ERROR "CLIPPI_SANITIZE=thread is not supported on MSVC")
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -34,12 +43,38 @@ endif()
 function(clippi_target target)
   if(MSVC)
     target_compile_options(${target} PRIVATE
-      "$<$<COMPILE_LANGUAGE:CXX>:/GR-;/EHs-c-;/W4;/permissive-;/Zc:__cplusplus;/utf-8>")
+      "$<$<COMPILE_LANGUAGE:CXX>:/GR-;/EHs-c-;/W4;/permissive-;/Zc:__cplusplus;/utf-8;/sdl;/we4062;/we4150;/we4700;/we4715;/w44296>")
+    if(CLIPPI_WERROR)
+      target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/WX>")
+    endif()
+    if(CLIPPI_SANITIZE STREQUAL "address")
+      target_compile_options(${target} PRIVATE /fsanitize=address /Zi)
+      target_link_options(${target} PRIVATE /DEBUG /STACK:8388608)
+    else()
+      target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/guard:cf>")
+      target_link_options(${target} PRIVATE /GUARD:CF)
+    endif()
     target_compile_definitions(${target} PRIVATE
       _HAS_EXCEPTIONS=0 NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
   else()
     target_compile_options(${target} PRIVATE
-      -fno-exceptions -fno-rtti -fno-threadsafe-statics -Wall -Wextra)
+      -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++
+      -Wall -Wextra -Wundef -Wshadow -Wformat=2 -Wnull-dereference -Wimplicit-fallthrough
+      -ftrivial-auto-var-init=zero -fstack-protector-strong)
+    if(CLIPPI_WERROR)
+      target_compile_options(${target} PRIVATE -Werror)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      target_link_options(${target} PRIVATE -Wl,-z,relro,-z,now -Wl,-z,noexecstack)
+    endif()
+    if(CLIPPI_SANITIZE STREQUAL "address")
+      target_compile_options(${target} PRIVATE
+        -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+      target_link_options(${target} PRIVATE -fsanitize=address,undefined)
+    elseif(CLIPPI_SANITIZE STREQUAL "thread")
+      target_compile_options(${target} PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+      target_link_options(${target} PRIVATE -fsanitize=thread)
+    endif()
     set_target_properties(${target} PROPERTIES LINKER_LANGUAGE C)
   endif()
 endfunction()
@@ -84,7 +119,6 @@ add_library(clippi_core STATIC
   src/agent/hook_chain.cpp
   src/agent/primitives.cpp
   src/agent/permissions.cpp
-  src/agent/compaction.cpp
   src/agent/event_json.cpp
   src/prompts/prompts.cpp)
 clippi_target(clippi_core)
@@ -103,7 +137,6 @@ endif()
 
 if(CLIPPI_BUILD_CLI)
   include(cmake/curl.cmake)
-  include(cmake/pcre2.cmake)
   add_library(clippi_cli OBJECT
     src/net/http_curl.cpp
     src/net/loopback.cpp
@@ -136,21 +169,14 @@ if(CLIPPI_BUILD_CLI)
     src/auth/openrouter_oauth.cpp
     src/auth/openai_codex_oauth.cpp
     src/tools/exec.cpp
-    src/tools/search_regex.cpp
     src/tools/tool_select.cpp
     src/tools/truncate.cpp
-    src/tools/diff.cpp
-    src/tools/filelock.cpp
-    src/tools/read.cpp
-    src/tools/write.cpp
-    src/tools/edit.cpp
-    src/tools/ls.cpp
-    src/tools/find.cpp
-    src/tools/grep.cpp
     src/tools/ask_user.cpp
+    src/tools/persistent_shell.cpp
     src/tools/shell.cpp
     src/app/auth_flow.cpp
     src/app/browser.cpp
+    src/app/cli.cpp
     src/app/update.cpp
     src/app/command.cpp
     src/app/commands.cpp
@@ -158,6 +184,7 @@ if(CLIPPI_BUILD_CLI)
     src/app/dream.cpp
     src/app/event_pump.cpp
     src/app/extensions.cpp
+    src/app/freehand_context.cpp
     src/app/frontmatter.cpp
     src/app/hook_config.cpp
     src/app/hook_extension.cpp
@@ -180,10 +207,10 @@ if(CLIPPI_BUILD_CLI)
     src/app/wiki.cpp)
   clippi_target(clippi_cli)
   target_compile_definitions(clippi_cli PUBLIC CLIPPI_VERSION="${PROJECT_VERSION}")
-  target_link_libraries(clippi_cli PUBLIC clippi_core CURL::libcurl ${CLIPPI_PCRE2_TARGET})
+  target_link_libraries(clippi_cli PUBLIC clippi_core CURL::libcurl)
   if(WIN32)
     target_sources(clippi_cli PRIVATE src/term/term_win.cpp)
-    target_link_libraries(clippi_cli PUBLIC ws2_32 crypt32 advapi32 shell32)
+    target_link_libraries(clippi_cli PUBLIC ws2_32 crypt32 advapi32 user32 shell32)
   else()
     target_sources(clippi_cli PRIVATE src/term/term_posix.cpp)
     if(APPLE)
@@ -202,8 +229,6 @@ if(CLIPPI_BUILD_CLI)
   install(TARGETS clippi RUNTIME DESTINATION bin COMPONENT runtime)
   install(FILES "${curl_SOURCE_DIR}/COPYING"
     DESTINATION share/clippi/licenses/curl COMPONENT runtime)
-  install(FILES "${pcre2_SOURCE_DIR}/LICENCE.md"
-    DESTINATION share/clippi/licenses/pcre2 COMPONENT runtime)
   configure_file("cmake/DISTRIBUTION-${CMAKE_SYSTEM_NAME}.txt.in" generated/DISTRIBUTION.txt @ONLY)
   install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated/DISTRIBUTION.txt"
     DESTINATION share/clippi COMPONENT runtime)

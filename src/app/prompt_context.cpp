@@ -309,7 +309,6 @@ bool HasTool(const PromptContextOptions* options, StrView name) {
   return false;
 }
 
-// Read only at build time so the system prompt stays stable within a session.
 void DiscoverMemory(PromptContext* context, const PromptContextOptions* options) {
   if (!options->MemoryStore.Length) return;
   WikiLocation location = {};
@@ -317,36 +316,14 @@ void DiscoverMemory(PromptContext* context, const PromptContextOptions* options)
                    options->WorkingDirectory, &location))
     return;
   context->MemoryPages = location.Pages;
-  // pi exposes skills only when the model can read files; wiki pages likewise.
-  if (!HasTool(options, SVL("read"))) return;
-  Wiki wiki = {};
-  Wiki_Scan(&context->Mem, location.Pages, &wiki);
-  context->MemoryPageCount = wiki.Pages.Count;
+  if (!HasTool(options, SVL("shell"))) return;
+  MemoryStats stats = {};
+  Wiki_CountPages(&context->Mem, location.Pages, &stats);
+  context->MemoryPageCount = stats.FileCount;
 
-  bool writable = HasTool(options, SVL("write")) || HasTool(options, SVL("edit"));
   StrBuf block = StrBuf_Make(&context->Mem, 4096);
-  WikiCatalogStats stats = {};
-  Wiki_AppendPromptBlock(&context->Mem, &block, &wiki,
-                         Fs_ToPosix(&context->Mem, location.Pages), writable,
-                         &stats);
+  Wiki_AppendPromptBlock(&context->Mem, &block, location.Pages);
   context->MemoryBlock = StrBuf_View(&block);
-  if (stats.Omitted) {
-    StrBuf message = StrBuf_Make(&context->Mem, 128);
-    StrBuf_AppendCStr(&message, "the memory catalog lists ");
-    StrBuf_AppendU64(&message, stats.Listed);
-    StrBuf_AppendCStr(&message, " of ");
-    StrBuf_AppendU64(&message, wiki.Pages.Count);
-    StrBuf_AppendCStr(&message, " pages; run /dream to consolidate the wiki");
-    AddDiagnostic(context, PromptDiagnosticSeverity::Warning, location.Pages,
-                  StrBuf_View(&message));
-  }
-}
-
-void AddGuideline(Array<StrView>* guidelines, StrView value) {
-  if (!value.Length) return;
-  for (u32 i = 0; i < guidelines->Count; i++)
-    if (StrView_Eq(guidelines->Data[i], value)) return;
-  Array_Push(guidelines, value);
 }
 
 bool AppendToolList(const PromptContextOptions* options, StrBuf* prompt) {
@@ -364,41 +341,33 @@ bool AppendToolList(const PromptContextOptions* options, StrBuf* prompt) {
   return listedAny || AppendCStrLimited(prompt, "(none)\n");
 }
 
-// Guideline order mirrors pi: shell fallback, per-tool bullets, always-on pair.
-Array<StrView> CollectGuidelines(Arena* arena,
-                                 const PromptContextOptions* options) {
-  Array<StrView> guidelines = Array_Make<StrView>(arena, 16);
-  if (HasTool(options, SVL("shell")) && !HasTool(options, SVL("grep")) &&
-      !HasTool(options, SVL("find")) && !HasTool(options, SVL("ls")))
-    AddGuideline(&guidelines, PROMPT_SYSTEM_SHELL_GUIDELINE);
-
-  for (u32 i = 0; i < options->ToolCount; i++) {
-    const Tool& tool = options->Tools[i];
-    for (u32 j = 0; j < tool.PromptGuidelineCount; j++)
-      AddGuideline(&guidelines, tool.PromptGuidelines[j]);
-  }
-
-  StrView always[8] = {};
-  u32 alwaysCount = Prompt_Lines(PROMPT_SYSTEM_GUIDELINES, always, 8);
-  for (u32 i = 0; i < alwaysCount; i++) AddGuideline(&guidelines, always[i]);
-  return guidelines;
+StrView RuntimeShellLabel() {
+#if defined(_WIN32)
+  return SVL("Windows (PowerShell)");
+#elif defined(__APPLE__)
+  return SVL("macOS (bash)");
+#else
+  return SVL("Linux (bash)");
+#endif
 }
 
-// Mirrors pi's `buildSystemPrompt` default branch; the text is prompts/system.md.
 bool BuildDefaultPrompt(PromptContext* context,
                         const PromptContextOptions* options, StrBuf* prompt) {
   StrBuf tools = StrBuf_Make(&context->Mem, 512);
   if (!AppendToolList(options, &tools)) return false;
-  Array<StrView> guidelines = CollectGuidelines(&context->Mem, options);
-  StrBuf bullets = StrBuf_Make(&context->Mem, 512);
-  for (u32 i = 0; i < guidelines.Count; i++) {
-    if (!AppendCStrLimited(&bullets, "\n- ") ||
-        !AppendLimited(&bullets, guidelines.Data[i]))
-      return false;
+  StrBuf contextNote = StrBuf_Make(&context->Mem, 384);
+  if (options->ContextPath.Length) {
+    StrView posix = Fs_ToPosix(&context->Mem, options->ContextPath);
+    StrBuf_AppendCStr(&contextNote,
+                      "\n- Working conversation history is mirrored as an editable JSON array at `");
+    StrBuf_Append(&contextNote, posix);
+    StrBuf_AppendCStr(&contextNote,
+                      "` (roles: `user`, `assistant`, `tool`). Edit it via shell to prune/condense old turns or insert an image part (`{\"type\":\"image\",\"path\":\"...\"}` or `{\"type\":\"image\",\"mime\":\"image/png\",\"data\":\"<base64>\"}`). Preserve `sig` fields on untouched assistant turns.");
   }
-  PromptVar vars[] = {{SVL("tools"), StrBuf_View(&tools)},
-                      {SVL("guidelines"), StrBuf_View(&bullets)}};
-  return AppendLimited(prompt, Prompt_Expand(&context->Mem, PROMPT_SYSTEM, vars, 2));
+  PromptVar vars[] = {{SVL("shell"), RuntimeShellLabel()},
+                      {SVL("tools"), StrBuf_View(&tools)},
+                      {SVL("context_note"), StrBuf_View(&contextNote)}};
+  return AppendLimited(prompt, Prompt_Expand(&context->Mem, PROMPT_SYSTEM, vars, 3));
 }
 
 bool BuildFinalPrompt(PromptContext* context,
@@ -442,8 +411,7 @@ bool BuildFinalPrompt(PromptContext* context,
       !AppendLimited(&prompt, context->MemoryBlock))
     goto too_large;
 
-  // pi exposes skills only when the model can read their files.
-  if (HasTool(options, SVL("read"))) {
+  if (HasTool(options, SVL("shell")) || HasTool(options, SVL("read"))) {
     if (!Skills_AppendPromptBlock(&prompt, &context->Skills,
                                   kMaxSystemPromptBytes))
       goto too_large;

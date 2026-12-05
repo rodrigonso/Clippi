@@ -280,13 +280,27 @@ static void TestModelCache() {
 }
 
 void TestProviderRegistry() {
-  CHECK_ALL(ProviderRegistry_Count() == 2,
+  CHECK_ALL(ProviderRegistry_Count() == 3,
             ProviderRegistry_At(ProviderRegistry_Count()) == nullptr,
             ProviderRegistry_Find(SVL("nonexistent")) == nullptr,
             ProviderRegistry_Find(SVL("missing")) == nullptr);
-  CHECK_ALL(ProviderRegistry_Find(SVL("openai")) == nullptr,
-            ProviderRegistry_Find(SVL("anthropic")) == nullptr,
+  CHECK_ALL(ProviderRegistry_Find(SVL("anthropic")) == nullptr,
             ProviderRegistry_Find(SVL("openai-compat")) == nullptr);
+
+  const ProviderSpec* openai = ProviderRegistry_Find(SVL("openai"));
+  CHECK(openai != nullptr);
+  if (openai) {
+    CHECK_ALL(StrView_EqCStr(openai->Name, "OpenAI"),
+              openai->SignIn == ProviderSignIn::ApiKey,
+              openai->ApiKeyEnvVar != nullptr &&
+                  strcmp(openai->ApiKeyEnvVar, "OPENAI_API_KEY") == 0,
+              openai->Endpoint != nullptr &&
+                  openai->Endpoint->Dialect == ResponsesDialect::OpenAI &&
+                  StrView_EqCStr(openai->Endpoint->BaseUrl,
+                                 "https://api.openai.com/v1") &&
+                  strcmp(openai->Endpoint->BaseUrlEnvVar, "OPENAI_BASE_URL") ==
+                      0);
+  }
 
   for (u32 i = 0; i < ProviderRegistry_Count(); i++) {
     const ProviderSpec* spec = ProviderRegistry_At(i);
@@ -339,7 +353,8 @@ void TestProviderRegistry() {
             provider.Ctx == (void*)openrouter->Endpoint);
 
   const ProviderSpec* codex = ProviderRegistry_Find(SVL("openai-codex"));
-  CHECK(codex == ProviderRegistry_At(1));
+  CHECK(openai == ProviderRegistry_At(1));
+  CHECK(codex == ProviderRegistry_At(2));
   CHECK_ALL(StrView_EqCStr(codex->Name, "ChatGPT"),
             StrView_EqCStr(codex->DefaultModel, "gpt-6.1-sol"),
             codex->ApiKeyEnvVar == nullptr,

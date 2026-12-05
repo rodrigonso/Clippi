@@ -323,7 +323,6 @@ void TestRunnerShutdownIsBounded() {
   HookRunner* runner = HookRunner_Create(&a, &config, &session);
   CHECK(runner != nullptr);
 
-  // Far more than the queue holds, each nominally a 600 s hook.
   for (u32 i = 0; i < 200; i++)
     HookRunner_Dispatch(runner, HookEvent::Stop, StrView{"", 0});
 
@@ -342,7 +341,6 @@ void TestExecInputTimeout() {
   Arena a = ArenaCreate();
 
   u64 start = MonotonicMillis();
-  // A leading quoted path doubles as the `cmd /c` re-wrapping regression.
   StrView hangCommand = SelfCommand(&a, "--hang", SVL("30000"));
   ExecResult result =
       Exec_RunShellInput(&a, hangCommand, SVL("{\"ignored\":true}"), 500, nullptr);
@@ -361,7 +359,7 @@ void TestExecInputTimeout() {
 void TestExecInputCapture() {
   Arena a = ArenaCreate();
 
-  const int kLines = 4000;  // ~260 KB, several times any default pipe buffer
+  const int kLines = 4000;
   StrView floodCommand = SelfCommand(&a, "--flood-stdout", SVL("4000"));
   StrBuf captured = StrBuf_Make(&a, 1024);
   u64 start = MonotonicMillis();
@@ -370,7 +368,6 @@ void TestExecInputCapture() {
   u64 elapsed = MonotonicMillis() - start;
   CHECK_ALL(result.Spawned, !result.TimedOut, result.ExitCode == 0, elapsed < 30000);
 
-  // Count newlines, not bytes: Windows CRLF-translates the child's text-mode stdout.
   u32 newlines = 0;
   for (u32 i = 0; i < result.Output.Length; i++)
     if (result.Output.Data[i] == '\n') newlines++;
@@ -574,7 +571,6 @@ void TestGateDecision() {
   ArenaRelease(&a);
 }
 
-// Repeats to catch a rare POSIX elapsed-time underflow; keep both the count and the sleep.
 void TestExecInputTimeoutIsNotSpurious() {
   Arena a = ArenaCreate();
 

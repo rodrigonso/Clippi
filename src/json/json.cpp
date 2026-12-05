@@ -17,7 +17,6 @@ struct P {
   bool ok;
 };
 
-// The parser and every DOM walker recurse per level; this bound keeps hostile input from exhausting a worker stack.
 bool EnterContainer(P* s) {
   if (++s->depth > JSON_MAX_DEPTH) {
     s->ok = false;
@@ -92,7 +91,6 @@ StrView ParseString(P* s) {
       if (scan < s->end) scan++;
     }
   }
-  // Unescaping never expands a JSON string beyond its raw byte length, so sizing up front avoids doubling waste.
   u32 cap = scan > start ? (u32)(scan - start) : 16u;
   StrBuf b = StrBuf_Make(s->a, cap < 16u ? 16u : cap);
   while (s->p < s->end) {
@@ -149,7 +147,6 @@ StrView ParseString(P* s) {
 
 JsonValue* ParseValue(P* s);
 
-// Running out of input before the closing bracket is an error, so a truncated document never reads as complete.
 JsonValue* ParseObject(P* s) {
   if (!EnterContainer(s)) return nullptr;
   SkipWs(s);
@@ -280,15 +277,12 @@ JsonValue* ParseValue(P* s) {
     s->ok = false;
     return nullptr;
   }
-  // strtod alone would also take "+1", "-inf", "0x10", "01" and "1.", so it must consume exactly
-  // the JSON number span. A finite check rejects "1e400".
   const char* numberEnd = ScanNumber(s->p, s->end);
   if (!numberEnd) {
     s->ok = false;
     return nullptr;
   }
   u32 length = (u32)(numberEnd - s->p);
-  // The input view is not NUL-terminated, so strtod reads from a copy.
   char local[64];
   char* text = length < sizeof(local) ? local : ArenaPushArray(s->a, char, length + 1u);
   memcpy(text, s->p, length);
@@ -403,8 +397,6 @@ void Json_WriteString(StrBuf* b, StrView s) {
   for (u32 i = 0; i < s.Length; i++) {
     char c = s.Data[i];
     if ((u8)c >= 0x80) {
-      // Providers reject non-UTF-8 bodies, and bad text would be replayed from history on every
-      // later request; this is the single serialization choke point that holds the invariant.
       u32 length = StrView_Utf8SequenceLength(s, i);
       if (length) {
         StrBuf_Append(b, StrView{s.Data + i, length});

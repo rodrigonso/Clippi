@@ -69,7 +69,6 @@ void PutScaled(char* buf, u32 cap, u32* len, u64 v) {
   Put(buf, cap, len, units[unit]);
 }
 
-// Any nonzero occupancy shows at least one step: an empty bar means unknown.
 void PutContextBar(char* buf, u32 cap, u32* len, u32 tokens, u32 window,
                    u32* fillEnd) {
   constexpr u64 kSteps = kContextBarCells * 2;
@@ -200,7 +199,6 @@ void BuildStatusComponents(Tui* t, u16 statusY, u16 cols) {
   char* right = (char*)Ui_FrameAlloc(&t->Ui, 256, alignof(char));
   u32 leftLength = 0;
   u32 rightLength = 0;
-  // The inset clears the scrollbar column; format against the usable width, not `cols`.
   constexpr u16 kStatusInset = 1;
   u16 contentCols = cols > 2 * kStatusInset ? (u16)(cols - 2 * kStatusInset) : 0;
   TuiStatusBar bar = {};

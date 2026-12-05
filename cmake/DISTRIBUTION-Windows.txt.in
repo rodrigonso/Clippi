@@ -5,13 +5,10 @@ adds bin to your user PATH, and enables "clippi upgrade". You can instead
 extract it anywhere and run bin\clippi.exe directly. License notices
 accompany the executable. The core SDK is separate.
 
-The grep tool searches in-process and requires no external search executable.
 Normal use does not download or install helper tools, libraries, or runtimes.
 
 libcurl @curl_version@ is statically linked; its license is in licenses/curl.
 Source archive SHA256: @curl_hash@
-PCRE2 @pcre2_version@ (8-bit) is statically linked; its license is in licenses/pcre2.
-PCRE2 source archive SHA256: @pcre2_hash@
 HTTPS uses native Schannel and the Windows certificate store. Windows 10 or
 later is required. Clippi statically links the release CRT and needs no
 VC runtime DLLs. Debug runtimes are never packaged.

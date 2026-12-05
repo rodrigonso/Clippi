@@ -28,8 +28,6 @@ void WriteCanonicalObject(StrBuf* out, StrView json, StrView fallback) {
   ArenaRestore(out->Backing, mark);
 }
 
-// Sized from what the body will hold: doubling up from a small buffer would leave about as many
-// dead bytes in the turn's arena as the body itself.
 u32 EstimateRequestBytes(const LlmContext* context) {
   u64 bytes = 4096 + context->SystemPrompt.Length;
   for (u32 i = 0; i < context->ToolCount; i++) {
@@ -107,7 +105,6 @@ bool AssistantIsSendable(const Message* message) {
   return false;
 }
 
-// Item ids are scoped to the model that issued them; replaying one against another model is rejected.
 bool SignaturesReplayable(const Message* message, const Model* model) {
   return message && model && StrView_Eq(message->Provider, model->Provider) &&
          StrView_Eq(message->Model, model->Id);
@@ -160,7 +157,6 @@ void WriteAssistantItems(StrBuf* out, Arena* arena, const Model* model,
   for (u32 i = 0; i < message->Content.Count; i++) {
     const Content* content = &message->Content.Data[i];
     if (content->Kind == ContentKind::Thinking) {
-      // A reasoning block without its server-issued item cannot be reconstructed, so it is dropped.
       if (!replayable || !content->Signature.Length) continue;
       u32 reserve = content->Signature.Length <= (UINT_MAX - 64) / 2
                         ? content->Signature.Length * 2 + 64
@@ -196,7 +192,6 @@ void WriteAssistantItems(StrBuf* out, Arena* arena, const Model* model,
     StrBuf_AppendCStr(out, ",\"name\":");
     Json_WriteString(out, content->ToolName);
     StrBuf_AppendCStr(out, ",\"arguments\":");
-    // `arguments` is a JSON *string* holding JSON.
     StrBuf canonical =
         StrBuf_Make(out->Backing, content->ToolArgsJson.Length + 16);
     WriteCanonicalObject(&canonical, content->ToolArgsJson, SVL("{}"));
@@ -222,7 +217,6 @@ ResponsesSlot* FindSlot(ResponsesParse* state, i64 outputIndex) {
   return nullptr;
 }
 
-// Blocks are pushed as items open, so a block's index is fixed before any delta arrives.
 ResponsesSlot* StartSlot(ResponsesParse* state, i64 outputIndex,
                          JsonValue* item) {
   ResponsesSlot* existing = FindSlot(state, outputIndex);
@@ -354,7 +348,6 @@ void ReadUsage(ResponsesParse* state, JsonValue* response) {
   JsonValue* outputDetails = Json_Get(usage, "output_tokens_details");
   u32 cached = ReadU32(inputDetails, "cached_tokens");
   state->Use.CacheRead = cached;
-  // `input_tokens` includes cached tokens; subtract so Input means "billed at full rate".
   state->Use.Input = input >= cached ? input - cached : input;
   state->Use.Output = output;
   state->Use.Reasoning = ReadU32(outputDetails, "reasoning_tokens");
@@ -446,7 +439,6 @@ void HandleEvent(ResponsesParse* state, JsonValue* event) {
 
 void HandleData(ResponsesParse* state, StrView data) {
   if (!data.Length || Eq(data, "[DONE]")) return;
-  // The payload is a slice of the parser's own writable buffer, so it is null-terminated in place.
   char* end = (char*)(data.Data + data.Length);
   char saved = *end;
   *end = '\0';
@@ -483,9 +475,11 @@ bool JsonArrayHasString(JsonValue* values, const char* expected) {
   return false;
 }
 
-bool IsAgentModel(JsonValue* value) {
+bool IsAgentModel(JsonValue* value, ResponsesDialect dialect) {
   JsonValue* parameters = Json_Get(value, "supported_parameters");
-  if (!JsonArrayHasString(parameters, "tools")) return false;
+  if (parameters || dialect != ResponsesDialect::OpenAI) {
+    if (!JsonArrayHasString(parameters, "tools")) return false;
+  }
 
   JsonValue* architecture = Json_Get(value, "architecture");
   if (!Json_IsObject(architecture)) return true;
@@ -495,7 +489,6 @@ bool IsAgentModel(JsonValue* value) {
          (!Json_IsArray(outputs) || JsonArrayHasString(outputs, "text"));
 }
 
-// Capabilities the catalog does not advertise are not inferred from the model id.
 void ApplyAdvertisedCapabilities(Model* model, JsonValue* value) {
   if (!model || !Json_IsObject(value)) return;
   JsonValue* parameters = Json_Get(value, "supported_parameters");
@@ -522,7 +515,6 @@ void ApplyAdvertisedCapabilities(Model* model, JsonValue* value) {
     model->DefaultEffort = defaultEffort;
 }
 
-// Levels Clippi has no tier for (such as "minimal") are not offered.
 void ApplyCodexCapabilities(Model* model, JsonValue* value) {
   model->EffortMask = 0;
   model->DefaultEffort = ModelEffort::None;
@@ -598,28 +590,24 @@ StrBuf Responses_BuildRequest(Arena* arena, const Model* model,
   StrBuf out = StrBuf_Make(arena, EstimateRequestBytes(context));
   StrBuf_AppendCStr(&out, "{\"model\":");
   Json_WriteString(&out, model->Id);
-  // Clippi keeps the whole transcript itself; reasoning comes back encrypted instead.
   StrBuf_AppendCStr(&out, ",\"store\":false,\"stream\":true");
 
   if (context->SystemPrompt.Length) {
     StrBuf_AppendCStr(&out, ",\"instructions\":");
     Json_WriteString(&out, context->SystemPrompt);
   } else if (codex) {
-    // The ChatGPT backend refuses a request without instructions.
     StrBuf_AppendCStr(&out, ",\"instructions\":\"You are a helpful assistant.\"");
   }
 
   i32 maxTokens = options && options->MaxTokens > 0
                       ? options->MaxTokens
                       : (model->MaxTokens ? (i32)model->MaxTokens : 0);
-  // The ChatGPT backend rejects an output budget outright.
   if (maxTokens > 0 && !codex) {
     StrBuf_AppendCStr(&out, ",\"max_output_tokens\":");
     StrBuf_AppendU64(&out, (u64)maxTokens);
   }
 
   if (profile.Effort != ModelEffort::None) {
-    // On OpenRouter "ultra" is the wire's "max"; the ChatGPT backend's levels go back verbatim.
     ModelEffort wireEffort =
         profile.Effort == ModelEffort::Ultra && !codex ? ModelEffort::Max
                                                        : profile.Effort;
@@ -750,15 +738,16 @@ bool Responses_ParseModelsResponse(Arena* arena,
       out->Error = SVL("the models response contains a model without an ID");
       return false;
     }
-    if (!IsAgentModel(value)) continue;
+    if (!IsAgentModel(value,
+                      endpoint ? endpoint->Dialect
+                               : ResponsesDialect::OpenRouter))
+      continue;
 
     Model model = Responses_Model(arena, endpoint, StrView_Dup(arena, id));
     u32 contextWindow = (u32)Json_GetInt(value, "context_length", 0);
     if (!contextWindow)
       contextWindow = (u32)Json_GetInt(value, "context_window", 0);
     if (contextWindow) model.ContextWindow = contextWindow;
-    // Max output is deliberately not read from the catalog: naming the model's ceiling makes a
-    // metered gateway reserve credit for the whole of it.
     ApplyAdvertisedCapabilities(&model, value);
     StrView name = Json_GetStr(value, "name");
     if (name.Length) model.Name = StrView_Dup(arena, name);
@@ -809,7 +798,6 @@ bool Responses_ParseCodexModelsResponse(Arena* arena,
     StrView name = Json_GetStr(value, "display_name");
     if (name.Length) model.Name = StrView_Dup(arena, name);
 
-    // Stable insertion keeps the backend's order among equal priorities.
     f64 priority = Json_GetNum(value, "priority", 0);
     u32 at = out->Count;
     while (at && priorities[at - 1] > priority) {

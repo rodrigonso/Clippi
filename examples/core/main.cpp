@@ -58,7 +58,6 @@ int main() {
   config.ProviderImpl.Stream = LocalProvider;
   config.PermissionMode = AgentPermissionMode::Ask;
   AgentHarness harness = {};
-  // Init takes ownership of the log; config and provider context outlive Run.
   bool ok = Report(AgentHarness_Init(&harness, log, &config));
   if (ok) ok = Report(AgentHarness_Run(&harness, SVL("Say hello")));
   AgentTranscriptSnapshot snapshot = {};

@@ -2,7 +2,6 @@
 #include "base/str.h"
 #include "llm/types.h"
 
-// Each step yields one assistant message; running past the last step yields an empty Stop message.
 struct ScriptToolCall {
   StrView Name;
   StrView Id;

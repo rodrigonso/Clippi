@@ -19,7 +19,6 @@ inline void LoadDiagnostic_Add(Arena* arena, Array<LoadDiagnostic>* diagnostics,
   Array_Push(diagnostics, diagnostic);
 }
 
-// The caller restores scratch after parsing the returned content.
 inline bool Loader_ReadFile(Arena* arena, Arena* scratch,
                             Array<StrView>* seenPaths,
                             Array<LoadDiagnostic>* diagnostics,
@@ -27,7 +26,6 @@ inline bool Loader_ReadFile(Arena* arena, Arena* scratch,
                             StrView readErrorMessage, StrView* content) {
   for (u32 i = 0; i < seenPaths->Count; i++)
     if (Fs_PathEquals(seenPaths->Data[i], canonical)) return false;
-  // Failed files are remembered too, so repeated roots do not repeat warnings.
   Array_Push(seenPaths, StrView_Dup(arena, canonical));
 
   FsStat stat = Fs_Stat(canonical);

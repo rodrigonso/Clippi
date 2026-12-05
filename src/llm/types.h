@@ -4,9 +4,6 @@
 #include "base/basics.h"
 #include "base/str.h"
 
-// Port of pi's packages/ai/src/types.ts. In a live session every StrView points into the
-// session content blob.
-
 enum class Role : u8 { User, Assistant, ToolResult };
 
 enum class ContentKind : u8 { Text, Thinking, ToolCall, Image };
@@ -17,14 +14,11 @@ struct Content {
   StrView ToolId;
   StrView ToolName;
   StrView ToolArgsJson;
-  StrView ImageData;      // base64
+  StrView ImageData;
   StrView ImageMimeType;
-  // Provider identity replayed verbatim on the next request (a reasoning block's whole item JSON,
-  // including encrypted_content). Empty for blocks Clippi synthesized, sent under a generated id.
   StrView Signature;
 };
 
-// GCC rejects a member named like its type ([basic.scope.class]), so `Content` members use this alias.
 using ContentArray = Array<Content>;
 
 inline Content Content_Text(StrView text) {
@@ -93,6 +87,12 @@ struct Usage {
   u32 Reasoning;
   u32 TotalTokens;
 };
+
+inline u64 Usage_TotalTokens(const Usage* use) {
+  if (!use) return 0;
+  if (use->TotalTokens) return use->TotalTokens;
+  return (u64)use->Input + (u64)use->CacheRead + (u64)use->Output;
+}
 
 enum class StopReason : u8 { Stop, Length, ToolUse, Error, Aborted };
 
@@ -374,7 +374,6 @@ inline u32 ModelContextWindow_Format(char* buffer, u32 capacity,
   return length;
 }
 
-// Port of pi's AssistantMessageEvent, as a push callback instead of async iterators.
 enum class StreamEventKind : u8 {
   Start,
   TextStart,
@@ -393,7 +392,7 @@ enum class StreamEventKind : u8 {
 struct StreamEvent {
   StreamEventKind Kind;
   u32 ContentIndex;
-  StrView Delta;  // for *_delta events; zero-copy slice of provider buffer
+  StrView Delta;
 };
 
 struct StreamSink {
@@ -414,7 +413,6 @@ struct ProviderAuth {
 
 enum class LlmToolChoice : u8 { Auto, NamedFunction };
 
-// Zero initialization preserves the normal request shape.
 struct LlmRequestControls {
   LlmToolChoice ToolChoice;
   StrView ToolName;
@@ -424,16 +422,13 @@ struct LlmRequestControls {
 
 struct StreamOptions {
   ProviderAuth Auth;
-  i32 MaxTokens;            // 0 => use model default
+  i32 MaxTokens;
   ModelRequestProfile Profile;
   LlmRequestControls Request;
   volatile i32* Abort;
-  // Null (the default) disables transport-level retry.
   const HttpRetryPolicy* Retry;
 };
 
-// The final Message is allocated from `arena`; on false the error is still in `out` with
-// Stop == Error/Aborted.
 struct Provider {
   void* Ctx;
   bool (*Stream)(void* ctx, Arena* arena, const Model* model, const LlmContext* context,

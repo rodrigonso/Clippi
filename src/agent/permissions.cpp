@@ -36,7 +36,6 @@ StrView BuildFallbackAction(Arena* arena, StrView toolName) {
   return StrBuf_View(&action);
 }
 
-// A clipped action ends in a marker so no one mistakes a prefix for the whole call.
 StrView SanitizeAction(Arena* arena, StrView action, bool* clipped) {
   constexpr u32 MARKER_ROOM = 64;
   *clipped = action.Length > AGENT_PERMISSION_MAX_ACTION_BYTES;
@@ -208,7 +207,6 @@ AgentPermissionRequest* AddRequestLocked(
     AgentPermissionEngine* engine, StrView toolName, StrView argumentsJson,
     StrView grantKey, StrView action, StrView rationale) {
   if (engine->Requests.Count >= AGENT_PERMISSION_MAX_REQUESTS) return nullptr;
-  // Decide already bounded everything except the reviewer's rationale.
   AgentPermissionRequest request = {};
   request.Id = DurableId_Generate();
   request.ToolName = StrView_Dup(&engine->Run, toolName);
@@ -315,7 +313,6 @@ void AgentPermissionEngine_SetWritableRoots(AgentPermissionEngine* engine,
   for (u32 i = 0; i < count; i++)
     if (roots[i].Length)
       Array_Push(&engine->WritableRoots, StrView_Dup(&engine->RootMem, roots[i]));
-  // A cached review was decided against the old scope.
   Atomic_StoreI32(&engine->Revision, Atomic_LoadI32(&engine->Revision) + 1);
 }
 
@@ -423,12 +420,10 @@ void AgentPermission_Decide(Arena* arena, const AgentPermissionGate* gate,
       tool->PermissionEffect == ToolPermissionEffect::UserInteraction)
     return;
 
-  // Yolo must bypass classification failures as well as classified actions.
   if (AgentPermissionEngine_GetMode(engine) == AgentPermissionMode::Yolo) return;
 
   ToolPermissionInfo info = {};
   if (tool->DescribePermission) {
-    // Snapshotted so a concurrent root change cannot be observed half-made.
     ToolPermissionScope scope = {};
     scope.WorkingDirectory = engine->WorkingDirectory;
     {
@@ -458,8 +453,6 @@ void AgentPermission_Decide(Arena* arena, const AgentPermissionGate* gate,
   StrView displayAction = SanitizeAction(arena, info.Action, &actionClipped);
   AgentPermissionReviewRequest request = {};
   request.ToolName = tool->Name;
-  // The reviewer would judge only the visible prefix of a clipped action, so
-  // such an action always goes to a person.
   request.ActionIncomplete = info.ReviewIncomplete || actionClipped;
   request.Action = StrView_ClampUtf8(info.Action, AGENT_PERMISSION_MAX_ACTION_BYTES);
   if (!info.GrantKey.Length)

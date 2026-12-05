@@ -200,7 +200,6 @@ void LoadExplicitPath(LoadContext* ctx, Arena* scratch, StrView path) {
   LoadSkillFile(ctx, scratch, path);
 }
 
-// Every ancestor is checked, broad first; the first definition still wins.
 void LoadAgentsAncestors(LoadContext* ctx, Arena* scratch,
                          StrView workingDirectory) {
   usize mark = scratch->Used;
@@ -223,8 +222,6 @@ void LoadAgentsAncestors(LoadContext* ctx, Arena* scratch,
   ArenaRestore(scratch, mark);
 }
 
-// pi escapes five characters here, one more than project-context framing;
-// reusing that escaper would drop `&apos;`.
 u64 EscapedLength(StrView value) {
   u64 length = value.Length;
   for (u32 i = 0; i < value.Length; i++) {
