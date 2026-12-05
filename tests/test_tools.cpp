@@ -1137,24 +1137,53 @@ static void TestPersistentShell(Arena* a) {
     StrBuf_AppendCStr(&readArgs, "{\"action\":\"read\",\"session_id\":\"");
     StrBuf_Append(&readArgs, sid);
     StrBuf_AppendCStr(&readArgs, "\",\"wait_ms\":5000}");
-    bool sawDone = false;
-    bool sawExited = false;
-    for (u32 i = 0; i < 10 && !sawExited; i++) {
-      ToolResult rd = {};
-      StrBuf rdErr = StrBuf_Make(a, 128);
-      CHECK(RunTool(tool, a, StrBuf_View(&readArgs), &rd, &rdErr));
-      CHECK(rd.Content.Count == 1);
-      if (StrView_Contains(rd.Content.Data[0].Text, "bg_done")) sawDone = true;
-      if (StrView_Contains(rd.Content.Data[0].Text, "status: exited (code 0)"))
-        sawExited = true;
-    }
-    CHECK_ALL(sawDone, sawExited);
+    ToolResult rd = {};
+    StrBuf rdErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&readArgs), &rd, &rdErr));
+    CHECK(rd.Content.Count == 1);
+    CHECK_ALL(StrView_Contains(rd.Content.Data[0].Text, "bg_done"),
+              StrView_Contains(rd.Content.Data[0].Text, "status: exited (code 0)"));
 
     ToolResult after = {};
     StrBuf afterErr = StrBuf_Make(a, 128);
     CHECK(RunTool(tool, a, SVL("{\"action\":\"list\"}"), &after, &afterErr));
     CHECK(after.Content.Count == 1);
     CHECK(StrView_Contains(after.Content.Data[0].Text, "(no active sessions)"));
+  }
+
+  // read honors wait_ms even when earlier output is already buffered, rather
+  // than returning early on the first line; wait_ms=0 polls immediately.
+  {
+    ToolResult st = {};
+    StrBuf stErr = StrBuf_Make(a, 128);
+#if defined(_WIN32)
+    StrView multiStart = SVL(
+        "{\"action\":\"start\",\"command\":\"Write-Output chunk1; "
+        "Start-Sleep -Milliseconds 350; Write-Output chunk2\",\"wait_ms\":0}");
+#else
+    StrView multiStart = SVL(
+        "{\"action\":\"start\",\"command\":\"echo chunk1; sleep 0.35; "
+        "echo chunk2\",\"wait_ms\":0}");
+#endif
+    CHECK(RunTool(tool, a, multiStart, &st, &stErr));
+    CHECK(st.Content.Count == 1);
+    StrView sid = ExtractSessionId(st.Content.Data[0].Text);
+    CHECK(sid.Length > 0);
+
+    // Give chunk1 time to land in the ring buffer before calling read.
+    Sleep_Ms(120);
+
+    StrBuf readArgs = StrBuf_Make(a, 96);
+    StrBuf_AppendCStr(&readArgs, "{\"action\":\"read\",\"session_id\":\"");
+    StrBuf_Append(&readArgs, sid);
+    StrBuf_AppendCStr(&readArgs, "\",\"wait_ms\":5000}");
+    ToolResult rd = {};
+    StrBuf rdErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&readArgs), &rd, &rdErr));
+    CHECK(rd.Content.Count == 1);
+    CHECK_ALL(StrView_Contains(rd.Content.Data[0].Text, "chunk1"),
+              StrView_Contains(rd.Content.Data[0].Text, "chunk2"),
+              StrView_Contains(rd.Content.Data[0].Text, "status: exited (code 0)"));
   }
 
   // close_stdin sends EOF to a command reading stdin.

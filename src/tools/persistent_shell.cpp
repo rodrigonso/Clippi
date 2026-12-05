@@ -10,6 +10,8 @@
 
 static constexpr u32 PERSISTENT_SHELL_MAX_SESSIONS = 8;
 static constexpr u32 PERSISTENT_SHELL_RING_BYTES = 256u << 10;
+static constexpr u32 PERSISTENT_SHELL_READ_HIGH_WATER =
+    (PERSISTENT_SHELL_RING_BYTES * 3u) / 4u;
 static constexpr u32 PERSISTENT_SHELL_MAX_WAIT_MS = 3600000;
 static constexpr u32 PERSISTENT_SHELL_DEFAULT_WAIT_MS = 1000;
 static constexpr u32 PERSISTENT_SHELL_INTERACTIVE_START_WAIT_MS = 200;
@@ -165,9 +167,15 @@ static void WaitForOutputLocked(PersistentShellManager* mgr,
   u64 start = MonotonicMillis();
   u64 deadline = start + (u64)waitMs;
   u64 initialTotal = slot->TotalBytes;
+  u64 initialDropped = slot->DroppedBytes;
   for (;;) {
     if (slot->Exited || slot->Killed || slot->Reaping) break;
     if (abort && Atomic_LoadI32(abort)) break;
+    if (!settleOnData &&
+        (slot->RingCount >= PERSISTENT_SHELL_READ_HIGH_WATER ||
+         slot->DroppedBytes > initialDropped)) {
+      break;
+    }
     u64 now = MonotonicMillis();
     if (now >= deadline) break;
     u64 remain = deadline - now;
@@ -634,9 +642,8 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       return false;
     }
     slot->ActiveOps++;
-    // If output is already buffered or the process already exited, return immediately.
-    if (slot->RingCount == 0 && !slot->Exited && !slot->Killed) {
-      WaitForOutputLocked(mgr, slot, waitMs, true, abort);
+    if (!slot->Exited && !slot->Killed) {
+      WaitForOutputLocked(mgr, slot, waitMs, false, abort);
     }
 
     u64 dropped = 0;
@@ -761,7 +768,8 @@ Tool PersistentShellTool(PersistentShellToolContext* context) {
   t.Label = SVL("Persistent Shell");
   t.Description = SVL(
       "Manage persistent piped shell sessions across turns (start, write, read, kill, list). "
-      "Use for stateful shells, REPLs, servers, or long-running commands overlapped with other work.");
+      "Use for stateful shells, REPLs, servers, or long-running commands overlapped with other work "
+      "(use shell for standalone blocking commands).");
   t.PromptSnippet = SVL("Manage persistent background or stateful shell sessions");
   t.ParamsJsonSchema = SVL(
       "{\"type\":\"object\",\"properties\":{"
@@ -776,7 +784,7 @@ Tool PersistentShellTool(PersistentShellToolContext* context) {
       "\"close_stdin\":{\"type\":\"boolean\","
       "\"description\":\"For write: close stdin (EOF) after writing input\"},"
       "\"wait_ms\":{\"type\":\"number\",\"minimum\":0,\"maximum\":3600000,"
-      "\"description\":\"Optional wait window in milliseconds for start/write/read (max 3600000)\"}"
+      "\"description\":\"Optional wait window in milliseconds (max 3600000); read accumulates output for up to wait_ms or until exit (0 for non-blocking poll)\"}"
       "},\"required\":[\"action\"]}");
   t.Ctx = context;
   t.PermissionEffect = ToolPermissionEffect::Sensitive;
