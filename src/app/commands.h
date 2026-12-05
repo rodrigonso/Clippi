@@ -2,7 +2,6 @@
 
 #include "app/runtime.h"
 
-// Handlers take the InteractiveRuntime* as their `user` pointer.
 AppCommandHandlers RuntimeCommandHandlers(InteractiveRuntime* rt);
 
 bool RuntimeResetSession(InteractiveRuntime* rt, const AppCommandUx* ux);

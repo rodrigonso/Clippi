@@ -11,7 +11,6 @@ StrView OpenRouterOAuth_AuthorizeUrl(Arena* arena, const OAuthPkce* pkce,
   OAuthQuery_Append(&url, "code_challenge", pkce->Challenge);
   OAuthQuery_Append(&url, "code_challenge_method", SVL("S256"));
   OAuthQuery_Append(&url, "key_label", SVL("Clippi"));
-  // OpenRouter only echoes `state` on a redirect.
   if (callbackUrl.Length) OAuthQuery_Append(&url, "state", pkce->State);
   return StrBuf_View(&url);
 }

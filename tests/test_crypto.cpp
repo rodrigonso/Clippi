@@ -32,7 +32,6 @@ void TestCrypto() {
   CHECK(StrView_EqCStr(Base64Encode(&a, digest, SHA256_DIGEST_SIZE),
                        "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="));
 
-  // RFC 7636 appendix B: the S256 challenge for its sample verifier.
   StrView verifier = SVL("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
   Sha256((const byte*)verifier.Data, verifier.Length, digest);
   CHECK(StrView_EqCStr(Base64UrlEncode(&a, digest, SHA256_DIGEST_SIZE),

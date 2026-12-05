@@ -47,7 +47,6 @@ inline SessionCreateOptions SessionCreateOptions_ForFork(
   return create;
 }
 
-// Views are borrowed from `options`; backends clone before storing.
 inline SessionRecord SessionRecord_MakeStarted(DurableId sessionId,
                                                const SessionCreateOptions* options) {
   SessionRecord started = {};
@@ -65,14 +64,11 @@ inline SessionRecord SessionRecord_MakeStarted(DurableId sessionId,
   return started;
 }
 
-// Parallel calls need independent caller arenas. Close only after every
-// operation on the log (including forks reading it) and all handles finish.
 struct SessionLog {
   void* Ctx;
   bool Writable;
   SessionResult (*ReadAll)(void* ctx, Arena* arena, Array<SessionRecord>* out);
   SessionResult (*Append)(void* ctx, SessionRecord* record);
-  // Atomic: an invalid batch changes nothing, including the caller's input.
   SessionResult (*AppendBatch)(void* ctx, SessionRecord* records, u32 count);
   void (*Close)(void* ctx);
 };

@@ -13,7 +13,6 @@ enum class AppCommandKind : u8 {
   Tree,
   Checkout,
   Fork,
-  Compact,
   Trust,
   Permissions,
   Reload,
@@ -52,7 +51,6 @@ struct AppCommand {
   StrView Name;
 };
 
-// Views point into `input`.
 AppCommand AppCommand_Parse(StrView input);
 
 enum class AppLoopAction : u8 {
@@ -99,7 +97,6 @@ struct AppCommandHandlers {
   AppCommandArgHandlerFn Tree;
   AppCommandArgHandlerFn Checkout;
   AppCommandArgHandlerFn Fork;
-  AppCommandArgHandlerFn Compact;
   AppCommandArgHandlerFn Trust;
   AppCommandArgHandlerFn Permissions;
   AppCommandArgHandlerFn Reload;
@@ -112,7 +109,6 @@ struct AppCommandHandlers {
 };
 
 struct AppCommandDispatchResult {
-  // Every slash input, even unknown, is handled and never sent to the model.
   bool Handled;
   AppLoopAction Action;
 };

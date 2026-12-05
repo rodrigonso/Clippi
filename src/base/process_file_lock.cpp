@@ -16,7 +16,6 @@ ProcessFileLockStatus ProcessFileLock_TryAcquire(Arena* scratch, StrView path,
   *out = ProcessFileLock{};
   wchar_t native[4096];
   if (!Win32_Path(path, native, 4096)) return ProcessFileLockStatus::IoError;
-  // DELETE_ON_CLOSE ties the sentinel to the handle, so the kernel removes it even if this process is killed.
   HANDLE handle = CreateFileW(native,
                               GENERIC_READ | GENERIC_WRITE | DELETE, 0, nullptr,
                               OPEN_ALWAYS,
@@ -24,7 +23,6 @@ ProcessFileLockStatus ProcessFileLock_TryAcquire(Arena* scratch, StrView path,
                               nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
     DWORD error = GetLastError();
-    // A holder's pending delete blocks reopening; that means held, not an I/O failure.
     if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION ||
         error == ERROR_ACCESS_DENIED || error == ERROR_DELETE_PENDING)
       return ProcessFileLockStatus::Busy;
@@ -36,7 +34,7 @@ ProcessFileLockStatus ProcessFileLock_TryAcquire(Arena* scratch, StrView path,
 }
 
 void ProcessFileLock_Release(ProcessFileLock* lock, StrView path) {
-  (void)path;  // The open handle carries the deletion; see TryAcquire.
+  (void)path;
   if (!lock || !lock->Held) return;
   HANDLE handle = nullptr;
   memcpy(&handle, lock->Storage, sizeof(handle));
@@ -48,7 +46,6 @@ bool ProcessFileLock_IsHeld(Arena* scratch, StrView path) {
   if (!scratch || path.Length == 0) return false;
   wchar_t native[4096];
   if (!Win32_Path(path, native, 4096)) return false;
-  // GENERIC_READ is required: an access-free open bypasses the sharing check and reports a held lock as free.
   HANDLE handle =
       CreateFileW(native, GENERIC_READ,
                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -89,10 +86,6 @@ ProcessFileLockStatus ProcessFileLock_TryAcquire(Arena* scratch, StrView path,
   *out = ProcessFileLock{};
   const char* target = StrView_DupCStr(scratch, path);
 
-  // open() can race an unlinking holder and land on a dead inode, letting two processes hold
-  // the lock; the inode is rechecked after locking and a losing attempt is retried.
-  // flock() is per open-file-description on macOS, so another handle or probe close in this
-  // process cannot bypass or drop the lock.
   for (u32 attempt = 0; attempt < 8; attempt++) {
     int fd = open(target, O_CREAT | O_RDWR, 0600);
     if (fd < 0) return ProcessFileLockStatus::IoError;
@@ -122,7 +115,6 @@ ProcessFileLockStatus ProcessFileLock_TryAcquire(Arena* scratch, StrView path,
     }
     close(fd);
   }
-  // Persistently losing the race means another process is cycling the lock.
   return ProcessFileLockStatus::Busy;
 }
 
@@ -130,7 +122,6 @@ void ProcessFileLock_Release(ProcessFileLock* lock, StrView path) {
   if (!lock || !lock->Held) return;
   int fd = -1;
   memcpy(&fd, lock->Storage, sizeof(fd));
-  // Unlink before dropping the lock, so a racing acquirer fails flock or sees the inode change.
   char native[4096];
   if (NativePath(path, native, (u32)sizeof(native))) unlink(native);
   close(fd);
@@ -141,7 +132,6 @@ bool ProcessFileLock_IsHeld(Arena* scratch, StrView path) {
   (void)scratch;
   char native[4096];
   if (!NativePath(path, native, (u32)sizeof(native))) return false;
-  // No O_CREAT: probing must never author a sentinel.
   int fd = open(native, O_RDONLY);
   if (fd < 0) return false;
   bool held = false;

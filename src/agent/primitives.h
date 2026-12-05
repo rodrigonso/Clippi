@@ -49,18 +49,14 @@ struct AgentRetryPolicy {
   u32 MaxDelayMs;
 };
 
-// Matches pi: agent-level retries on, transport retries off.
 constexpr u32 AGENT_RETRY_DEFAULT_MAX_RETRIES = 3;
 constexpr u32 AGENT_RETRY_DEFAULT_BASE_DELAY_MS = 2000;
 constexpr u32 AGENT_RETRY_DEFAULT_MAX_DELAY_MS = 8000;
 
 inline AgentRetryPolicy AgentRetryPolicy_Default() {
-  AgentRetryPolicy policy = {};
-  policy.Enabled = true;
-  policy.MaxRetries = AGENT_RETRY_DEFAULT_MAX_RETRIES;
-  policy.BaseDelayMs = AGENT_RETRY_DEFAULT_BASE_DELAY_MS;
-  policy.MaxDelayMs = AGENT_RETRY_DEFAULT_MAX_DELAY_MS;
-  return policy;
+  return AgentRetryPolicy{true, AGENT_RETRY_DEFAULT_MAX_RETRIES,
+                          AGENT_RETRY_DEFAULT_BASE_DELAY_MS,
+                          AGENT_RETRY_DEFAULT_MAX_DELAY_MS};
 }
 
 struct AgentRetryDecision {
@@ -68,8 +64,6 @@ struct AgentRetryDecision {
   u32 DelayMs;
 };
 
-// Deliberate divergence: pi has no turn cap. Steering and follow-up reset the
-// count; zero MaxTurns restores pi's behaviour.
 struct AgentTurnLimitPolicy {
   bool Enabled;
   u32 MaxTurns;
@@ -78,15 +72,11 @@ struct AgentTurnLimitPolicy {
 constexpr u32 AGENT_TURN_LIMIT_DEFAULT_MAX_TURNS = 100;
 
 inline AgentTurnLimitPolicy AgentTurnLimitPolicy_Default() {
-  AgentTurnLimitPolicy policy = {};
-  policy.Enabled = true;
-  policy.MaxTurns = AGENT_TURN_LIMIT_DEFAULT_MAX_TURNS;
-  return policy;
+  return AgentTurnLimitPolicy{true, AGENT_TURN_LIMIT_DEFAULT_MAX_TURNS};
 }
 
 bool AgentTurnLimitPolicy_IsValid(const AgentTurnLimitPolicy* policy);
 
-// Separate from AgentCheckpoint_* so pi's continuation logic stays untouched.
 bool AgentTurnLimit_Reached(const AgentTurnLimitPolicy* policy, u32 turnsUsed);
 
 AgentRetryDecision AgentProvider_RetryDecision(const AgentRetryPolicy* policy,
@@ -144,8 +134,6 @@ struct AgentToolBatchResult {
   bool AllTerminate;
 };
 
-// Run's `out` borrows worker arenas from `plan`: commit results before
-// AgentToolBatch_ReleaseWorkers.
 void AgentToolBatch_Prepare(Arena* arena, const ToolRuntime* tools, u32 toolCount,
                             const Message* assistant, ToolExecution execution,
                             volatile i32* abort, const AgentHarnessHooks* hooks,

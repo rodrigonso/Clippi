@@ -17,12 +17,10 @@ struct LoopbackRequest {
 
 enum class LoopbackWait : u8 { Request, Aborted, TimedOut, Failed };
 
-// Binds an OS-assigned port on 127.0.0.1 only.
 bool LoopbackServer_Open(LoopbackServer* server);
 bool LoopbackServer_OpenPort(LoopbackServer* server, u16 port);
 void LoopbackServer_Close(LoopbackServer* server);
 
-// `abort` is polled at least every 100 ms.
 LoopbackWait LoopbackServer_Accept(LoopbackServer* server, Arena* arena,
                                    volatile i32* abort, u32 timeoutMs,
                                    LoopbackRequest* out);

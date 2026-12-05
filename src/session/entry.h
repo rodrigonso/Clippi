@@ -6,8 +6,6 @@
 #include "session/id.h"
 #include "session/result.h"
 
-// v2 is deliberately incompatible and pi-style: only the tree and model-visible
-// state persist; active turns and queues are memory-only, as in pi.
 constexpr u32 SESSION_SCHEMA_VERSION = 2;
 
 enum class SessionRecordKind : u8 {
@@ -16,7 +14,6 @@ enum class SessionRecordKind : u8 {
   Model,
   Thinking,
   Tools,
-  Compaction,
   BranchLabel,
   SessionName,
   Leaf,
@@ -51,20 +48,6 @@ struct ToolsEntryData {
   Array<StrView> ToolNames;
 };
 
-struct CompactionEntryData {
-  DurableId ParentId;
-  // Inclusive span on ParentId's ancestry; may overlap earlier compactions.
-  DurableId BaseEntryId;
-  DurableId ThroughEntryId;
-  DurableId SourceHeadId;
-  Message Summary;
-  bool HasUsage;
-  Usage Use;
-  // Sorted, deduplicated, cumulative; a modified path is never in ReadFiles.
-  Array<StrView> ReadFiles;
-  Array<StrView> ModifiedFiles;
-};
-
 struct BranchLabelEntryData {
   DurableId ParentId;
   StrView Label;
@@ -74,7 +57,6 @@ struct SessionNameEntryData {
   StrView Name;
 };
 
-// Only when the head moves where parent-chaining would not put it.
 struct LeafEntryData {
   DurableId LeafId;
 };
@@ -93,7 +75,6 @@ struct SessionRecord {
     ModelEntryData ModelEntry;
     ThinkingEntryData ThinkingEntry;
     ToolsEntryData ToolsEntry;
-    CompactionEntryData CompactionEntry;
     BranchLabelEntryData BranchLabelEntry;
     SessionNameEntryData SessionNameEntry;
     LeafEntryData LeafEntry;
@@ -110,7 +91,6 @@ SessionResult SessionRecord_PrepareForkCopy(
 
 SessionResult SessionRecord_Encode(StrBuf* out, const SessionRecord* record);
 
-// Input must be NUL-terminated at text.Data[text.Length]; results owned by arena.
 SessionResult SessionRecord_Decode(Arena* arena, StrView text, SessionRecord* out);
 
 SessionResult SessionRecord_Clone(Arena* arena, const SessionRecord* source,

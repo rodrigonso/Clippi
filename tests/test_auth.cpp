@@ -489,7 +489,7 @@ static void TestCodexPastedInput() {
 
   StrView decoded = {};
   CHECK(Base64UrlDecode(&a, SVL("aGk_Pz4-"), &decoded));
-  CHECK(StrView_EqCStr(decoded, "hi??>>"));
+  CHECK(StrView_EqCStr(decoded, "hi?\?>>"));
   CHECK(Base64UrlDecode(&a, SVL("aGk="), &decoded));
   CHECK(StrView_EqCStr(decoded, "hi"));
   CHECK(!Base64UrlDecode(&a, SVL("a"), &decoded));
@@ -588,7 +588,6 @@ static void WriteWhileLocked(void* user) {
 }
 #endif
 
-// Windows only: POSIX record locks belong to the process, so same-process reacquire succeeds.
 static void TestStoreLock() {
 #if defined(_WIN32)
   Arena a = ArenaCreate();

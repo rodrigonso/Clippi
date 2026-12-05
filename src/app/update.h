@@ -10,19 +10,14 @@
   "https://raw.githubusercontent.com/" CLIPPI_REPOSITORY "/main/tools/install/"
 
 bool Version_Parse(StrView text, u32 out[3]);
-// Unparsable versions compare equal, so garbage never triggers a notice.
 i32 Version_Compare(StrView a, StrView b);
 
-// Prereleases count, because every public-alpha release is one.
 StrView Releases_ParseLatest(Arena* arena, StrView json);
 
 StrView Install_PrefixFromExe(Arena* arena, StrView exePath);
 StrView Install_Prefix(Arena* arena);
 
 int RunUpgrade(Arena* arena, const char* version);
-
-// The notice comes from a recorded check, so startup never waits on the
-// network.
 
 struct UpdateCache {
   u64 CheckedAtMs;
@@ -39,12 +34,10 @@ struct UpdateCheck {
   Thread Worker;
   bool Running;
   volatile i32 Abort;
-  StrView CachePath;  // owned by the caller's arena
-  UpdateCache Cached; // as read at startup; owned by the caller's arena
+  StrView CachePath;
+  UpdateCache Cached;
   StrView Notice;
 };
 
-// Requires Http_GlobalInit.
 void UpdateCheck_Start(UpdateCheck* check, Arena* arena);
-// Must run before Http_GlobalShutdown.
 void UpdateCheck_Stop(UpdateCheck* check);

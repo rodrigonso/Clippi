@@ -29,7 +29,6 @@ enum class UiKeyKind : u8 {
   String,
 };
 
-// Rounded is zero so Ui_Init's memset preserves the default.
 enum class UiBorderCorners : u8 {
   Rounded,
   Square,

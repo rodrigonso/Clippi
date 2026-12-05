@@ -4,8 +4,6 @@
 #include "base/basics.h"
 #include "llm/types.h"
 
-// pi parity: request-time only, never persisted. Errored/aborted assistant
-// turns are dropped; unanswered tool calls get a synthetic error result.
 inline StrView SessionReplay_NoResultMessage() {
   return StrView{"No result provided", 18};
 }

@@ -136,7 +136,6 @@ void TestKeys() {
         NextKind(&d, KeyKind::PasteEnd));
   CHECK(!KeyDecoder_Next(&d, &k));
 
-  // CRLF in paste (same chunk or split across chunks) collapses to a single Newline.
   KeyDecoder_Init(&d);
   Push(&d, "\x1b[200~a\r\nb\r");
   CHECK(NextKind(&d, KeyKind::PasteStart) && NextCodepoint(&d, 'a') &&
@@ -225,7 +224,6 @@ void TestKeys() {
   Push(&d, "\x1b[<65;10;5M");
   CHECK(Next(&d).Kind == KeyKind::ScrollDown);
 
-  // Shift+wheel-up: Cb = 64 + 4.
   KeyDecoder_Init(&d);
   Push(&d, "\x1b[<68;1;1M");
   Key shiftedWheel = Next(&d);

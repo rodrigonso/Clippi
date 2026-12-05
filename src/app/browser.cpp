@@ -36,9 +36,14 @@ bool Browser_Open(StrView url) {
   char buf[8193];
   memcpy(buf, url.Data, url.Length);
   buf[url.Length] = '\0';
-  char* argv[] = {(char*)"open", buf, nullptr};
+#if defined(__APPLE__)
+  const char* opener = "open";
+#else
+  const char* opener = "xdg-open";
+#endif
+  char* argv[] = {(char*)opener, buf, nullptr};
   pid_t pid = 0;
-  if (posix_spawnp(&pid, "open", nullptr, nullptr, argv, environ) != 0) return false;
+  if (posix_spawnp(&pid, opener, nullptr, nullptr, argv, environ) != 0) return false;
   int status = 0;
   if (waitpid(pid, &status, 0) != pid) return false;
   return WIFEXITED(status) && WEXITSTATUS(status) == 0;

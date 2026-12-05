@@ -4,19 +4,18 @@
 
 namespace {
 
-// Link takes 110, not its nearest 109, to stay distinct from inline code.
 const MarkdownPalette kDarkPalette = {
-    /*Heading*/ 222,
-    /*Code*/ 109,
-    /*Link*/ 110,
-    /*LinkUrl*/ 241,
-    /*CodeBlock*/ 143,
-    /*CodeBlockBorder*/ 244,
-    /*Quote*/ 245,
-    /*QuoteBorder*/ 242,
-    /*Hr*/ 242,
-    /*ListBullet*/ 244,
-    /*TableBorder*/ 244,
+    222,
+    109,
+    110,
+    241,
+    143,
+    244,
+    245,
+    242,
+    242,
+    244,
+    244,
 };
 
 Style Recolour(Style base, bool color, u8 fg, u8 extraAttr) {
@@ -228,7 +227,6 @@ void PushLinkAtoms(InlineCtx* ic, Array<MdAtom>* atoms, StrView text, StrView ur
   StrView bare = url;
   if (bare.Length > 7 && memcmp(bare.Data, "mailto:", 7) == 0) bare = Slice(bare, 7, bare.Length);
   if (StrView_Eq(text, bare)) return;
-  // pi's non-hyperlink fallback, built as one run so the line model wraps it as one token.
   StrBuf suffix = StrBuf_Make(ic->A, url.Length + 4);
   StrBuf_AppendCStr(&suffix, " (");
   StrBuf_Append(&suffix, url);
@@ -289,7 +287,6 @@ void Tokenize(InlineCtx* ic, StrView s, Array<MdAtom>* atoms) {
       }
     }
 
-    // Image: pi renders only the alt text, unstyled.
     if (c == '!' && i + 1 < s.Length && s.Data[i + 1] == '[') {
       i32 rb = MatchDelimiter(s, i + 1, '[', ']');
       if (rb > 0 && (u32)rb + 1 < s.Length && s.Data[rb + 1] == '(') {
@@ -350,12 +347,9 @@ void Tokenize(InlineCtx* ic, StrView s, Array<MdAtom>* atoms) {
       atom.DelimCh = c;
       atom.DelimLeft = (u8)(n > 255 ? 255 : n);
       if (c == '~') {
-        // pi tightens marked's rule: no whitespace or `~` beside the fence, and a closer
-        // may not be followed by another `~`.
         atom.CanOpen = n == 2 && !afterSpace && after != '~';
         atom.CanClose = n == 2 && !beforeSpace && before != '~' && before != '\\';
       } else if (c == '_') {
-        // Intraword `_` never opens or closes, keeping snake_case_names literal.
         atom.CanOpen = leftFlank && (!rightFlank || IsPunct(before));
         atom.CanClose = rightFlank && (!leftFlank || IsPunct(after));
       } else {
@@ -378,9 +372,7 @@ void Tokenize(InlineCtx* ic, StrView s, Array<MdAtom>* atoms) {
   PushAtomText(atoms, Slice(s, plain, s.Length));
 }
 
-// The rule-of-three refinement is deliberately omitted.
 void ResolveEmphasis(Array<MdAtom>* atoms) {
-  // Lowest index that can still hold an available opener for '*', '_', '~'.
   u32 openBottom[3] = {0, 0, 0};
   u32 spanSteps = 0;
   constexpr u32 MAX_EMPHASIS_SPAN_STEPS = 256000;
@@ -454,7 +446,6 @@ struct MdCtx {
   const MarkdownPalette* Pal;
   Style Base;
   u16 Width;
-  // Puts nested lists on pi's absolute 4-columns-per-depth grid.
   u32 ListIndent;
   bool Color;
   bool PendingBlank;
@@ -481,7 +472,6 @@ void PushBlankRow(MdCtx* ctx) {
   ctx->EmittedAny = true;
 }
 
-// Held pending so a streaming reply never ends on a blank row that flickers.
 void FlushPendingBlank(MdCtx* ctx) {
   if (ctx->PendingBlank && ctx->EmittedAny) PushBlankRow(ctx);
   ctx->PendingBlank = false;
@@ -698,7 +688,6 @@ bool IsHtmlBlockStart(StrView line) {
   return c == '!' || c == '/' || c == '?' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
-// Nested row arrays are abandoned in the arena; the waste is bounded by the block's size.
 void RenderNested(MdCtx* ctx, StrView content, Span firstPrefix, Span restPrefix,
                   StrView contPrefix, Style contStyle, u16 innerWidth, Style innerBase,
                   u32 childListIndent = 0) {
@@ -803,7 +792,6 @@ u32 SpansWidth(const Array<Span>* spans) {
 
 void RenderHeading(MdCtx* ctx, u32 level, StrView text) {
   FlushPendingBlank(ctx);
-  // pi strips the marker for h1/h2 and keeps a styled `### ` for h3-h6.
   u8 attr = (u8)(ATTR_BOLD | (level == 1 ? ATTR_UNDERLINE : ATTR_NONE));
   Style style = Recolour(ctx->Base, ctx->Color, ctx->Pal->Heading, attr);
   Array<Span> spans = Array_Make<Span>(ctx->A, 4);
@@ -825,7 +813,6 @@ void RenderCodeBlock(MdCtx* ctx, StrView info, const StrView* bodyLines, u32 bod
   Style body = Recolour(ctx->Base, ctx->Color, ctx->Pal->CodeBlock, ATTR_NONE);
   StrView indent = SVL("  ");
 
-  // pi always prints three backticks regardless of the source fence.
   Array<Span> open = Array_Make<Span>(ctx->A, 2);
   if (info.Length) {
     StrBuf fence = StrBuf_Make(ctx->A, info.Length + 4);
@@ -860,8 +847,6 @@ void RenderHorizontalRule(MdCtx* ctx) {
   ctx->PendingBlank = true;
 }
 
-// pi keeps a soft break as a real break, so the inline pass spans the whole block
-// (emphasis may cross a break) and the spans are cut at every newline.
 void PushInlineRows(MdCtx* ctx, StrView text, Style base) {
   if (text.Length == 0) return;
   Array<Span> spans = Array_Make<Span>(ctx->A, 8);
@@ -969,7 +954,6 @@ void RenderTable(MdCtx* ctx, const StrView* lines, u32 lineCount, u32 columns) {
   if (naturalTotal <= ctx->Width) {
     for (u32 c = 0; c < columns; c++) width[c] = natural[c] ? natural[c] : 1;
   } else if (ctx->Width <= overhead || ctx->Width - overhead < columns) {
-    // Too narrow for one column each: fall back to the raw source, as pi does.
     for (u32 i = 0; i < lineCount; i++) RenderParagraphText(ctx, TrimAscii(lines[i]));
     ctx->PendingBlank = true;
     return;
@@ -1060,8 +1044,6 @@ void RenderTable(MdCtx* ctx, const StrView* lines, u32 lineCount, u32 columns) {
   ctx->PendingBlank = true;
 }
 
-const u32 kListIndent = 4;
-
 bool IsItemContinuation(StrView line, u32 contentCol) {
   if (IsBlank(line)) return true;
   return LeadingSpaces(line) >= contentCol;
@@ -1119,7 +1101,6 @@ void RenderListItem(MdCtx* ctx, const Array<StrView>* lines, u32* index, const L
     StrBuf_AppendChar(&label, marker.Delim == ')' ? ')' : '.');
     StrBuf_AppendChar(&label, ' ');
   } else {
-    // pi normalises every bullet character to "- ".
     StrBuf_AppendCStr(&label, "- ");
   }
   if (marker.Task) StrBuf_AppendCStr(&label, marker.Checked ? "[x] " : "[ ] ");
@@ -1299,7 +1280,6 @@ void RenderParagraph(MdCtx* ctx, const Array<StrView>* lines, u32* index) {
   }
 
   FlushPendingBlank(ctx);
-  // Each source line stays its own row, matching pi.
   StrBuf joined = StrBuf_Make(ctx->A, 128);
   for (u32 i = 0; i < collected.Count; i++) {
     StrView line = collected.Data[i];
@@ -1309,7 +1289,6 @@ void RenderParagraph(MdCtx* ctx, const Array<StrView>* lines, u32* index) {
     StrBuf_Append(&joined, TrimAscii(line));
   }
   RenderParagraphText(ctx, StrBuf_View(&joined));
-  // pi omits the trailing blank when a list follows.
   ctx->PendingBlank = !(*index < lines->Count && StartsNewBlock(lines, *index) &&
                         [&] {
                           ListMarker marker;
@@ -1438,8 +1417,6 @@ void RenderBlocks(MdCtx* ctx, StrView md) {
   }
 }
 
-// pi's trimPartialClosingFences: drop a partial closing run so an open block does
-// not shrink and regrow as the backticks arrive.
 StrView TrimPartialClosingFence(StrView md) {
   bool open = false;
   char fenceChar = '`';
@@ -1483,7 +1460,6 @@ StrView TrimPartialClosingFence(StrView md) {
   return Slice(md, 0, cut);
 }
 
-// pi normalises tabs to three spaces before tokenizing.
 StrView NormalizeTabs(Arena* a, StrView md) {
   bool hasTab = false;
   for (u32 i = 0; i < md.Length; i++)

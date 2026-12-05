@@ -170,13 +170,11 @@ void TestPromptReflectsSelection(Arena* scratch) {
 
 void TestBuiltinCatalog() {
   ShellToolContext shellContext = {};
-  Tool all[] = {ReadTool(), WriteTool(), EditTool(),        LsTool(),
-                FindTool(), GrepTool(), ShellTool(&shellContext)};
+  Tool all[] = {ShellTool(&shellContext), AskUserTool()};
   constexpr u32 count = sizeof(all) / sizeof(all[0]);
-  CHECK_ALL(count == 7, HasTool(all, count, "read"), HasTool(all, count, "write"),
-            HasTool(all, count, "edit"), HasTool(all, count, "ls"),
-            HasTool(all, count, "find"), HasTool(all, count, "grep"),
-            HasTool(all, count, "shell"),
+  CHECK_ALL(count == 2, HasTool(all, count, "shell"),
+            HasTool(all, count, "ask_user"),
+            !HasTool(all, count, "read"),
             !HasTool(all, count, "bash"));
 }
 

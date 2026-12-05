@@ -47,8 +47,6 @@ static void HydrateMessages(Tui* t, const Message* messages, u32 count) {
     const Message* message = &messages[i];
     if (message->Kind == Role::User) {
       if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
-      // A steer is logged after what the agent was doing when it was typed, so it is the
-      // one message older than the message before it.
       bool steered = run->Open && message->Timestamp < run->LastMs;
       if (!steered) {
         CloseHydratedRun(t, run);
@@ -108,7 +106,6 @@ static void HydrateMessages(Tui* t, const Message* messages, u32 count) {
   ArenaRelease(&scratch);
 }
 
-// Missing a SessionMem-owned field here is a use-after-free, not a leak.
 void ClearSessionScopedStringsLocked(Tui* t) {
   t->Sess = TuiSessionStrings{};
   SetTransientText(&t->StateTool, {});
@@ -117,14 +114,11 @@ void ClearSessionScopedStringsLocked(Tui* t) {
   SetTransientText(&t->OperationStatus, {});
 }
 
-// A modal or running operation shows SessionMem strings a waiting caller will read again.
 bool SessionArenaSwapSafeLocked(const Tui* t) {
   return t->ModalKind == TuiModalKind::None &&
          t->ModalResult != TuiModalResult::Pending && !t->OperationActive;
 }
 
-// Only compaction may pass `allowSwap`: lag recovery runs on the event pump thread
-// while the main thread holds unlocked StrViews into SessionMem (the submitted prompt).
 void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
                                     bool allowSwap) {
   u16 width = t->Model.Width;
@@ -149,8 +143,6 @@ void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
   if (swap) {
     Arena old = t->SessionMem;
     t->SessionMem = next;
-    // Clone against the final arena address, not the stack-local arena handle:
-    // every growable buffer must keep its Backing after this function returns.
     LineEdit_Clone(&t->Edit, &t->Edit, &t->SessionMem);
     ArenaRelease(&old);
     ClearSessionScopedStringsLocked(t);
@@ -171,8 +163,6 @@ void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
   t->ThinkingSinceMs = 0;
   t->Hydrated = {};
   HydrateMessages(t, messages, count);
-  // A running agent's last run is still live: its totals carry on from the log,
-  // since the display events that would have counted them were just dropped.
   if (!t->AgentRunning) {
     CloseHydratedRun(t, &t->Hydrated);
     ResetRunStats(t, 0);
@@ -225,8 +215,6 @@ bool Tui_SessionMemoryWantsCompaction(Tui* t) {
 bool Tui_CompactSessionMemory(Tui* t, const Message* messages, u32 count) {
   if (!t || (!messages && count)) return false;
   Mutex_Lock(&t->Lock);
-  // Re-check under the lock: the caller sampled the condition before building
-  // the transcript, and the input thread runs the whole time.
   if (!t->SessionUp || t->AgentRunning || t->Stop || t->Quit ||
       Tui_HasPendingDisplay(t) || !SessionArenaSwapSafeLocked(t)) {
     Mutex_Unlock(&t->Lock);

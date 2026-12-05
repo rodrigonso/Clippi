@@ -21,8 +21,6 @@ struct JsonlLogHandle {
   u32 ClaimIndex;
   ProcessFileLock WriterLock;
   Arena State;
-  // Once the file exists, retained records are envelopes (RetainRecord) so
-  // content is not held twice.
   Array<SessionRecord> Records;
   SessionReduction Reduction;
   StrView Path;
@@ -30,7 +28,6 @@ struct JsonlLogHandle {
   FILE* AppendFile;
   Mutex AppendLock;
   bool Writable;
-  // A created session stays buffered, with no file, until RecordsWarrantPersist.
   bool Flushed;
   bool Faulted;
   bool Closed;
@@ -172,7 +169,6 @@ void ReleaseClaim(JsonlRepository* repository, u32 index) {
   }
 }
 
-// Published once the handle exists, since AcquireClaim runs before it is built.
 void AttachClaimHandle(JsonlRepository* repository, u32 index,
                        JsonlLogHandle* handle) {
   ScopedLock lock(&repository->Lock);
@@ -188,7 +184,6 @@ bool ClaimedInProcess(JsonlRepository* repository, StrView projectKey,
   return false;
 }
 
-// Buffered sessions have no file, so live claims must be checked too.
 bool ClaimedAnywhere(JsonlRepository* repository, DurableId sessionId) {
   ScopedLock lock(&repository->Lock);
   for (u32 i = 0; i < repository->Claims.Count; i++)
@@ -214,8 +209,6 @@ SessionResult CopyLiveRecords(JsonlRepository* repository, Arena* arena,
   if (!source)
     return SessionResult_Error(SessionStatus::NotFound,
                                SVL("session file was not found"));
-  // Lock order: repository lock released first, matching append/destroy, which
-  // holds the append lock across ReleaseClaim.
   ScopedLock reading(&source->AppendLock);
   if (source->Closed || source->Records.Count == 0)
     return SessionResult_Error(SessionStatus::NotFound,
@@ -269,8 +262,6 @@ bool WriteAll(FILE* file, StrView bytes) {
 #endif
 }
 
-// No file until the first user message, so abandoned launches leave no log.
-// Divergence: pi keys off the first assistant message; unanswered prompts survive here.
 bool RecordsWarrantPersist(const SessionRecord* records, u32 count) {
   for (u32 i = 0; i < count; i++)
     if (records[i].Kind == SessionRecordKind::Message &&
@@ -386,27 +377,17 @@ SessionResult LoadRecords(Arena* arena, StrView path, bool repair,
   return loaded;
 }
 
-// Must keep every field folding and append validation read; drops content.
 SessionResult RetainRecord(Arena* arena, const SessionRecord* source,
                            bool envelope, SessionRecord* out) {
-  if (!envelope || (source->Kind != SessionRecordKind::Message &&
-                    source->Kind != SessionRecordKind::Compaction))
+  if (!envelope || source->Kind != SessionRecordKind::Message)
     return SessionRecord_Clone(arena, source, out);
   SessionRecord kept = *source;
-  if (source->Kind == SessionRecordKind::Message) {
-    kept.MessageEntry.Value = Message{};
-    kept.MessageEntry.Value.Kind = source->MessageEntry.Value.Kind;
-  } else {
-    kept.CompactionEntry.Summary = Message{};
-    kept.CompactionEntry.ReadFiles = Array<StrView>{};
-    kept.CompactionEntry.ModifiedFiles = Array<StrView>{};
-  }
+  kept.MessageEntry.Value = Message{};
+  kept.MessageEntry.Value.Kind = source->MessageEntry.Value.Kind;
   *out = kept;
   return SessionResult_Ok(source->Seq);
 }
 
-// Requires AppendLock. Records appended by a writer after a read-only handle
-// opened are left out, so readers agree with their own handle.
 SessionResult CopyHandleRecordsLocked(JsonlLogHandle* handle, Arena* arena,
                                       Array<SessionRecord>* out) {
   u32 count = handle->Records.Count;
@@ -450,8 +431,6 @@ SessionResult BuildInfo(Arena* arena, const SessionRecord* records, u32 count,
 
 SessionLog LogInterface(JsonlLogHandle* handle);
 
-// The no-clobber check lives here, at the truncating open, not in Create: a
-// buffered session can sit a whole conversation in between.
 SessionResult OpenForFirstWrite(JsonlLogHandle* handle, Arena* scratch) {
   if (Fs_Exists(handle->Path))
     return SessionResult_Error(SessionStatus::Conflict,
@@ -478,7 +457,6 @@ void DestroyHandle(JsonlLogHandle* handle, bool removeData) {
     fclose(handle->AppendFile);
     handle->AppendFile = nullptr;
   }
-  // A buffered session has no file; the failed remove is intended.
   if (removeData) File_Remove(&handle->State, handle->Path);
   ProcessFileLock_Release(&handle->WriterLock, handle->LockPath);
   if (handle->Writable)
@@ -551,7 +529,6 @@ SessionResult AppendBatch(void* context, SessionRecord* input, u32 count) {
       }
       StrBuf_AppendChar(&bytes, '\n');
     }
-    // Opened only after every record encodes, so a failure leaves no empty file.
     bool authored = !handle->Flushed;
     if (authored) {
       SessionResult opened = OpenForFirstWrite(handle, &scratch);
@@ -572,19 +549,17 @@ SessionResult AppendBatch(void* context, SessionRecord* input, u32 count) {
     }
     if (!WriteAll(handle->AppendFile, StrBuf_View(&bytes))) {
       if (authored) {
-        // No zero-length orphan; dropping back to buffered keeps the append retryable.
         fclose(handle->AppendFile);
         handle->AppendFile = nullptr;
         handle->Flushed = false;
         File_Remove(&scratch, handle->Path);
       } else {
-        // Roll back any partially written bytes so recovery never commits a failed append.
         if (previousEnd >= 0) {
           fflush(handle->AppendFile);
 #if defined(_WIN32)
           _chsize_s(_fileno(handle->AppendFile), previousEnd);
 #else
-          (void)ftruncate(fileno(handle->AppendFile), (off_t)previousEnd);
+          if (ftruncate(fileno(handle->AppendFile), (off_t)previousEnd) != 0) {}
 #endif
         }
         handle->Faulted = true;
@@ -751,7 +726,6 @@ SessionResult Create(void* context, Arena* arena, const SessionCreateOptions* op
 
   SessionRecord started = SessionRecord_MakeStarted(sessionId, options);
 
-  // Deliberately no file yet; the writer lock already reserves the id.
   JsonlLogHandle* handle = AllocateHandle(repository);
   *handle = JsonlLogHandle{};
   handle->Repository = repository;
@@ -804,7 +778,6 @@ SessionResult Open(void* context, Arena* arena, const SessionOpenOptions* option
   StrView path =
       SessionPath(&scratch, repository, options->ProjectKey, options->SessionId);
   if (!Fs_Exists(path)) {
-    // A buffered session is taken, not NotFound.
     bool busy =
         SessionBusy(repository, options->ProjectKey, options->SessionId);
     ArenaRelease(&scratch);

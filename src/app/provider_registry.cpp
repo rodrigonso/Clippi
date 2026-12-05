@@ -9,6 +9,13 @@ const ResponsesEndpoint OPENROUTER_ENDPOINT = {
     ResponsesDialect::OpenRouter,
 };
 
+const ResponsesEndpoint OPENAI_ENDPOINT = {
+    SVL("openai"),
+    SVL("https://api.openai.com/v1"),
+    "OPENAI_BASE_URL",
+    ResponsesDialect::OpenAI,
+};
+
 const ResponsesEndpoint CODEX_ENDPOINT = {
     SVL("openai-codex"),
     SVL("https://chatgpt.com/backend-api"),
@@ -19,7 +26,6 @@ const ResponsesEndpoint CODEX_ENDPOINT = {
 Provider CreateResponsesProvider(Arena* arena, const ProviderSpec* spec) {
   (void)arena;
   Provider provider = Responses_Provider();
-  // Process-lifetime static; the harness copies the Provider, not the endpoint.
   provider.Ctx = (void*)(spec ? spec->Endpoint : nullptr);
   return provider;
 }
@@ -36,7 +42,6 @@ ProviderModelList ListResponsesModels(Arena* arena, const ProviderSpec* spec,
                               abort);
 }
 
-// OpenRouter stays first: it is the default when nothing else is configured.
 const ProviderSpec PROVIDERS[] = {
     {
         SVL("openrouter"),
@@ -50,6 +55,19 @@ const ProviderSpec PROVIDERS[] = {
         ListResponsesModels,
         10,
         SVL("openai/gpt-6-luna"),
+    },
+    {
+        SVL("openai"),
+        SVL("OpenAI"),
+        SVL("gpt-6.1-sol"),
+        "OPENAI_API_KEY",
+        ProviderSignIn::ApiKey,
+        &OPENAI_ENDPOINT,
+        CreateResponsesProvider,
+        CreateResponsesModel,
+        ListResponsesModels,
+        10,
+        SVL("gpt-6-luna"),
     },
     {
         SVL("openai-codex"),

@@ -1,0 +1,933 @@
+#include "app/freehand_context.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "agent/harness.h"
+#include "base/config_file.h"
+#include "base/file_io.h"
+#include "crypto/base64.h"
+#include "crypto/random.h"
+#include "json/json.h"
+#include "tools/fs.h"
+#include "tools/imagemime.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+#include "base/win32_utf8.h"
+#else
+#include <stdlib.h>
+#endif
+
+namespace {
+
+constexpr u64 MAX_CONTEXT_FILE_BYTES = 64ull * 1024ull * 1024ull;
+constexpr u64 MAX_IMAGE_FILE_BYTES = 20ull * 1024ull * 1024ull;
+
+void AppendHex16(StrBuf* out, u64 value) {
+  static const char* hex = "0123456789abcdef";
+  for (i32 i = 15; i >= 0; --i)
+    StrBuf_AppendChar(out, hex[(value >> ((u32)i * 4u)) & 0xFu]);
+}
+
+void AppendCompactCount(StrBuf* out, u64 value) {
+  char buf[32];
+  if (value < 1000) {
+    StrBuf_AppendU64(out, value);
+  } else if (value < 10000) {
+    u64 tenths = (value + 50) / 100;
+    snprintf(buf, sizeof(buf), "%llu.%lluk",
+             (unsigned long long)(tenths / 10),
+             (unsigned long long)(tenths % 10));
+    StrBuf_AppendCStr(out, buf);
+  } else if (value < 1000000) {
+    snprintf(buf, sizeof(buf), "%lluk",
+             (unsigned long long)((value + 500) / 1000));
+    StrBuf_AppendCStr(out, buf);
+  } else {
+    u64 tenths = (value + 50000) / 100000;
+    snprintf(buf, sizeof(buf), "%llu.%lluM",
+             (unsigned long long)(tenths / 10),
+             (unsigned long long)(tenths % 10));
+    StrBuf_AppendCStr(out, buf);
+  }
+}
+
+void AppendElapsed(StrBuf* out, u64 elapsedMs) {
+  u64 sec = elapsedMs / 1000;
+  char buf[32];
+  if (sec < 60) {
+    snprintf(buf, sizeof(buf), "%llus", (unsigned long long)sec);
+  } else if (sec < 3600) {
+    snprintf(buf, sizeof(buf), "%llum%02llus",
+             (unsigned long long)(sec / 60),
+             (unsigned long long)(sec % 60));
+  } else {
+    snprintf(buf, sizeof(buf), "%lluh%02llum",
+             (unsigned long long)(sec / 3600),
+             (unsigned long long)((sec % 3600) / 60));
+  }
+  StrBuf_AppendCStr(out, buf);
+}
+
+Message CloneMessage(Arena* arena, const Message& src) {
+  Message m = src;
+  m.Content = Content_CloneArray(arena, src.Content);
+  m.ErrorMessage = StrView_Dup(arena, src.ErrorMessage);
+  m.Model = StrView_Dup(arena, src.Model);
+  m.Provider = StrView_Dup(arena, src.Provider);
+  m.ToolCallId = StrView_Dup(arena, src.ToolCallId);
+  m.ToolName = StrView_Dup(arena, src.ToolName);
+  return m;
+}
+
+Array<Message> CloneMessages(Arena* arena, const Message* messages, u32 count) {
+  Array<Message> out = Array_Make<Message>(arena, count ? count : 1);
+  for (u32 i = 0; i < count; i++) Array_Push(&out, CloneMessage(arena, messages[i]));
+  return out;
+}
+
+bool HasOpaqueSignature(const Message* message) {
+  if (!message || message->Kind != Role::Assistant) return false;
+  for (u32 i = 0; i < message->Content.Count; i++) {
+    const Content& c = message->Content.Data[i];
+    if (c.Kind == ContentKind::Thinking || c.Signature.Length > 0) return true;
+  }
+  return false;
+}
+
+void WriteContentArray(Arena* scratch, StrBuf* out, const Array<Content>& content) {
+  StrBuf_AppendChar(out, '[');
+  bool first = true;
+  for (u32 i = 0; i < content.Count; i++) {
+    const Content& c = content.Data[i];
+    if (c.Kind == ContentKind::Thinking) continue;
+    if (!first) StrBuf_AppendChar(out, ',');
+    first = false;
+    JsonWriter w = {};
+    JsonWrite_Begin(&w, out);
+    switch (c.Kind) {
+      case ContentKind::Text:
+        JsonWrite_String(&w, "type", SVL("text"));
+        JsonWrite_String(&w, "text", c.Text);
+        break;
+      case ContentKind::ToolCall: {
+        JsonWrite_String(&w, "type", SVL("tool_call"));
+        JsonWrite_String(&w, "id", c.ToolId);
+        JsonWrite_String(&w, "name", c.ToolName);
+        JsonWrite_Key(&w, "args");
+        JsonValue* parsed = c.ToolArgsJson.Length
+                                ? Json_ParseCopy(scratch, c.ToolArgsJson)
+                                : nullptr;
+        if (parsed) {
+          Json_WriteValue(out, parsed);
+        } else if (c.ToolArgsJson.Length) {
+          Json_WriteString(out, c.ToolArgsJson);
+        } else {
+          StrBuf_AppendCStr(out, "{}");
+        }
+        break;
+      }
+      case ContentKind::Image:
+        JsonWrite_String(&w, "type", SVL("image"));
+        JsonWrite_String(&w, "mime", c.ImageMimeType);
+        JsonWrite_String(&w, "data", c.ImageData);
+        break;
+      case ContentKind::Thinking:
+        break;
+    }
+    JsonWrite_End(&w);
+  }
+  StrBuf_AppendChar(out, ']');
+}
+
+StrView RegisterOrFindSignature(FreehandContextExtension* state, Arena* scratch,
+                                const Message* message, StrView fingerprint) {
+  for (u32 i = 0; i < state->Signatures.Count; i++) {
+    const FreehandSigEntry& entry = state->Signatures.Data[i];
+    if (StrView_Eq(entry.Fingerprint, fingerprint) &&
+        entry.OriginalContent.Count == message->Content.Count) {
+      bool same = true;
+      for (u32 j = 0; j < entry.OriginalContent.Count; j++) {
+        const Content& a = entry.OriginalContent.Data[j];
+        const Content& b = message->Content.Data[j];
+        if (a.Kind != b.Kind || !StrView_Eq(a.Signature, b.Signature) ||
+            !StrView_Eq(a.Text, b.Text)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return entry.Id;
+    }
+  }
+
+  state->NextSigId++;
+  char idBuf[24];
+  int len = snprintf(idBuf, sizeof(idBuf), "s%u", state->NextSigId);
+  StrView id = StrView_Dup(&state->SessionMem, StrView{idBuf, (u32)(len > 0 ? len : 0)});
+
+  FreehandSigEntry entry = {};
+  entry.Id = id;
+  entry.Provider = StrView_Dup(&state->SessionMem, message->Provider);
+  entry.Model = StrView_Dup(&state->SessionMem, message->Model);
+  entry.Fingerprint = StrView_Dup(&state->SessionMem, fingerprint);
+  entry.OriginalContent = Content_CloneArray(&state->SessionMem, message->Content);
+  Array_Push(&state->Signatures, entry);
+  (void)scratch;
+  return id;
+}
+
+const FreehandSigEntry* FindSignature(const FreehandContextExtension* state,
+                                      StrView id) {
+  for (u32 i = 0; i < state->Signatures.Count; i++) {
+    if (StrView_Eq(state->Signatures.Data[i].Id, id))
+      return &state->Signatures.Data[i];
+  }
+  return nullptr;
+}
+
+StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
+                          const Message* messages, u32 count) {
+  Arena scratch = ArenaCreate((usize)4 << 20);
+  StrBuf out = StrBuf_Make(outArena, 4096);
+  StrBuf_AppendCStr(&out, "[\n");
+  for (u32 i = 0; i < count; i++) {
+    const Message& m = messages[i];
+    StrBuf_AppendCStr(&out, "  ");
+    JsonWriter w = {};
+    JsonWrite_Begin(&w, &out);
+    switch (m.Kind) {
+      case Role::User:
+        JsonWrite_String(&w, "role", SVL("user"));
+        JsonWrite_Key(&w, "content");
+        WriteContentArray(&scratch, &out, m.Content);
+        break;
+      case Role::Assistant: {
+        StrBuf contentJson = StrBuf_Make(&scratch, 512);
+        WriteContentArray(&scratch, &contentJson, m.Content);
+        StrView fingerprint = StrBuf_View(&contentJson);
+        JsonWrite_String(&w, "role", SVL("assistant"));
+        if (HasOpaqueSignature(&m)) {
+          StrView sig = RegisterOrFindSignature(state, &scratch, &m, fingerprint);
+          JsonWrite_String(&w, "sig", sig);
+        }
+        JsonWrite_Key(&w, "content");
+        StrBuf_Append(&out, fingerprint);
+        break;
+      }
+      case Role::ToolResult:
+        JsonWrite_String(&w, "role", SVL("tool"));
+        JsonWrite_String(&w, "tool_call_id", m.ToolCallId);
+        if (m.ToolName.Length) JsonWrite_String(&w, "name", m.ToolName);
+        if (m.IsError) JsonWrite_Bool(&w, "is_error", true);
+        JsonWrite_Key(&w, "content");
+        WriteContentArray(&scratch, &out, m.Content);
+        break;
+    }
+    JsonWrite_End(&w);
+    if (i + 1 < count) StrBuf_AppendChar(&out, ',');
+    StrBuf_AppendChar(&out, '\n');
+  }
+  StrBuf_AppendCStr(&out, "]\n");
+  ArenaRelease(&scratch);
+  return StrBuf_View(&out);
+}
+
+bool WriteSnapshot(FreehandContextExtension* state, const Message* messages,
+                   u32 count) {
+  if (!state->ContextPath.Length) return false;
+  ArenaReset(&state->SnapshotMem);
+  StrView json = SerializeMessages(state, &state->SnapshotMem, messages, count);
+  Arena scratch = ArenaCreate((usize)1 << 20);
+  bool ok = ConfigFile_EnsureParentDir(&scratch, state->ContextPath) &&
+            File_WriteAtomic(&scratch, state->ContextPath, json) ==
+                FileIoResult::Success;
+  ArenaRelease(&scratch);
+  if (!ok) return false;
+  Sha256((const byte*)json.Data, json.Length, state->LastWrittenHash);
+  state->HasLastWrittenHash = true;
+  state->LastWrittenJson = json;
+  return true;
+}
+
+bool RestoreSnapshot(FreehandContextExtension* state) {
+  if (!state->ContextPath.Length || !state->LastWrittenJson.Length) return false;
+  Arena scratch = ArenaCreate((usize)1 << 20);
+  bool ok = File_WriteAtomic(&scratch, state->ContextPath,
+                             state->LastWrittenJson) == FileIoResult::Success;
+  ArenaRelease(&scratch);
+  if (ok) {
+    Sha256((const byte*)state->LastWrittenJson.Data,
+           state->LastWrittenJson.Length, state->LastWrittenHash);
+    state->HasLastWrittenHash = true;
+  }
+  return ok;
+}
+
+void ClearOverride(FreehandContextExtension* state) {
+  state->HasOverride = false;
+  state->RunHasActiveContext = false;
+  state->OverrideDurableCount = 0;
+  state->ActiveOverride = {};
+  ArenaReset(&state->OverrideMem);
+}
+
+void StoreOverride(FreehandContextExtension* state, const Message* messages,
+                   u32 count, u32 durableCount) {
+  ArenaReset(&state->OverrideMem);
+  state->ActiveOverride = CloneMessages(&state->OverrideMem, messages, count);
+  state->HasOverride = true;
+  state->OverrideDurableCount = durableCount;
+}
+
+void StoreLastSent(FreehandContextExtension* state, const Message* messages,
+                   u32 count) {
+  ArenaReset(&state->SentMem);
+  state->LastSentMessages = CloneMessages(&state->SentMem, messages, count);
+}
+
+bool LoadImagePart(Arena* outArena, StrView workingDir, StrView path,
+                   Content* outContent, StrBuf* error) {
+  Arena scratch = ArenaCreate((usize)32 << 20);
+  StrView resolved =
+      workingDir.Length ? Fs_PermissionPath(&scratch, workingDir, path) : path;
+  StrView raw = {};
+  FileIoResult read =
+      File_ReadAll(&scratch, resolved, &raw, MAX_IMAGE_FILE_BYTES);
+  if (read == FileIoResult::TooLarge) {
+    StrBuf_AppendCStr(error, "image exceeds 20 MiB limit");
+    ArenaRelease(&scratch);
+    return false;
+  }
+  if (read != FileIoResult::Success || raw.Length == 0) {
+    StrBuf_AppendCStr(error, "cannot read image path: ");
+    StrBuf_Append(error, path);
+    ArenaRelease(&scratch);
+    return false;
+  }
+  StrView mime = Img_SniffMime((const byte*)raw.Data, raw.Length);
+  if (!mime.Length) mime = Img_MimeForExt(Fs_Ext(resolved));
+  if (!mime.Length) {
+    StrBuf_AppendCStr(error, "unsupported image format: ");
+    StrBuf_Append(error, path);
+    ArenaRelease(&scratch);
+    return false;
+  }
+  StrView encoded = Base64Encode(outArena, (const byte*)raw.Data, raw.Length);
+  *outContent = Content_Image(encoded, StrView_Dup(outArena, mime));
+  ArenaRelease(&scratch);
+  return true;
+}
+
+bool ParseContentPart(Arena* outArena, const JsonValue* item, Role role,
+                      StrView workingDir, Content* outPart, StrBuf* error) {
+  if (!Json_IsObject(item)) {
+    StrBuf_AppendCStr(error, "content part must be an object");
+    return false;
+  }
+  StrView type = Json_GetStr(item, "type");
+  if (StrView_EqCStr(type, "text")) {
+    const JsonValue* textVal = Json_Get(item, "text");
+    if (!Json_IsString(textVal)) {
+      StrBuf_AppendCStr(error, "text part requires string field 'text'");
+      return false;
+    }
+    *outPart = Content_Text(StrView_Dup(outArena, textVal->Str));
+    return true;
+  }
+  if (StrView_EqCStr(type, "tool_call")) {
+    if (role != Role::Assistant) {
+      StrBuf_AppendCStr(error, "tool_call part only allowed in assistant messages");
+      return false;
+    }
+    StrView id = Json_GetStr(item, "id");
+    StrView name = Json_GetStr(item, "name");
+    if (!id.Length || !name.Length) {
+      StrBuf_AppendCStr(error, "tool_call requires non-empty 'id' and 'name'");
+      return false;
+    }
+    StrView argsJson = SVL("{}");
+    const JsonValue* argsVal = Json_Get(item, "args");
+    if (argsVal) {
+      if (Json_IsString(argsVal)) {
+        argsJson = StrView_Dup(outArena, argsVal->Str);
+      } else {
+        StrBuf argsBuf = StrBuf_Make(outArena, 128);
+        Json_WriteValue(&argsBuf, argsVal);
+        argsJson = StrBuf_View(&argsBuf);
+      }
+    }
+    *outPart = Content_ToolCall(StrView_Dup(outArena, id),
+                                StrView_Dup(outArena, name), argsJson);
+    return true;
+  }
+  if (StrView_EqCStr(type, "image")) {
+    if (role == Role::Assistant) {
+      StrBuf_AppendCStr(error, "image part only allowed in user or tool messages");
+      return false;
+    }
+    StrView path = Json_GetStr(item, "path");
+    if (path.Length)
+      return LoadImagePart(outArena, workingDir, path, outPart, error);
+    StrView mime = Json_GetStr(item, "mime");
+    StrView data = Json_GetStr(item, "data");
+    if (!mime.Length || !data.Length) {
+      StrBuf_AppendCStr(error, "image part requires 'path' or both 'mime' and 'data'");
+      return false;
+    }
+    *outPart =
+        Content_Image(StrView_Dup(outArena, data), StrView_Dup(outArena, mime));
+    return true;
+  }
+  StrBuf_AppendCStr(error, "unknown content part type");
+  return false;
+}
+
+struct PendingCall {
+  StrView Id;
+  StrView Name;
+};
+
+bool ParseAndValidateContext(const FreehandContextExtension* state,
+                             Arena* outArena, StrView jsonText,
+                             const Array<Message>* turnToolResults,
+                             Array<Message>* outMessages, StrBuf* error) {
+  Arena scratch = ArenaCreate((usize)8 << 20);
+  JsonValue* root = Json_ParseCopy(&scratch, jsonText);
+  if (!Json_IsArray(root) || root->Count == 0) {
+    StrBuf_AppendCStr(error, "context.json must be a non-empty JSON array");
+    ArenaRelease(&scratch);
+    return false;
+  }
+
+  Array<Message> parsed = Array_Make<Message>(outArena, root->Count + 4);
+  for (u32 i = 0; i < root->Count; i++) {
+    const JsonValue* elem = root->Items[i];
+    if (!Json_IsObject(elem)) {
+      StrBuf_AppendCStr(error, "each message must be a JSON object");
+      ArenaRelease(&scratch);
+      return false;
+    }
+    StrView roleStr = Json_GetStr(elem, "role");
+    Role role = Role::User;
+    if (StrView_EqCStr(roleStr, "user")) role = Role::User;
+    else if (StrView_EqCStr(roleStr, "assistant")) role = Role::Assistant;
+    else if (StrView_EqCStr(roleStr, "tool")) role = Role::ToolResult;
+    else {
+      StrBuf_AppendCStr(error, "invalid message role (expected user, assistant, or tool)");
+      ArenaRelease(&scratch);
+      return false;
+    }
+
+    Message msg = {};
+    msg.Kind = role;
+    msg.Timestamp = NowMillis();
+    msg.Content = Array_Make<Content>(outArena, 2);
+
+    const JsonValue* contentVal = Json_Get(elem, "content");
+    if (Json_IsString(contentVal)) {
+      Array_Push(&msg.Content, Content_Text(StrView_Dup(outArena, contentVal->Str)));
+    } else if (Json_IsArray(contentVal)) {
+      for (u32 j = 0; j < contentVal->Count; j++) {
+        Content part = {};
+        if (!ParseContentPart(outArena, contentVal->Items[j], role,
+                              state->WorkingDirectory, &part, error)) {
+          ArenaRelease(&scratch);
+          return false;
+        }
+        Array_Push(&msg.Content, part);
+      }
+    } else {
+      StrBuf_AppendCStr(error, "message requires 'content' array or string");
+      ArenaRelease(&scratch);
+      return false;
+    }
+
+    if (role == Role::ToolResult) {
+      StrView callId = Json_GetStr(elem, "tool_call_id");
+      if (!callId.Length) {
+        StrBuf_AppendCStr(error, "tool message requires non-empty 'tool_call_id'");
+        ArenaRelease(&scratch);
+        return false;
+      }
+      msg.ToolCallId = StrView_Dup(outArena, callId);
+      msg.ToolName = StrView_Dup(outArena, Json_GetStr(elem, "name"));
+      msg.IsError = Json_GetBool(elem, "is_error", false);
+    } else if (role == Role::Assistant) {
+      bool hasToolCall = false;
+      for (u32 j = 0; j < msg.Content.Count; j++) {
+        if (msg.Content.Data[j].Kind == ContentKind::ToolCall) {
+          hasToolCall = true;
+          break;
+        }
+      }
+      msg.Stop = hasToolCall ? StopReason::ToolUse : StopReason::Stop;
+
+      StrView sig = Json_GetStr(elem, "sig");
+      if (sig.Length) {
+        const FreehandSigEntry* entry = FindSignature(state, sig);
+        if (entry) {
+          StrBuf fp = StrBuf_Make(&scratch, 512);
+          WriteContentArray(&scratch, &fp, msg.Content);
+          if (StrView_Eq(StrBuf_View(&fp), entry->Fingerprint)) {
+            msg.Content = Content_CloneArray(outArena, entry->OriginalContent);
+            msg.Provider = StrView_Dup(outArena, entry->Provider);
+            msg.Model = StrView_Dup(outArena, entry->Model);
+          }
+        }
+      }
+    }
+
+    Array_Push(&parsed, msg);
+  }
+
+  if (turnToolResults && turnToolResults->Count > 0) {
+    u32 lastAssistant = parsed.Count;
+    for (u32 i = parsed.Count; i > 0; i--) {
+      if (parsed.Data[i - 1].Kind == Role::ToolResult) continue;
+      if (parsed.Data[i - 1].Kind == Role::Assistant) lastAssistant = i - 1;
+      break;
+    }
+    if (lastAssistant < parsed.Count) {
+      const Message& assistant = parsed.Data[lastAssistant];
+      for (u32 t = 0; t < turnToolResults->Count; t++) {
+        const Message& tr = turnToolResults->Data[t];
+        bool hasCall = false;
+        for (u32 c = 0; c < assistant.Content.Count; c++) {
+          const Content& part = assistant.Content.Data[c];
+          if (part.Kind == ContentKind::ToolCall &&
+              StrView_Eq(part.ToolId, tr.ToolCallId)) {
+            hasCall = true;
+            break;
+          }
+        }
+        if (!hasCall) continue;
+        bool alreadyPresent = false;
+        for (u32 k = lastAssistant + 1; k < parsed.Count; k++) {
+          if (parsed.Data[k].Kind == Role::ToolResult &&
+              StrView_Eq(parsed.Data[k].ToolCallId, tr.ToolCallId)) {
+            alreadyPresent = true;
+            break;
+          }
+        }
+        if (!alreadyPresent) Array_Push(&parsed, CloneMessage(outArena, tr));
+      }
+    }
+  }
+
+  Array<PendingCall> pending = Array_Make<PendingCall>(&scratch, 8);
+  for (u32 i = 0; i < parsed.Count; i++) {
+    Message& m = parsed.Data[i];
+    if (m.Kind == Role::User) {
+      if (pending.Count > 0) {
+        StrBuf_AppendCStr(error, "unpaired tool_call before user message");
+        ArenaRelease(&scratch);
+        return false;
+      }
+    } else if (m.Kind == Role::Assistant) {
+      if (pending.Count > 0) {
+        StrBuf_AppendCStr(error, "unpaired tool_call before assistant message");
+        ArenaRelease(&scratch);
+        return false;
+      }
+      for (u32 j = 0; j < m.Content.Count; j++) {
+        const Content& c = m.Content.Data[j];
+        if (c.Kind != ContentKind::ToolCall) continue;
+        for (u32 p = 0; p < pending.Count; p++) {
+          if (StrView_Eq(pending.Data[p].Id, c.ToolId)) {
+            StrBuf_AppendCStr(error, "duplicate tool_call id in assistant message");
+            ArenaRelease(&scratch);
+            return false;
+          }
+        }
+        Array_Push(&pending, PendingCall{c.ToolId, c.ToolName});
+      }
+    } else {
+      u32 found = pending.Count;
+      for (u32 p = 0; p < pending.Count; p++) {
+        if (StrView_Eq(pending.Data[p].Id, m.ToolCallId)) {
+          found = p;
+          break;
+        }
+      }
+      if (found == pending.Count) {
+        StrBuf_AppendCStr(error, "orphaned or duplicate tool result");
+        ArenaRelease(&scratch);
+        return false;
+      }
+      if (!m.ToolName.Length)
+        m.ToolName = StrView_Dup(outArena, pending.Data[found].Name);
+      pending.Data[found] = pending.Data[pending.Count - 1];
+      pending.Count--;
+    }
+  }
+  if (pending.Count > 0) {
+    StrBuf_AppendCStr(error, "dangling tool_call without matching tool result");
+    ArenaRelease(&scratch);
+    return false;
+  }
+
+  *outMessages = parsed;
+  ArenaRelease(&scratch);
+  return true;
+}
+
+StrView MakeTempContextPath(Arena* arena) {
+  StrBuf path = StrBuf_Make(arena, 256);
+#if defined(_WIN32)
+  wchar_t temp[MAX_PATH + 1];
+  DWORD n = GetTempPathW(MAX_PATH + 1, temp);
+  StrView tempDir = {};
+  if (n == 0 || n > MAX_PATH || !Win32_Utf8(arena, temp, n, &tempDir))
+    return {};
+  StrBuf_Append(&path, tempDir);
+  if (path.Length && path.Data[path.Length - 1] != '\\' &&
+      path.Data[path.Length - 1] != '/')
+    StrBuf_AppendChar(&path, '\\');
+#else
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !tmp[0]) tmp = "/tmp";
+  StrBuf_AppendCStr(&path, tmp);
+  if (path.Length && path.Data[path.Length - 1] != '/')
+    StrBuf_AppendChar(&path, '/');
+#endif
+  StrBuf_AppendCStr(&path, "clippi-context-");
+  u64 unique = 0;
+  RandomBytes((byte*)&unique, sizeof(unique));
+  AppendHex16(&path, unique);
+  StrBuf_AppendCStr(&path, ".json");
+  return StrBuf_View(&path);
+}
+
+void CleanupOwnedTempPath(FreehandContextExtension* state) {
+  if (state->OwnedTempPath && state->ContextPath.Length) {
+    Arena scratch = ArenaCreate((usize)1 << 16);
+    File_Remove(&scratch, state->ContextPath);
+    ArenaRelease(&scratch);
+  }
+  state->OwnedTempPath = false;
+  state->ContextPath = {};
+}
+
+SessionResult HookBeforeRun(void* user, Arena*, Message*) {
+  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  state->RunHasActiveContext = false;
+  return SessionResult_Ok();
+}
+
+SessionResult HookBeforeContext(void* user, Arena* arena, AgentTurnKind turn,
+                                DurableId, Array<Message>* ioMessages) {
+  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  if (turn != AgentTurnKind::Run || !ioMessages) return SessionResult_Ok();
+
+  if (state->HasOverride && !state->RunHasActiveContext) {
+    if (ioMessages->Count >= state->OverrideDurableCount) {
+      u32 durableCount = ioMessages->Count;
+      u32 tailCount = durableCount - state->OverrideDurableCount;
+      Array<Message> spliced =
+          Array_Make<Message>(arena, state->ActiveOverride.Count + tailCount + 1);
+      for (u32 i = 0; i < state->ActiveOverride.Count; i++)
+        Array_Push(&spliced, CloneMessage(arena, state->ActiveOverride.Data[i]));
+      for (u32 i = state->OverrideDurableCount; i < durableCount; i++)
+        Array_Push(&spliced, ioMessages->Data[i]);
+      *ioMessages = spliced;
+      StoreOverride(state, spliced.Data, spliced.Count, durableCount);
+    } else {
+      ClearOverride(state);
+    }
+  }
+
+  StoreLastSent(state, ioMessages->Data, ioMessages->Count);
+  return SessionResult_Ok();
+}
+
+SessionResult HookBeforeProvider(void* user, Arena*, AgentTurnKind turn,
+                                 u32 attemptIndex,
+                                 AgentHarnessProviderInput* io) {
+  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  if (turn != AgentTurnKind::Run || attemptIndex != 0 || !io)
+    return SessionResult_Ok();
+  u32 window = io->Options.Profile.ContextWindow ? io->Options.Profile.ContextWindow
+                                                 : io->ModelInfo.ContextWindow;
+  if (window) state->ContextWindow = window;
+  return SessionResult_Ok();
+}
+
+SessionResult HookAfterProvider(void* user, Arena* arena, AgentTurnKind turn,
+                                u32, Message* ioAssistant) {
+  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  if (turn != AgentTurnKind::Run || !ioAssistant) return SessionResult_Ok();
+
+  state->TurnIndex++;
+  const Usage& use = ioAssistant->Use;
+  state->TotalInput += use.Input;
+  state->TotalCacheRead += use.CacheRead;
+  state->TotalOutput += use.Output;
+  u32 reported = AgentContext_UsageTokens(&use);
+  if (reported) state->ContextTokens = reported;
+
+  u32 calls = 0;
+  for (u32 i = 0; i < ioAssistant->Content.Count; i++) {
+    if (ioAssistant->Content.Data[i].Kind == ContentKind::ToolCall) calls++;
+  }
+  state->TurnToolCallCount = calls;
+  state->TurnToolsCompleted = 0;
+
+  if (state->ContextPath.Length) {
+    Array<Message> live =
+        Array_Make<Message>(arena, state->LastSentMessages.Count + 1);
+    for (u32 i = 0; i < state->LastSentMessages.Count; i++)
+      Array_Push(&live, state->LastSentMessages.Data[i]);
+    Array_Push(&live, *ioAssistant);
+    if (!reported) {
+      state->ContextTokens =
+          AgentContext_EstimateContextTokens(live.Data, live.Count);
+    }
+    WriteSnapshot(state, live.Data, live.Count);
+  }
+  return SessionResult_Ok();
+}
+
+void HookAfterTool(void* user, Arena* arena, StrView, StrView, const ToolArgs*,
+                   ToolOutcome* io) {
+  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  if (!io) return;
+  state->TurnToolsCompleted++;
+  if (state->TurnToolCallCount > 0 &&
+      state->TurnToolsCompleted < state->TurnToolCallCount)
+    return;
+
+  StrView meter = FreehandContext_FormatMeter(arena, state, NowMillis());
+  for (u32 i = io->Content.Count; i > 0; i--) {
+    Content& c = io->Content.Data[i - 1];
+    if (c.Kind != ContentKind::Text) continue;
+    StrBuf joined = StrBuf_Make(arena, c.Text.Length + meter.Length + 2);
+    StrBuf_Append(&joined, c.Text);
+    if (joined.Length && joined.Data[joined.Length - 1] != '\n')
+      StrBuf_AppendChar(&joined, '\n');
+    StrBuf_Append(&joined, meter);
+    c.Text = StrBuf_View(&joined);
+    return;
+  }
+  if (!io->Content.Data) io->Content = Array_Make<Content>(arena, 1);
+  Array_Push(&io->Content, Content_Text(meter));
+}
+
+void AppendNoticeToMessages(Arena* arena, Array<Message>* messages,
+                            StrView notice) {
+  if (messages->Count > 0 &&
+      messages->Data[messages->Count - 1].Kind == Role::ToolResult) {
+    Message& last = messages->Data[messages->Count - 1];
+    for (u32 i = last.Content.Count; i > 0; i--) {
+      Content& c = last.Content.Data[i - 1];
+      if (c.Kind != ContentKind::Text) continue;
+      StrBuf joined = StrBuf_Make(arena, c.Text.Length + notice.Length + 2);
+      StrBuf_Append(&joined, c.Text);
+      if (joined.Length && joined.Data[joined.Length - 1] != '\n')
+        StrBuf_AppendChar(&joined, '\n');
+      StrBuf_Append(&joined, notice);
+      c.Text = StrBuf_View(&joined);
+      return;
+    }
+    Array_Push(&last.Content, Content_Text(notice));
+    return;
+  }
+  Array_Push(messages, Message_User(arena, notice));
+}
+
+SessionResult HookPrepareNextTurn(void* user, Arena* arena,
+                                  const AgentTurnContext* context,
+                                  AgentNextTurnUpdate* out) {
+  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  if (!context || !out || context->Turn != AgentTurnKind::Run)
+    return SessionResult_Ok();
+
+  auto buildCurrentWorking = [&](Arena* dst) -> Array<Message> {
+    if (state->HasOverride) {
+      Array<Message> cur = Array_Make<Message>(
+          dst, state->LastSentMessages.Count + 1 + context->ToolResults.Count);
+      for (u32 i = 0; i < state->LastSentMessages.Count; i++)
+        Array_Push(&cur, CloneMessage(dst, state->LastSentMessages.Data[i]));
+      if (context->Assistant)
+        Array_Push(&cur, CloneMessage(dst, *context->Assistant));
+      for (u32 i = 0; i < context->ToolResults.Count; i++)
+        Array_Push(&cur, CloneMessage(dst, context->ToolResults.Data[i]));
+      return cur;
+    }
+    return CloneMessages(dst, context->Context.Data, context->Context.Count);
+  };
+
+  if (!state->ContextPath.Length || !state->HasLastWrittenHash) {
+    if (state->HasOverride) {
+      Array<Message> cur = buildCurrentWorking(arena);
+      StoreOverride(state, cur.Data, cur.Count, context->Context.Count);
+    }
+    return SessionResult_Ok();
+  }
+
+  StrView diskText = {};
+  FileIoResult read = File_ReadAll(arena, state->ContextPath, &diskText,
+                                   MAX_CONTEXT_FILE_BYTES);
+  bool changed = false;
+  if (read == FileIoResult::Success) {
+    byte diskHash[SHA256_DIGEST_SIZE];
+    Sha256((const byte*)diskText.Data, diskText.Length, diskHash);
+    changed = memcmp(diskHash, state->LastWrittenHash, SHA256_DIGEST_SIZE) != 0;
+  } else {
+    changed = true;
+  }
+
+  if (!changed) {
+    Array<Message> cur = buildCurrentWorking(arena);
+    if (state->HasOverride)
+      StoreOverride(state, cur.Data, cur.Count, context->Context.Count);
+    WriteSnapshot(state, cur.Data, cur.Count);
+    return SessionResult_Ok();
+  }
+
+  StrBuf error = StrBuf_Make(arena, 256);
+  Array<Message> edited = {};
+  bool valid = false;
+  if (read != FileIoResult::Success) {
+    StrBuf_AppendCStr(&error, read == FileIoResult::TooLarge
+                                  ? "context.json exceeds size limit"
+                                  : "context.json was removed or unreadable");
+  } else {
+    valid = ParseAndValidateContext(state, arena, diskText,
+                                    &context->ToolResults, &edited, &error);
+  }
+
+  if (valid) {
+    StoreOverride(state, edited.Data, edited.Count, context->Context.Count);
+    state->ContextTokens =
+        AgentContext_EstimateContextTokens(edited.Data, edited.Count);
+    WriteSnapshot(state, edited.Data, edited.Count);
+    out->HasContext = true;
+    out->Context = edited;
+    state->RunHasActiveContext = true;
+    return SessionResult_Ok();
+  }
+
+  Array<Message> cur = buildCurrentWorking(arena);
+  if (state->HasOverride)
+    StoreOverride(state, cur.Data, cur.Count, context->Context.Count);
+  if (!WriteSnapshot(state, cur.Data, cur.Count)) RestoreSnapshot(state);
+
+  StrBuf notice = StrBuf_Make(arena, error.Length + 48);
+  StrBuf_AppendCStr(&notice, "[context.json error: ");
+  StrBuf_Append(&notice, StrBuf_View(&error));
+  StrBuf_AppendCStr(&notice, "; reverted]");
+  AppendNoticeToMessages(arena, &cur, StrBuf_View(&notice));
+  out->HasContext = true;
+  out->Context = cur;
+  state->RunHasActiveContext = true;
+  return SessionResult_Ok();
+}
+
+SessionResult HookBeforeNavigation(void* user, Arena*, DurableId*) {
+  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  ClearOverride(state);
+  state->HasLastWrittenHash = false;
+  return SessionResult_Ok();
+}
+
+void ExtensionSessionChanged(void* user, const AppSessionContext* session) {
+  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  CleanupOwnedTempPath(state);
+  ClearOverride(state);
+  ArenaReset(&state->SnapshotMem);
+  ArenaReset(&state->SentMem);
+  ArenaReset(&state->SessionMem);
+
+  state->HasLastWrittenHash = false;
+  state->LastWrittenJson = {};
+  state->LastSentMessages = {};
+  state->Signatures = Array_Make<FreehandSigEntry>(&state->SessionMem, 16);
+  state->NextSigId = 0;
+  state->TurnIndex = 0;
+  state->ContextTokens = 0;
+  state->TotalInput = 0;
+  state->TotalCacheRead = 0;
+  state->TotalOutput = 0;
+  state->StartedMs = NowMillis();
+  state->TurnToolCallCount = 0;
+  state->TurnToolsCompleted = 0;
+
+  if (!session) return;
+  state->WorkingDirectory =
+      StrView_Dup(&state->SessionMem, session->WorkingDirectory);
+  if (session->ArtifactDirectory.Length) {
+    StrBuf path = StrBuf_Make(&state->SessionMem,
+                              session->ArtifactDirectory.Length + 16);
+    StrBuf_Append(&path, session->ArtifactDirectory);
+    char last = path.Data[path.Length - 1];
+    if (last != '/' && last != '\\') StrBuf_AppendChar(&path, '/');
+    StrBuf_AppendCStr(&path, "context.json");
+    state->ContextPath = StrBuf_View(&path);
+    state->OwnedTempPath = false;
+  } else {
+    state->ContextPath = MakeTempContextPath(&state->SessionMem);
+    state->OwnedTempPath = state->ContextPath.Length > 0;
+  }
+}
+
+void ExtensionShutdown(void* user) {
+  FreehandContextExtension* state = (FreehandContextExtension*)user;
+  CleanupOwnedTempPath(state);
+  ArenaRelease(&state->SentMem);
+  ArenaRelease(&state->SnapshotMem);
+  ArenaRelease(&state->OverrideMem);
+  ArenaRelease(&state->SessionMem);
+}
+
+}
+
+void FreehandContext_Init(FreehandContextExtension* state) {
+  *state = {};
+  state->SessionMem = ArenaCreate((usize)16 << 20);
+  state->OverrideMem = ArenaCreate((usize)16 << 20);
+  state->SnapshotMem = ArenaCreate((usize)16 << 20);
+  state->SentMem = ArenaCreate((usize)16 << 20);
+  state->Signatures = Array_Make<FreehandSigEntry>(&state->SessionMem, 16);
+  state->StartedMs = NowMillis();
+}
+
+AppExtension FreehandContext_Make(FreehandContextExtension* state) {
+  AppExtension ext = {};
+  ext.User = state;
+  ext.Hooks.User = state;
+  ext.Hooks.BeforeRun = HookBeforeRun;
+  ext.Hooks.BeforeContext = HookBeforeContext;
+  ext.Hooks.BeforeProvider = HookBeforeProvider;
+  ext.Hooks.AfterProvider = HookAfterProvider;
+  ext.Hooks.AfterTool = HookAfterTool;
+  ext.Hooks.PrepareNextTurn = HookPrepareNextTurn;
+  ext.Hooks.BeforeNavigation = HookBeforeNavigation;
+  ext.SessionChanged = ExtensionSessionChanged;
+  ext.Shutdown = ExtensionShutdown;
+  return ext;
+}
+
+StrView FreehandContext_FormatMeter(Arena* arena,
+                                    const FreehandContextExtension* state,
+                                    u64 nowMs) {
+  StrBuf out = StrBuf_Make(arena, 128);
+  StrBuf_AppendCStr(&out, "[meter] turn ");
+  StrBuf_AppendU64(&out, state->TurnIndex);
+  StrBuf_AppendCStr(&out, " | context ");
+  AppendCompactCount(&out, state->ContextTokens);
+  if (state->ContextWindow) {
+    StrBuf_AppendChar(&out, '/');
+    AppendCompactCount(&out, state->ContextWindow);
+  }
+  StrBuf_AppendCStr(&out, " | total in ");
+  AppendCompactCount(&out, state->TotalInput);
+  StrBuf_AppendCStr(&out, " (cached ");
+  AppendCompactCount(&out, state->TotalCacheRead);
+  StrBuf_AppendCStr(&out, ") out ");
+  AppendCompactCount(&out, state->TotalOutput);
+  StrBuf_AppendCStr(&out, " | ");
+  u64 elapsed = nowMs >= state->StartedMs ? nowMs - state->StartedMs : 0;
+  AppendElapsed(&out, elapsed);
+  return StrBuf_View(&out);
+}

@@ -29,7 +29,6 @@ struct PromptTemplateLoadOptions {
   u32 ExplicitPathCount;
 };
 
-// Results are owned by `arena`; the first template to claim a name wins.
 void PromptTemplates_Load(Arena* arena, const PromptTemplateLoadOptions* options,
                           PromptTemplateSet* out);
 

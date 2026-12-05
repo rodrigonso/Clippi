@@ -14,7 +14,7 @@ struct PaintBox {
   bool Capture;
   u32 EventCount;
   UiEventKind LastEvent;
-  u32 CancelCount;
+  u32 CancelCount = 0;
 };
 
 UiSize MeasureBox(UiContext*, UiNode* node, UiConstraints) {
@@ -70,12 +70,12 @@ void TestUi() {
   Ui_Init(&ui);
 
   Ui_BeginFrame(&ui, nullptr);
-  u32 row = Ui_Begin(&ui, UiNodeDesc{UiNodeKind::Row, Ui_Key(1), {}, nullptr, 0});
-  u32 first =
-      Ui_Leaf(&ui, UiNodeDesc{UiNodeKind::Text, Ui_Key(SVL("first")), {}, nullptr, 0});
+  u32 row = Ui_Begin(&ui, UiNodeDesc{UiNodeKind::Row, Ui_Key(1), {}, nullptr, 0, {}, nullptr});
+  u32 first = Ui_Leaf(
+      &ui, UiNodeDesc{UiNodeKind::Text, Ui_Key(SVL("first")), {}, nullptr, 0, {}, nullptr});
   Ui_PushId(&ui, Ui_Key(99));
-  u32 scoped =
-      Ui_Leaf(&ui, UiNodeDesc{UiNodeKind::Text, Ui_Key(SVL("first")), {}, nullptr, 0});
+  u32 scoped = Ui_Leaf(
+      &ui, UiNodeDesc{UiNodeKind::Text, Ui_Key(SVL("first")), {}, nullptr, 0, {}, nullptr});
   Ui_PopId(&ui);
   Ui_End(&ui);
   Ui_EndFrame(&ui);
@@ -99,9 +99,9 @@ void TestUi() {
   usize firstFrameUsed = ui.FrameMem.Used;
 
   Ui_BeginFrame(&ui, nullptr);
-  u32 row2 = Ui_Begin(&ui, UiNodeDesc{UiNodeKind::Row, Ui_Key(1), {}, nullptr, 0});
-  u32 first2 =
-      Ui_Leaf(&ui, UiNodeDesc{UiNodeKind::Text, Ui_Key(SVL("first")), {}, nullptr, 0});
+  u32 row2 = Ui_Begin(&ui, UiNodeDesc{UiNodeKind::Row, Ui_Key(1), {}, nullptr, 0, {}, nullptr});
+  u32 first2 = Ui_Leaf(
+      &ui, UiNodeDesc{UiNodeKind::Text, Ui_Key(SVL("first")), {}, nullptr, 0, {}, nullptr});
   Ui_End(&ui);
   Ui_EndFrame(&ui);
 
@@ -111,10 +111,10 @@ void TestUi() {
             ui.FrameMem.Used <= firstFrameUsed);
 
   Ui_BeginFrame(&ui, nullptr);
-  u32 column =
-      Ui_Begin(&ui, UiNodeDesc{UiNodeKind::Column, Ui_Key(2), {}, nullptr, 0});
-  u32 nested =
-      Ui_Leaf(&ui, UiNodeDesc{UiNodeKind::Text, Ui_Key(SVL("first")), {}, nullptr, 0});
+  u32 column = Ui_Begin(
+      &ui, UiNodeDesc{UiNodeKind::Column, Ui_Key(2), {}, nullptr, 0, {}, nullptr});
+  u32 nested = Ui_Leaf(
+      &ui, UiNodeDesc{UiNodeKind::Text, Ui_Key(SVL("first")), {}, nullptr, 0, {}, nullptr});
   Ui_End(&ui);
   Ui_EndFrame(&ui);
   CHECK_ALL(Ui_GetNode(&ui, column)->Id != rowId,

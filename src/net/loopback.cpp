@@ -42,8 +42,13 @@ int WaitReadable(LoopbackSocket s, u32 ms) {
 
 void SendAll(LoopbackSocket s, StrView data) {
   u32 sent = 0;
+#if defined(MSG_NOSIGNAL)
+  int flags = MSG_NOSIGNAL;
+#else
+  int flags = 0;
+#endif
   while (sent < data.Length) {
-    int n = (int)send((NativeSocket)s, data.Data + sent, (int)(data.Length - sent), 0);
+    int n = (int)send((NativeSocket)s, data.Data + sent, (int)(data.Length - sent), flags);
     if (n <= 0) return;
     sent += (u32)n;
   }
@@ -81,8 +86,6 @@ void RespondAndClose(LoopbackSocket s, u32 status, StrView html) {
   CloseSocket(s);
 }
 
-// Reads through the blank line so closing does not reset the connection while the browser has
-// bytes queued. `buf` holds REQUEST_HEAD_CAPACITY + 1 bytes.
 bool ReadHead(LoopbackSocket s, volatile i32* abort, char* buf, StrView* out) {
   u32 length = 0;
   u64 deadline = MonotonicMillis() + CLIENT_READ_TIMEOUT_MS;
@@ -139,7 +142,6 @@ bool LoopbackServer_OpenPort(LoopbackServer* server, u16 port) {
     WSACleanup();
     return false;
   }
-  // Otherwise another local process could bind the port with SO_REUSEADDR and receive the authorization code.
   BOOL exclusive = TRUE;
   setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&exclusive,
              sizeof(exclusive));
@@ -147,8 +149,9 @@ bool LoopbackServer_OpenPort(LoopbackServer* server, u16 port) {
   int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (s < 0) return false;
   int one = 1;
+#if defined(SO_NOSIGPIPE)
   setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
-  // A fixed port is reused across attempts, so a previous attempt's TIME_WAIT must not block the bind.
+#endif
   if (port) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 #endif
   sockaddr_in addr = {};
@@ -199,11 +202,12 @@ LoopbackWait LoopbackServer_Accept(LoopbackServer* server, Arena* arena,
 #else
     int accepted = accept((int)server->Socket, nullptr, nullptr);
     if (accepted < 0) continue;
+#if defined(SO_NOSIGPIPE)
     int one = 1;
     setsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
+#endif
     LoopbackSocket client = (LoopbackSocket)accepted;
-    // Skipped connections must cost no arena memory, or a local process could exhaust the arena.
     char buf[REQUEST_HEAD_CAPACITY + 1];
     StrView head = {};
     bool isGet = false;

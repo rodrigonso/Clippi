@@ -30,7 +30,7 @@ void PrepareOne(Arena* arena, const ToolRuntime* tools, u32 toolCount,
                 const AgentPermissionGate* permissions,
                 AgentPreparedTool* prepared) {
   const Content* call = prepared->Call;
-  if (prepared->Abort && *prepared->Abort) {
+  if (prepared->Abort && Atomic_LoadI32(prepared->Abort)) {
     prepared->EffectiveArgumentsJson = SVL("{}");
     SetPreparedError(arena, prepared, SVL("Tool execution cancelled"));
     return;
@@ -141,7 +141,7 @@ void RunOne(AgentPreparedTool* prepared, Arena* arena,
   bool mayStart =
       dispatch && dispatch->TryStart
           ? dispatch->TryStart(dispatch->User)
-          : !(prepared->Abort && *prepared->Abort);
+          : !(prepared->Abort && Atomic_LoadI32(prepared->Abort));
   if (!mayStart) {
     SetPreparedError(arena, prepared, SVL("Tool execution cancelled"));
     return;
@@ -194,8 +194,6 @@ void ToolWorker(void* argument) {
     if (index < pool->Count) pool->Next = index + 1;
     Mutex_Unlock(&pool->Lock);
     if (index >= pool->Count) break;
-    // Reserved when claimed so address space tracks running workers, not batch size.
-    // Completion is published under the lock, which hands both fields over.
     AgentPreparedTool* job = pool->Jobs[index];
     job->Worker = ArenaCreate(WORKER_ARENA_RESERVE);
     job->HasWorker = true;
@@ -258,7 +256,6 @@ void AgentProvider_BuildRequest(Arena* arena, StrView systemPrompt,
                                 const Tool* tools, u32 toolCount,
                                 AgentProviderRequest* out) {
   AgentProviderRequest request = {};
-  // Request-time-only replay normalization; never mutates the session log.
   Array<Message> replay =
       SessionReplay_TransformMessages(arena, messages, messageCount);
   if (toolCount) {
@@ -284,7 +281,7 @@ AgentProviderAttemptResult AgentProvider_RunAttempt(
                            input->ModelInfo->Provider, options.Abort, &auth))
       options.Auth = auth;
   }
-  if (options.Abort && *options.Abort) {
+  if (options.Abort && Atomic_LoadI32(options.Abort)) {
     result.Assistant.Kind = Role::Assistant;
     result.Assistant.Stop = StopReason::Aborted;
     return result;

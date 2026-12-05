@@ -11,7 +11,6 @@ struct RuntimeSelection {
 
 void AppAuth_Invalidate(AppAuth* auth);
 
-// `user` is an AppAuth*.
 bool AppResolveAuth(void* user, Arena* arena, StrView provider, volatile i32* abort,
                     ProviderAuth* out);
 
@@ -20,7 +19,9 @@ bool ResolvePromptAuth(AgentHarness* harness, volatile i32* abort);
 StrView AuthGuidance(Arena* arena, const ProviderSpec* spec, bool interactive);
 
 RuntimeSelection LoadRuntimeSelection(Arena* arena, StrView settingsPath,
-                                      const char* modelOverride);
+                                      const char* modelOverride,
+                                      const char* providerOverride = nullptr,
+                                      bool* unknownProvider = nullptr);
 
 bool RuntimeCheckAuth(InteractiveRuntime* rt, const AppCommandUx* ux, bool asError);
 

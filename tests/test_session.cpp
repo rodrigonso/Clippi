@@ -157,47 +157,6 @@ static void TestRecordCodec(Arena* arena) {
       "\"createdAt\":1,\"payload\":{}}";
   CHECK(SessionRecord_Decode(arena, SV(pastVersion), &decoded).Status == SessionStatus::Corrupt);
 
-  SessionRecord compaction = BaseRecord(sessionId, 6, 30, SessionRecordKind::Compaction);
-  compaction.CompactionEntry.ParentId = TestId(1);
-  compaction.CompactionEntry.BaseEntryId = TestId(1);
-  compaction.CompactionEntry.ThroughEntryId = TestId(1);
-  compaction.CompactionEntry.SourceHeadId = TestId(1);
-  compaction.CompactionEntry.Summary = UserMessage(arena, "summary text");
-  compaction.CompactionEntry.HasUsage = true;
-  compaction.CompactionEntry.Use = Usage{11, 12, 13, 15, 65};
-  StrBuf compactionJson = StrBuf_Make(arena, 512);
-  CHECK(SessionResult_IsOk(SessionRecord_Encode(&compactionJson, &compaction)));
-  CHECK(StrView_Contains(StrBuf_View(&compactionJson), "\"usage\""));
-  CHECK(SessionResult_IsOk(SessionRecord_Decode(arena, StrBuf_View(&compactionJson), &decoded)));
-  CHECK_ALL(decoded.CompactionEntry.HasUsage, decoded.CompactionEntry.Use.TotalTokens == 65,
-            StrView_EqCStr(decoded.CompactionEntry.Summary.Content.Data[0].Text, "summary text"));
-
-  compaction.CompactionEntry.HasUsage = false;
-  StrBuf noUsageJson = StrBuf_Make(arena, 512);
-  CHECK(SessionResult_IsOk(SessionRecord_Encode(&noUsageJson, &compaction)));
-  CHECK(!StrView_Contains(StrBuf_View(&noUsageJson), "\"usage\""));
-  CHECK(SessionResult_IsOk(SessionRecord_Decode(arena, StrBuf_View(&noUsageJson), &decoded)));
-  CHECK(!decoded.CompactionEntry.HasUsage);
-  CHECK_ALL(!StrView_Contains(StrBuf_View(&noUsageJson), "\"readFiles\""),
-            !StrView_Contains(StrBuf_View(&noUsageJson), "\"modifiedFiles\""),
-            decoded.CompactionEntry.ReadFiles.Count == 0,
-            decoded.CompactionEntry.ModifiedFiles.Count == 0);
-
-  StrView readFiles[] = {SVL("docs/a.md")};
-  StrView modifiedFiles[] = {SVL("src/b.cpp"), SVL("src/c.cpp")};
-  compaction.CompactionEntry.ReadFiles = Array<StrView>{readFiles, 1, 1, nullptr};
-  compaction.CompactionEntry.ModifiedFiles = Array<StrView>{modifiedFiles, 2, 2, nullptr};
-  StrBuf filesJson = StrBuf_Make(arena, 512);
-  CHECK(SessionResult_IsOk(SessionRecord_Encode(&filesJson, &compaction)));
-  CHECK(SessionResult_IsOk(SessionRecord_Decode(arena, StrBuf_View(&filesJson), &decoded)));
-  CHECK_ALL(decoded.CompactionEntry.ReadFiles.Count == 1,
-            StrView_EqCStr(decoded.CompactionEntry.ReadFiles.Data[0], "docs/a.md"),
-            decoded.CompactionEntry.ModifiedFiles.Count == 2,
-            StrView_EqCStr(decoded.CompactionEntry.ModifiedFiles.Data[0], "src/b.cpp"),
-            StrView_EqCStr(decoded.CompactionEntry.ModifiedFiles.Data[1], "src/c.cpp"));
-  compaction.CompactionEntry.ReadFiles = {};
-  compaction.CompactionEntry.ModifiedFiles = {};
-
   SessionRecord named = BaseRecord(sessionId, 7, 40, SessionRecordKind::SessionName);
   named.SessionNameEntry.Name = {};
   StrBuf namedJson = StrBuf_Make(arena, 256);
@@ -298,19 +257,6 @@ static void TestRecordValidation(Arena* arena) {
   records.Data[3].EntryId = records.Data[1].EntryId;
   CHECK(SessionRecords_Validate(records.Data, records.Count).Status == SessionStatus::Corrupt);
   records.Data[3].EntryId = savedId;
-
-  SessionRecord badCompaction =
-      BaseRecord(records.Data[0].SessionId, 5, 90, SessionRecordKind::Compaction);
-  badCompaction.CompactionEntry.ParentId = records.Data[3].EntryId;
-  badCompaction.CompactionEntry.BaseEntryId = records.Data[0].EntryId;
-  badCompaction.CompactionEntry.ThroughEntryId = TestId(77);
-  badCompaction.CompactionEntry.SourceHeadId = records.Data[3].EntryId;
-  badCompaction.CompactionEntry.Summary = UserMessage(arena, "summary");
-  Array<SessionRecord> withBadCompaction = Array_Make<SessionRecord>(arena, 5);
-  for (u32 i = 0; i < records.Count; i++) Array_Push(&withBadCompaction, records.Data[i]);
-  Array_Push(&withBadCompaction, badCompaction);
-  CHECK(SessionRecords_Validate(withBadCompaction.Data, withBadCompaction.Count).Status ==
-        SessionStatus::Corrupt);
 
   CHECK(SessionRecords_Validate(records.Data + 1, records.Count - 1).Status ==
         SessionStatus::Corrupt);
@@ -516,7 +462,7 @@ static void TestMetadata(Arena* arena) {
   CHECK(SessionResult_IsOk(
       SessionMetadata_Build(arena, records.Data, records.Count, &options, &info)));
   CHECK_ALL(info.MessageCount == 3, info.UserMessageCount == 1, info.AssistantMessageCount == 1,
-            info.ToolResultMessageCount == 1, info.ToolCallCount == 1, info.CompactionCount == 0,
+            info.ToolResultMessageCount == 1, info.ToolCallCount == 1,
             info.TotalTokens == 15, info.InputTokens == 10, info.OutputTokens == 2,
             info.CacheReadTokens == 3, info.ReasoningTokens == 1,
             StrView_EqCStr(info.CurrentProvider, "anthropic"),
@@ -527,21 +473,8 @@ static void TestMetadata(Arena* arena) {
   Array<SessionRecord> withExtras = Array_Make<SessionRecord>(arena, 6);
   for (u32 i = 0; i < records.Count; i++) Array_Push(&withExtras, records.Data[i]);
 
-  SessionRecord compaction =
-      BaseRecord(records.Data[0].SessionId, 5, 90, SessionRecordKind::Compaction);
-  compaction.CreatedAt = records.Data[3].CreatedAt + 50;
-  compaction.CompactionEntry.ParentId = records.Data[3].EntryId;
-  compaction.CompactionEntry.BaseEntryId = records.Data[0].EntryId;
-  compaction.CompactionEntry.ThroughEntryId = records.Data[3].EntryId;
-  compaction.CompactionEntry.SourceHeadId = records.Data[3].EntryId;
-  compaction.CompactionEntry.Summary =
-      Message_User(arena, SVL("Summary of previous conversation:\nsummary"));
-  compaction.CompactionEntry.HasUsage = true;
-  compaction.CompactionEntry.Use = Usage{20, 5, 2, 7, 40};
-  Array_Push(&withExtras, compaction);
-
-  SessionRecord name = BaseRecord(records.Data[0].SessionId, 6, 91, SessionRecordKind::SessionName);
-  name.CreatedAt = compaction.CreatedAt + 50;
+  SessionRecord name = BaseRecord(records.Data[0].SessionId, 5, 91, SessionRecordKind::SessionName);
+  name.CreatedAt = records.Data[3].CreatedAt + 100;
   name.SessionNameEntry.Name = SVL("  Named\n\tSession  ");
   Array_Push(&withExtras, name);
 
@@ -551,13 +484,13 @@ static void TestMetadata(Arena* arena) {
   SessionInfo busyInfo = {};
   CHECK(SessionResult_IsOk(
       SessionMetadata_Build(arena, withExtras.Data, withExtras.Count, &busyOptions, &busyInfo)));
-  CHECK_ALL(busyInfo.CompactionCount == 1, busyInfo.TotalTokens == 15 + 40,
+  CHECK_ALL(busyInfo.TotalTokens == 15,
             StrView_EqCStr(busyInfo.ExplicitName, "  Named\n\tSession  "),
             StrView_EqCStr(busyInfo.DisplayTitle, "Named Session"), busyInfo.Busy,
             busyInfo.WallSpanMs == busyOptions.NowMs - records.Data[0].CreatedAt,
-            busyInfo.LastActivityAt == compaction.CreatedAt);
+            busyInfo.LastActivityAt == records.Data[3].CreatedAt);
 
-  SessionRecord clear = BaseRecord(records.Data[0].SessionId, 7, 92, SessionRecordKind::SessionName);
+  SessionRecord clear = BaseRecord(records.Data[0].SessionId, 6, 92, SessionRecordKind::SessionName);
   clear.CreatedAt = name.CreatedAt + 1;
   clear.SessionNameEntry.Name = {};
   Array_Push(&withExtras, clear);
@@ -868,282 +801,6 @@ static void AppendRaw(Arena* arena, StrView path, const char* bytes) {
   fclose(file);
 }
 
-static SessionRecord CompactionRecord(Arena* arena, u8 id, DurableId parent,
-                                      DurableId base, DurableId through) {
-  SessionRecord record = {};
-  record.EntryId = TestId(id);
-  record.Kind = SessionRecordKind::Compaction;
-  record.CompactionEntry.ParentId = parent;
-  record.CompactionEntry.SourceHeadId = parent;
-  record.CompactionEntry.BaseEntryId = base;
-  record.CompactionEntry.ThroughEntryId = through;
-  record.CompactionEntry.Summary = UserMessage(arena, "admitted summary");
-  return record;
-}
-
-static StrView EncodeRecords(Arena* arena, const Array<SessionRecord>* records) {
-  StrBuf bytes = StrBuf_Make(arena, 1024);
-  for (u32 i = 0; i < records->Count; i++) {
-    CHECK(SessionResult_IsOk(SessionRecord_Encode(&bytes, &records->Data[i])));
-    StrBuf_AppendChar(&bytes, '\n');
-  }
-  return StrBuf_View(&bytes);
-}
-
-static void RunCompactionAdmissionContract(Arena* arena, SessionRepository* repository,
-                                           JsonlRepository* jsonl) {
-  StrView project = SVL("compaction-admission");
-  DurableId sessionId = TestId(40);
-  SessionLog writer = {};
-  SessionInfo info = {};
-  CHECK(SessionResult_IsOk(
-      RepositoryCreate(repository, arena, sessionId, project, &writer, &info)));
-  Array<SessionRecord> initial = {};
-  CHECK(SessionResult_IsOk(SessionLog_ReadAll(&writer, arena, &initial)));
-  DurableId root = initial.Data[0].EntryId;
-  SessionRecord history[4] = {};
-  history[0].EntryId = TestId(41);
-  history[0].Kind = SessionRecordKind::Message;
-  history[0].MessageEntry.ParentId = root;
-  history[0].MessageEntry.Value = UserMessage(arena, "stable history");
-  history[1].EntryId = TestId(42);
-  history[1].Kind = SessionRecordKind::Tools;
-  history[1].ToolsEntry.ParentId = history[0].EntryId;
-  history[2].EntryId = TestId(43);
-  history[2].Kind = SessionRecordKind::Message;
-  history[2].MessageEntry.ParentId = history[1].EntryId;
-  history[2].MessageEntry.Value = UserMessage(arena, "retained tail");
-  history[3].EntryId = TestId(44);
-  history[3].Kind = SessionRecordKind::Message;
-  history[3].MessageEntry.ParentId = root;
-  history[3].MessageEntry.Value = UserMessage(arena, "inactive sibling");
-  SessionRecord deferredInvalid[2] = {
-      history[0], CompactionRecord(arena, 49, history[0].EntryId, root, history[2].EntryId)};
-  CHECK(SessionLog_AppendBatch(&writer, deferredInvalid, 2).Status ==
-        SessionStatus::InvalidArgument);
-  Array<SessionRecord> stillBuffered = {};
-  CHECK(SessionResult_IsOk(SessionLog_ReadAll(&writer, arena, &stillBuffered)));
-  CHECK(stillBuffered.Count == 1);
-  if (jsonl)
-    CHECK(!Fs_Exists(JsonlRepository_SessionPath(arena, jsonl, project, sessionId)));
-  CHECK(SessionResult_IsOk(SessionLog_AppendBatch(&writer, history, 4)));
-
-  Array<SessionRecord> before = {};
-  CHECK(SessionResult_IsOk(SessionLog_ReadAll(&writer, arena, &before)));
-  StrView beforeBytes = EncodeRecords(arena, &before);
-  SessionInfo beforeInfo = {};
-  CHECK(SessionResult_IsOk(
-      repository->Resolve(repository->Ctx, arena, sessionId, &beforeInfo)));
-  StrView path = jsonl ? JsonlRepository_SessionPath(arena, jsonl, project, sessionId)
-                      : StrView{};
-  for (u32 variant = 0; variant < 11; variant++) {
-    SessionRecord batch[4] = {};
-    batch[0].EntryId = TestId(50);
-    batch[0].Kind = SessionRecordKind::SessionName;
-    batch[0].SessionNameEntry.Name = SVL("must not persist");
-    batch[1].EntryId = TestId(51);
-    batch[1].Kind = SessionRecordKind::Message;
-    batch[1].MessageEntry.ParentId = history[2].EntryId;
-    batch[1].MessageEntry.Value = UserMessage(arena, "must not persist");
-    batch[2] = CompactionRecord(arena, 52, batch[1].EntryId, root, history[0].EntryId);
-    batch[3].EntryId = TestId(53);
-    batch[3].Kind = SessionRecordKind::Thinking;
-    batch[3].ThinkingEntry.ParentId = batch[2].EntryId;
-    batch[3].ThinkingEntry.Level = SVL("high");
-    switch (variant) {
-      case 0:
-        batch[2].CompactionEntry.BaseEntryId = history[3].EntryId;
-        batch[2].CompactionEntry.ThroughEntryId = batch[1].EntryId;
-        break;
-      case 1: batch[2].CompactionEntry.ThroughEntryId = history[3].EntryId; break;
-      case 2: batch[2].CompactionEntry.BaseEntryId = history[2].EntryId; break;
-      case 3: batch[2].CompactionEntry.SourceHeadId = history[3].EntryId; break;
-      case 4: batch[2].CompactionEntry.SourceHeadId = history[0].EntryId; break;
-      case 5: batch[2].CompactionEntry.BaseEntryId = batch[0].EntryId; break;
-      case 6: batch[2].CompactionEntry.ThroughEntryId = batch[2].EntryId; break;
-      case 7: batch[2].CompactionEntry.ThroughEntryId = batch[3].EntryId; break;
-      case 8: batch[2].CompactionEntry.ThroughEntryId = TestId(99); break;
-      case 9:
-        batch[1].MessageEntry.ParentId = root;
-        batch[2].CompactionEntry.ParentId = history[2].EntryId;
-        batch[2].CompactionEntry.SourceHeadId = history[2].EntryId;
-        batch[2].CompactionEntry.ThroughEntryId = batch[1].EntryId;
-        break;
-      case 10:
-        batch[0].Kind = SessionRecordKind::Leaf;
-        batch[0].LeafEntry.LeafId = root;
-        batch[2].CompactionEntry.BaseEntryId = batch[0].EntryId;
-        break;
-    }
-    SessionRecord untouched[4];
-    memcpy(untouched, batch, sizeof(batch));
-    MemoryRepository* memory = jsonl ? nullptr : (MemoryRepository*)repository->Ctx;
-    usize memoryUsed = memory ? memory->Mem.Used : 0;
-    u64 appendCalls = memory ? memory->AppendCalls : 0;
-    CHECK(SessionLog_AppendBatch(&writer, batch, 4).Status == SessionStatus::InvalidArgument);
-    CHECK(memcmp(batch, untouched, sizeof(batch)) == 0);
-    if (memory) CHECK_ALL(memory->Mem.Used == memoryUsed, memory->AppendCalls == appendCalls);
-    Array<SessionRecord> after = {};
-    CHECK(SessionResult_IsOk(SessionLog_ReadAll(&writer, arena, &after)));
-    CHECK_ALL(after.Count == before.Count,
-              StrView_Eq(EncodeRecords(arena, &after), beforeBytes));
-    SessionInfo afterInfo = {};
-    CHECK(SessionResult_IsOk(
-        repository->Resolve(repository->Ctx, arena, sessionId, &afterInfo)));
-    CHECK_ALL(StrView_Eq(afterInfo.ExplicitName, beforeInfo.ExplicitName),
-              StrView_Eq(afterInfo.DisplayTitle, beforeInfo.DisplayTitle),
-              StrView_Eq(afterInfo.CurrentModel, beforeInfo.CurrentModel),
-              afterInfo.MessageCount == beforeInfo.MessageCount,
-              afterInfo.CompactionCount == beforeInfo.CompactionCount,
-              afterInfo.StorageUpdatedAt == beforeInfo.StorageUpdatedAt);
-    if (jsonl) {
-      StrView disk = {};
-      CHECK(ConfigFile_ReadAll(arena, path, &disk) == ConfigFileReadResult::Success);
-      CHECK(StrView_Eq(disk, beforeBytes));
-    }
-  }
-
-  SessionRecord valid[9] = {};
-  valid[0].EntryId = TestId(50);
-  valid[0].Kind = SessionRecordKind::SessionName;
-  valid[0].SessionNameEntry.Name = SVL("accepted batch");
-  valid[1].EntryId = TestId(51);
-  valid[1].Kind = SessionRecordKind::Model;
-  valid[1].ModelEntry.ParentId = history[2].EntryId;
-  valid[1].ModelEntry.Provider = SVL("test");
-  valid[1].ModelEntry.Model = SVL("admitted-model");
-  valid[2] = CompactionRecord(arena, 52, valid[1].EntryId, root, history[1].EntryId);
-  valid[3] = CompactionRecord(arena, 53, valid[2].EntryId, history[0].EntryId, valid[2].EntryId);
-  valid[4] = CompactionRecord(arena, 54, valid[3].EntryId, history[1].EntryId, history[2].EntryId);
-  valid[5] = CompactionRecord(arena, 55, valid[4].EntryId, root, valid[4].EntryId);
-  valid[6] = CompactionRecord(arena, 56, history[3].EntryId, root, history[3].EntryId);
-  valid[7] = CompactionRecord(arena, 57, root, root, root);
-  valid[8] = CompactionRecord(arena, 58, valid[1].EntryId, history[1].EntryId, history[1].EntryId);
-  CHECK(SessionResult_IsOk(SessionLog_AppendBatch(&writer, valid, 9)));
-  CHECK_ALL(valid[0].Seq == 6, valid[8].Seq == 14);
-  Array<SessionRecord> accepted = {};
-  CHECK(SessionResult_IsOk(SessionLog_ReadAll(&writer, arena, &accepted)));
-  SessionReduction reduction = {};
-  CHECK(SessionResult_IsOk(
-      SessionReducer_Reduce(arena, accepted.Data, accepted.Count, &reduction)));
-  CHECK(DurableId_Eq(reduction.HeadId, valid[5].EntryId));
-  for (u32 i = 2; i < 9; i++) {
-    Array<Message> context = {};
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Context(arena, &reduction, valid[i].EntryId, &context)));
-  }
-
-  SessionForkOptions fork = {};
-  fork.SourceSessionId = sessionId;
-  fork.SourceHeadId = valid[5].EntryId;
-  fork.RequestedTargetId = TestId(60);
-  fork.ProjectKey = project;
-  fork.WorkingDirectory = SVL("C:\\work\\clippi");
-  SessionLog forkLog = {};
-  CHECK(SessionResult_IsOk(repository->Fork(repository->Ctx, arena, &fork, &forkLog, &info)));
-  Array<SessionRecord> forkRecords = {};
-  CHECK(SessionResult_IsOk(SessionLog_ReadAll(&forkLog, arena, &forkRecords)));
-  CHECK(forkRecords.Count == 9);
-  SessionReduction forkReduction = {};
-  CHECK(SessionResult_IsOk(
-      SessionReducer_Reduce(arena, forkRecords.Data, forkRecords.Count, &forkReduction)));
-  Array<Message> forkContext = {};
-  CHECK(SessionResult_IsOk(
-      SessionReducer_Context(arena, &forkReduction, forkReduction.HeadId, &forkContext)));
-  CHECK(forkContext.Count == 1);
-  for (u32 i = 0; i < forkRecords.Count; i++) {
-    const SessionRecord* record = &forkRecords.Data[i];
-    if (record->Kind == SessionRecordKind::Compaction)
-      CHECK(DurableId_Eq(record->CompactionEntry.SourceHeadId,
-                        record->CompactionEntry.ParentId));
-  }
-  SessionLog_Close(&forkLog);
-  SessionLog_Close(&writer);
-
-  SessionOpenOptions open = {};
-  open.SessionId = sessionId;
-  open.ProjectKey = project;
-  open.Writable = true;
-  CHECK(SessionResult_IsOk(repository->Open(repository->Ctx, arena, &open, &writer, &info)));
-  CHECK_ALL(info.CompactionCount == 7, StrView_EqCStr(info.ExplicitName, "accepted batch"),
-            StrView_EqCStr(info.CurrentModel, "admitted-model"));
-  SessionLog_Close(&writer);
-
-  if (jsonl) {
-    for (u32 variant = 0; variant < 3; variant++) {
-      SessionRecord corrupt =
-          CompactionRecord(arena, 70, history[3].EntryId, root, history[2].EntryId);
-      if (variant == 1) {
-        corrupt.CompactionEntry.ParentId = history[2].EntryId;
-        corrupt.CompactionEntry.SourceHeadId = history[2].EntryId;
-        corrupt.CompactionEntry.BaseEntryId = history[2].EntryId;
-        corrupt.CompactionEntry.ThroughEntryId = history[0].EntryId;
-      } else if (variant == 2) {
-        corrupt.CompactionEntry.ThroughEntryId = history[3].EntryId;
-        corrupt.CompactionEntry.SourceHeadId = history[0].EntryId;
-      }
-      corrupt.SchemaVersion = SESSION_SCHEMA_VERSION;
-      corrupt.SessionId = sessionId;
-      corrupt.Seq = 6;
-      StrBuf bytes = StrBuf_Make(arena, beforeBytes.Length + 1024);
-      StrBuf_Append(&bytes, beforeBytes);
-      CHECK(SessionResult_IsOk(SessionRecord_Encode(&bytes, &corrupt)));
-      if (variant == 1) StrBuf_AppendChar(&bytes, '\n');
-      if (variant == 2) StrBuf_AppendCStr(&bytes, "\n{\"schema");
-      CHECK(ConfigFile_WriteAtomic(arena, path, StrBuf_View(&bytes)));
-      for (u32 writable = 0; writable < 2; writable++) {
-        open.Writable = writable != 0;
-        SessionResult loaded =
-            repository->Open(repository->Ctx, arena, &open, &writer, &info);
-        CHECK_ALL(loaded.Status == SessionStatus::Corrupt,
-                  StrView_Contains(loaded.Message, "compaction"), writer.Ctx == nullptr);
-      }
-      CHECK(repository->Resolve(repository->Ctx, arena, sessionId, &info).Status ==
-            SessionStatus::Corrupt);
-      SessionListOptions list = {};
-      list.Scope = SessionListScope::CurrentProject;
-      list.ProjectKey = project;
-      u32 skipped = 0;
-      list.SkippedCount = &skipped;
-      Array<SessionInfo> items = {};
-      CHECK(SessionResult_IsOk(repository->List(repository->Ctx, arena, &list, &items)));
-      CHECK_ALL(skipped == 1, items.Count == 1);
-      StrView unchanged = {};
-      CHECK(ConfigFile_ReadAll(arena, path, &unchanged) == ConfigFileReadResult::Success);
-      CHECK(StrView_Eq(unchanged, StrBuf_View(&bytes)));
-    }
-    RemoveJsonlArtifacts(arena, jsonl->Root, project, sessionId);
-    RemoveJsonlArtifacts(arena, jsonl->Root, project, fork.RequestedTargetId);
-  }
-}
-
-static void RemoveJsonlRoot(Arena* arena, StrView root, StrView project) {
-  RemoveJsonlDirectories(arena, root, project);
-  StrView sessions = Fs_Join(arena, root, SVL("sessions"));
-  StrView paths[] = {Fs_Join(arena, sessions, SVL("v2")), sessions, root};
-  for (u32 i = 0; i < 3; i++) {
-    StrBuf native = StrBuf_Make(arena, paths[i].Length + 1);
-    StrBuf_Append(&native, paths[i]);
-    SESSION_RMDIR(StrBuf_CStr(&native));
-  }
-}
-
-static void TestCompactionAdmissionRepositories(Arena* arena) {
-  MemoryRepository memory = {};
-  MemoryRepository_Init(&memory);
-  SessionRepository repository = MemoryRepository_AsRepository(&memory);
-  RunCompactionAdmissionContract(arena, &repository, nullptr);
-  repository.Close(repository.Ctx);
-
-  StrView root = Fs_Join(arena, SVL("out"), SVL("session-compaction-admission"));
-  JsonlRepository jsonl = {};
-  JsonlRepository_Init(&jsonl, root);
-  repository = JsonlRepository_AsRepository(&jsonl);
-  RunCompactionAdmissionContract(arena, &repository, &jsonl);
-  repository.Close(repository.Ctx);
-  RemoveJsonlRoot(arena, root, SVL("compaction-admission"));
-}
-
 struct ParallelRepositoryGate {
   Mutex Lock;
   CondVar Changed;
@@ -1301,6 +958,17 @@ static void RunParallelRepositoryContract(SessionRepository* repository,
   Mutex_Destroy(&gate.Lock);
 }
 
+static void RemoveJsonlRoot(Arena* arena, StrView root, StrView project) {
+  RemoveJsonlDirectories(arena, root, project);
+  StrView sessions = Fs_Join(arena, root, SVL("sessions"));
+  StrView paths[] = {Fs_Join(arena, sessions, SVL("v2")), sessions, root};
+  for (u32 i = 0; i < 3; i++) {
+    StrBuf native = StrBuf_Make(arena, paths[i].Length + 1);
+    StrBuf_Append(&native, paths[i]);
+    SESSION_RMDIR(StrBuf_CStr(&native));
+  }
+}
+
 static void TestParallelRepositories(Arena* arena) {
   MemoryRepository memory = {};
   MemoryRepository_Init(&memory);
@@ -1332,7 +1000,6 @@ static bool ChildSeesLockBusy(Arena* arena, StrView lockPath) {
   return system(StrBuf_CStr(&command)) == 0;
 }
 
-// A session with no user content is never written to disk; durable fixtures must say something.
 static void PersistWithUserMessage(Arena* arena, SessionLog* log,
                                    DurableId entryId) {
   Array<SessionRecord> records = {};
@@ -1682,197 +1349,6 @@ static void TestJsonlRepository(Arena* arena) {
   SESSION_RMDIR(StrBuf_CStr(&rootNative));
 }
 
-static void TestCompactionReplay(Arena* arena) {
-  DurableId sessionId = TestId(1);
-
-  SessionRecord root = BaseRecord(sessionId, 1, 10, SessionRecordKind::SessionStarted);
-  root.SessionStarted.WorkingDirectory = SVL("C:\\work\\clippi");
-  root.SessionStarted.ProjectKey = SVL("clippi-compaction");
-  root.SessionStarted.Label = SVL("compaction");
-
-  {
-    SessionReduction empty = {};
-    SessionRecord pending[2] = {root, CompactionRecord(arena, 11, root.EntryId,
-                                                      root.EntryId, root.EntryId)};
-    pending[1].SchemaVersion = SESSION_SCHEMA_VERSION;
-    pending[1].SessionId = sessionId;
-    pending[1].Seq = 2;
-    CHECK(SessionResult_IsOk(SessionReducer_ValidateAppend(&empty, &pending[0])));
-    CHECK(SessionResult_IsOk(SessionReducer_ValidateAppend(&empty, &pending[1], pending, 1)));
-    CHECK(SessionResult_IsOk(SessionRecords_Validate(pending, 2)));
-  }
-
-  SessionRecord userOne = BaseRecord(sessionId, 2, 12, SessionRecordKind::Message);
-  userOne.MessageEntry.ParentId = root.EntryId;
-  userOne.MessageEntry.Value = UserMessage(arena, "one");
-
-  SessionRecord assistantOne = BaseRecord(sessionId, 3, 14, SessionRecordKind::Message);
-  assistantOne.MessageEntry.ParentId = userOne.EntryId;
-  assistantOne.MessageEntry.Value = AssistantToolMessage(arena);
-
-  SessionRecord toolResult = BaseRecord(sessionId, 4, 16, SessionRecordKind::Message);
-  toolResult.MessageEntry.ParentId = assistantOne.EntryId;
-  toolResult.MessageEntry.Value =
-      Message_ToolResult(arena, SVL("call-1"), SVL("read"), SVL("contents"), false);
-
-  SessionRecord userTwo = BaseRecord(sessionId, 5, 18, SessionRecordKind::Message);
-  userTwo.MessageEntry.ParentId = toolResult.EntryId;
-  userTwo.MessageEntry.Value = UserMessage(arena, "two");
-
-  SessionRecord assistantTwo = BaseRecord(sessionId, 6, 20, SessionRecordKind::Message);
-  assistantTwo.MessageEntry.ParentId = userTwo.EntryId;
-  assistantTwo.MessageEntry.Value = UserMessage(arena, "reply");
-
-  SessionRecord sibling = BaseRecord(sessionId, 7, 22, SessionRecordKind::Message);
-  sibling.MessageEntry.ParentId = userOne.EntryId;
-  sibling.MessageEntry.Value = UserMessage(arena, "sibling branch");
-
-  auto build = [&](const SessionRecord* extra, u32 extraCount) {
-    Array<SessionRecord> records = Array_Make<SessionRecord>(arena, 8 + extraCount);
-    Array_Push(&records, root);
-    Array_Push(&records, userOne);
-    Array_Push(&records, assistantOne);
-    Array_Push(&records, toolResult);
-    Array_Push(&records, userTwo);
-    Array_Push(&records, assistantTwo);
-    Array_Push(&records, sibling);
-    for (u32 i = 0; i < extraCount; i++) Array_Push(&records, extra[i]);
-    return records;
-  };
-
-  SessionRecord retained = BaseRecord(sessionId, 8, 24, SessionRecordKind::Compaction);
-  retained.CompactionEntry.ParentId = assistantTwo.EntryId;
-  retained.CompactionEntry.BaseEntryId = root.EntryId;
-  retained.CompactionEntry.ThroughEntryId = toolResult.EntryId;
-  retained.CompactionEntry.SourceHeadId = assistantTwo.EntryId;
-  retained.CompactionEntry.Summary = UserMessage(arena, "summary one");
-  {
-    Array<SessionRecord> records = build(&retained, 1);
-    SessionReduction reduction = {};
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Reduce(arena, records.Data, records.Count, &reduction)));
-    Array<Message> context = {};
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Context(arena, &reduction, retained.EntryId, &context)));
-    CHECK(context.Count == 3);
-    if (context.Count == 3) {
-      CHECK_ALL(StrView_EqCStr(context.Data[0].Content.Data[0].Text, "summary one"),
-                StrView_EqCStr(context.Data[1].Content.Data[0].Text, "two"),
-                StrView_EqCStr(context.Data[2].Content.Data[0].Text, "reply"));
-    }
-
-    Array<Message> prefix = {};
-    CHECK(SessionResult_IsOk(SessionReducer_ContextThrough(
-        arena, &reduction, retained.EntryId, userTwo.EntryId, &prefix)));
-    CHECK(prefix.Count == 2);
-    if (prefix.Count == 2) {
-      CHECK_ALL(StrView_EqCStr(prefix.Data[0].Content.Data[0].Text, "summary one"),
-                StrView_EqCStr(prefix.Data[1].Content.Data[0].Text, "two"));
-    }
-    Array<Message> folded = {};
-    CHECK(SessionResult_IsOk(SessionReducer_ContextThrough(
-        arena, &reduction, retained.EntryId, assistantOne.EntryId, &folded)));
-    CHECK(folded.Count == 1);
-    Array<Message> whole = {};
-    CHECK(SessionResult_IsOk(SessionReducer_ContextThrough(
-        arena, &reduction, retained.EntryId, retained.EntryId, &whole)));
-    CHECK(whole.Count == 3);
-    Array<Message> offBranchLimit = {};
-    CHECK(SessionReducer_ContextThrough(arena, &reduction, retained.EntryId, sibling.EntryId,
-                                        &offBranchLimit)
-              .Status == SessionStatus::InvalidArgument);
-  }
-
-  SessionRecord legacy = BaseRecord(sessionId, 8, 26, SessionRecordKind::Compaction);
-  legacy.CompactionEntry.ParentId = assistantTwo.EntryId;
-  legacy.CompactionEntry.BaseEntryId = root.EntryId;
-  legacy.CompactionEntry.ThroughEntryId = assistantTwo.EntryId;
-  legacy.CompactionEntry.SourceHeadId = assistantTwo.EntryId;
-  legacy.CompactionEntry.Summary = UserMessage(arena, "legacy summary");
-  {
-    Array<SessionRecord> records = build(&legacy, 1);
-    SessionReduction reduction = {};
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Reduce(arena, records.Data, records.Count, &reduction)));
-    Array<Message> context = {};
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Context(arena, &reduction, legacy.EntryId, &context)));
-    CHECK(context.Count == 1);
-    if (context.Count == 1)
-      CHECK(StrView_EqCStr(context.Data[0].Content.Data[0].Text, "legacy summary"));
-  }
-
-  SessionRecord userThree = BaseRecord(sessionId, 9, 28, SessionRecordKind::Message);
-  userThree.MessageEntry.ParentId = retained.EntryId;
-  userThree.MessageEntry.Value = UserMessage(arena, "three");
-  SessionRecord assistantThree = BaseRecord(sessionId, 10, 30, SessionRecordKind::Message);
-  assistantThree.MessageEntry.ParentId = userThree.EntryId;
-  assistantThree.MessageEntry.Value = UserMessage(arena, "third reply");
-  SessionRecord second = BaseRecord(sessionId, 11, 32, SessionRecordKind::Compaction);
-  second.CompactionEntry.ParentId = assistantThree.EntryId;
-  second.CompactionEntry.BaseEntryId = root.EntryId;
-  second.CompactionEntry.ThroughEntryId = userThree.EntryId;
-  second.CompactionEntry.SourceHeadId = assistantThree.EntryId;
-  second.CompactionEntry.Summary = UserMessage(arena, "summary two");
-  {
-    SessionRecord extra[4] = {retained, userThree, assistantThree, second};
-    Array<SessionRecord> records = build(extra, 4);
-    SessionReduction reduction = {};
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Reduce(arena, records.Data, records.Count, &reduction)));
-    Array<Message> context = {};
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Context(arena, &reduction, second.EntryId, &context)));
-    CHECK(context.Count == 2);
-    if (context.Count == 2) {
-      CHECK_ALL(StrView_EqCStr(context.Data[0].Content.Data[0].Text, "summary two"),
-                StrView_EqCStr(context.Data[1].Content.Data[0].Text, "third reply"));
-    }
-  }
-
-  SessionRecord offBranch = BaseRecord(sessionId, 8, 34, SessionRecordKind::Compaction);
-  offBranch.CompactionEntry.ParentId = assistantTwo.EntryId;
-  offBranch.CompactionEntry.BaseEntryId = root.EntryId;
-  offBranch.CompactionEntry.ThroughEntryId = sibling.EntryId;
-  offBranch.CompactionEntry.SourceHeadId = assistantTwo.EntryId;
-  offBranch.CompactionEntry.Summary = UserMessage(arena, "off branch");
-  {
-    Array<SessionRecord> records = build(&offBranch, 1);
-    SessionReduction reduction = {};
-    CHECK(SessionReducer_Reduce(arena, records.Data, records.Count, &reduction).Status ==
-          SessionStatus::Corrupt);
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Reduce(arena, records.Data, records.Count - 1, &reduction)));
-    CHECK(SessionReducer_ValidateAppend(&reduction, &offBranch).Status ==
-          SessionStatus::InvalidArgument);
-    SessionReducer_Fold(&reduction, records.Data, records.Count);
-    Array<Message> context = {};
-    CHECK(SessionReducer_Context(arena, &reduction, offBranch.EntryId, &context).Status ==
-          SessionStatus::Corrupt);
-  }
-
-  SessionRecord inverted = BaseRecord(sessionId, 8, 36, SessionRecordKind::Compaction);
-  inverted.CompactionEntry.ParentId = assistantTwo.EntryId;
-  inverted.CompactionEntry.BaseEntryId = toolResult.EntryId;
-  inverted.CompactionEntry.ThroughEntryId = root.EntryId;
-  inverted.CompactionEntry.SourceHeadId = assistantTwo.EntryId;
-  inverted.CompactionEntry.Summary = UserMessage(arena, "inverted");
-  {
-    Array<SessionRecord> records = build(&inverted, 1);
-    SessionReduction reduction = {};
-    CHECK(SessionReducer_Reduce(arena, records.Data, records.Count, &reduction).Status ==
-          SessionStatus::Corrupt);
-    CHECK(SessionResult_IsOk(
-        SessionReducer_Reduce(arena, records.Data, records.Count - 1, &reduction)));
-    CHECK(SessionReducer_ValidateAppend(&reduction, &inverted).Status ==
-          SessionStatus::InvalidArgument);
-    SessionReducer_Fold(&reduction, records.Data, records.Count);
-    Array<Message> context = {};
-    CHECK(SessionReducer_Context(arena, &reduction, inverted.EntryId, &context).Status ==
-          SessionStatus::Corrupt);
-  }
-}
-
 static void TestAncestryScratchBudget() {
   Arena recordsArena = ArenaCreate();
   Arena scratch = ArenaCreate();
@@ -1932,8 +1408,6 @@ void TestSession() {
   TestRecordValidation(&arena);
   TestReducer(&arena);
   TestAncestryScratchBudget();
-  TestCompactionReplay(&arena);
-  TestCompactionAdmissionRepositories(&arena);
   TestParallelRepositories(&arena);
   TestReplay(&arena);
   TestMetadata(&arena);

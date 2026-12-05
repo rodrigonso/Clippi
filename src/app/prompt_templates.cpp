@@ -6,7 +6,6 @@
 
 namespace {
 
-// pi truncates a fallback description at 60 characters and marks the cut.
 constexpr u32 kDescriptionFallbackBytes = 60;
 
 bool HasMarkdownSuffix(StrView name) {
@@ -33,7 +32,6 @@ StrView NameFromPath(StrView filePath) {
   return base;
 }
 
-// Leading whitespace counts toward pi's 60-byte fallback cutoff.
 StrView FallbackDescription(Arena* arena, StrView body) {
   u32 pos = 0;
   while (pos <= body.Length) {
@@ -170,8 +168,6 @@ StrView JoinArgs(Arena* arena, const StrView* args, u32 argCount) {
 void AppendSlice(StrBuf* out, const StrView* args, u32 argCount, u32 start,
                  u32 count) {
   bool first = true;
-  // Widened: an absent length is the u32 maximum and would wrap `start +
-  // count`.
   u64 end = (u64)start + count;
   for (u64 i = start; i < argCount && i < end; i++) {
     if (!first) StrBuf_AppendChar(out, ' ');
@@ -180,7 +176,6 @@ void AppendSlice(StrBuf* out, const StrView* args, u32 argCount, u32 start,
   }
 }
 
-// Saturating so a pathological index cannot alias a real argument.
 u32 ParseIndex(StrView text, u32* pos) {
   u64 value = 0;
   while (*pos < text.Length && IsDigit(text.Data[*pos])) {
@@ -209,12 +204,10 @@ bool ExpandBraced(StrBuf* out, StrView content, u32* pos, const StrView* args,
     return false;
   }
 
-  // `${@:N}` / `${@:N:L}` slicing, which pi accepts only for `@`.
   if (isAll && cursor + 1 < content.Length && content.Data[cursor] == ':' &&
       IsDigit(content.Data[cursor + 1])) {
     cursor++;
     u32 sliceStart = ParseIndex(content, &cursor);
-    // Users write 1-based indices; bash treats 0 as 1.
     u32 start = sliceStart ? sliceStart - 1 : 0;
     u32 count = 0xFFFFFFFFu;
     if (cursor < content.Length && content.Data[cursor] == ':') {
@@ -240,7 +233,6 @@ bool ExpandBraced(StrBuf* out, StrView content, u32* pos, const StrView* args,
   StrView value = isAll ? allArgs
                         : (index && index <= argCount ? args[index - 1]
                                                       : StrView{});
-  // pi tests truthiness, so a supplied but empty argument also falls back.
   StrBuf_Append(out, value.Length ? value : fallback);
   *pos = cursor + 1;
   return true;
@@ -294,7 +286,6 @@ void PromptTemplates_SplitArgs(Arena* arena, StrView argsString,
         quote = 0;
       else
         StrBuf_AppendChar(&current, c);
-      // An empty quoted string is still an argument.
       pending = true;
     } else if (c == '"' || c == '\'') {
       quote = c;

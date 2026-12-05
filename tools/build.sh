@@ -4,7 +4,8 @@ set -eo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 config=Release
-build_dir= target= install_prefix= curl_archive= pcre2_archive=
+sanitize=none
+build_dir= target= install_prefix= curl_archive=
 core=0 examples=0 run_tests=0 package=0 clean=0
 test_args=()
 fail() { echo "error: $*" >&2; exit 2; }
@@ -15,7 +16,7 @@ while (($#)); do
     --test) run_tests=1; shift ;;
     --package) package=1; shift ;;
     --clean) clean=1; shift ;;
-    --config|--build-dir|--target|--install-prefix|--curl-archive|--pcre2-archive)
+    --config|--build-dir|--target|--install-prefix|--curl-archive|--sanitize)
       (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "$1 requires a value"
       case "$1" in
         --config) config="$2" ;;
@@ -23,7 +24,7 @@ while (($#)); do
         --target) target="$2" ;;
         --install-prefix) install_prefix="$2" ;;
         --curl-archive) curl_archive="$2" ;;
-        --pcre2-archive) pcre2_archive="$2" ;;
+        --sanitize) sanitize="$2" ;;
       esac
       shift 2 ;;
     --) shift; test_args=("$@"); run_tests=1; break ;;
@@ -32,12 +33,12 @@ while (($#)); do
 usage: bash tools/build.sh [--core-only] [--examples] [--test] [--clean]
        [--config Release|Debug|RelWithDebInfo|MinSizeRel] [--build-dir path]
        [--target clippi|clippi_core|clippi_tests|clippi_core_example]
-       [--install-prefix path] [--package] [--curl-archive path] [--pcre2-archive path]
+       [--install-prefix path] [--package] [--curl-archive path]
        [-- suite...]
 
-Requires macOS, CMake 3.28+, a C/C++23-capable toolchain and Make or Ninja.
-CLI builds use native SecureTransport. On Windows, use tools\build.ps1 instead.
-Core-only builds never fetch networking or regex dependencies.
+Requires macOS or Linux, CMake 3.28+, a C/C++23-capable toolchain and Make or Ninja.
+CLI builds use SecureTransport on macOS and OpenSSL on Linux. On Windows, use tools\build.ps1 instead.
+Core-only builds never fetch networking dependencies.
 CC, CXX, CPPFLAGS, CFLAGS, CXXFLAGS, LDFLAGS and JOBS are honored. CMake caches
 toolchain settings; use a new build directory when changing compilers.
 Relative build/install paths are relative to the repository. Tests retain
@@ -55,8 +56,12 @@ case "$config" in
   Release|Debug|RelWithDebInfo|MinSizeRel) ;;
   *) fail "invalid build configuration: $config" ;;
 esac
+case "$sanitize" in
+  none|address|thread) ;;
+  *) fail "invalid sanitizer: $sanitize (expected none, address, or thread)" ;;
+esac
 os="$(uname -s)"; arch="$(uname -m)"
-[[ "$os" == Darwin ]] || fail "this script supports only macOS; use tools\build.ps1 on Windows (host: $os)"
+[[ "$os" == Darwin || "$os" == Linux ]] || fail "this script supports only macOS and Linux; use tools\build.ps1 on Windows (host: $os)"
 if [[ -z "$build_dir" ]]; then
   if ((core)); then build_dir=out/core; else build_dir=build; fi
 fi
@@ -76,6 +81,7 @@ esac
 if ((package)); then
   ((core == 0)) || fail "--package requires the CLI; omit --core-only"
   [[ "$config" != Debug ]] || fail "Debug runtimes cannot be packaged"
+  [[ "$sanitize" == none ]] || fail "Sanitized runtimes cannot be packaged"
 fi
 [[ -z "${JOBS:-}" || "$JOBS" =~ ^[1-9][0-9]*$ ]] || fail "JOBS must be a positive integer"
 source "$root/tools/package.sh"
@@ -108,15 +114,12 @@ configure_args=(-S "$root" -B "$build_dir"
   "-DCMAKE_BUILD_TYPE=$config"
   "-DCLIPPI_BUILD_CLI=$cli_option"
   "-DCLIPPI_BUILD_TESTS=$tests_option"
-  "-DCLIPPI_BUILD_EXAMPLES=$example_option")
+  "-DCLIPPI_BUILD_EXAMPLES=$example_option"
+  "-DCLIPPI_SANITIZE=$sanitize")
 if ((core == 0)); then
   if [[ -n "$curl_archive" ]]; then
     [[ "$curl_archive" == /* ]] || curl_archive="$PWD/$curl_archive"
     configure_args+=("-DCLIPPI_CURL_ARCHIVE:FILEPATH=$curl_archive")
-  fi
-  if [[ -n "$pcre2_archive" ]]; then
-    [[ "$pcre2_archive" == /* ]] || pcre2_archive="$PWD/$pcre2_archive"
-    configure_args+=("-DCLIPPI_PCRE2_ARCHIVE:FILEPATH=$pcre2_archive")
   fi
 fi
 # CMake initializes language flags from CFLAGS/CXXFLAGS, not CPPFLAGS.
@@ -128,14 +131,23 @@ if [[ -n "$install_prefix" && "$target" != clippi_core ]]; then targets+=(clippi
 if ((core == 0)) && { ((package)) || [[ -n "$install_prefix" ]]; } && [[ "$target" != clippi ]]; then
   targets+=(clippi)
 fi
-jobs="${JOBS:-$(sysctl -n hw.ncpu)}"
+if [[ "$os" == Darwin ]]; then
+  default_jobs="$(sysctl -n hw.ncpu)"
+else
+  default_jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+fi
+jobs="${JOBS:-$default_jobs}"
 build_args=(--build "$build_dir" --config "$config" --parallel "$jobs")
 build_args+=(--target "${targets[@]}")
 ((clean == 0)) || build_args+=(--clean-first)
 cmake "${build_args[@]}"
 
 if ((run_tests)); then
-  "$build_dir/clippi_tests" "${test_args[@]}"
+  if [[ "$sanitize" == thread && "$os" == Linux ]] && command -v setarch >/dev/null 2>&1; then
+    setarch "$(uname -m)" -R "$build_dir/clippi_tests" "${test_args[@]}"
+  else
+    "$build_dir/clippi_tests" "${test_args[@]}"
+  fi
   if ((${#test_args[@]} == 0)); then cmake -P "$build_dir/generated/test_platform.cmake"; fi
 fi
 if ((examples)); then "$build_dir/examples/core/clippi_core_example"; fi

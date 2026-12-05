@@ -3,12 +3,14 @@
 .SYNOPSIS
     Configures and builds Clippi with CMake and the Visual Studio toolchain.
 .DESCRIPTION
-    Core-only builds never fetch networking or regex dependencies. Tests remain offline unless explicitly selected otherwise.
+    Core-only builds never fetch networking dependencies. Tests remain offline unless explicitly selected otherwise.
 #>
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet('Release', 'Debug', 'RelWithDebInfo', 'MinSizeRel')]
     [string]$Config = 'Release',
+    [ValidateSet('none', 'address')]
+    [string]$Sanitize = 'none',
     [string]$BuildDir,
     [ValidateSet('clippi', 'clippi_core', 'clippi_tests', 'clippi_core_example')]
     [string]$Target,
@@ -19,7 +21,6 @@ param(
     [string]$InstallPrefix,
     [switch]$Package,
     [string]$CurlArchive,
-    [string]$Pcre2Archive,
     [switch]$Help,
     [string[]]$TestArgs
 )
@@ -31,7 +32,7 @@ if ($Help) {
 usage: tools\build.ps1 [-Config Release|Debug|RelWithDebInfo|MinSizeRel]
        [-CoreOnly] [-Examples] [-Test] [-TestArgs session,tools]
        [-BuildDir path] [-Target name] [-Clean] [-InstallPrefix path]
-       [-Package] [-CurlArchive path] [-Pcre2Archive path]
+       [-Package] [-CurlArchive path]
 Requires Visual Studio C++ tools, CMake 3.28+ and Ninja (included with
 Visual Studio's C++ CMake tools). -Clean rebuilds without deleting the cache.
 '@
@@ -45,8 +46,8 @@ if ($TestArgs) {
     $TestArgs = @($TestArgs | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '--' })
     $Test = $true
 }
-if ($Package -and ($CoreOnly -or $Config -eq 'Debug')) {
-    throw '-Package requires a non-Debug CLI build.'
+if ($Package -and ($CoreOnly -or $Config -eq 'Debug' -or $Sanitize -ne 'none')) {
+    throw '-Package requires a non-Debug, non-sanitized CLI build.'
 }
 if ($CoreOnly -and $Target -eq 'clippi') { throw '-CoreOnly cannot build the CLI.' }
 if (-not $Target) { $Target = if ($CoreOnly) { 'clippi_core' } else { 'clippi' } }
@@ -86,14 +87,11 @@ try {
         "-DCMAKE_BUILD_TYPE=$Config",
         "-DCLIPPI_BUILD_CLI=$(-not $CoreOnly)",
         "-DCLIPPI_BUILD_TESTS=$buildTests",
-        "-DCLIPPI_BUILD_EXAMPLES=$buildExample")
+        "-DCLIPPI_BUILD_EXAMPLES=$buildExample",
+        "-DCLIPPI_SANITIZE=$Sanitize")
     if (-not $CoreOnly -and $PSBoundParameters.ContainsKey('CurlArchive')) {
         if ($CurlArchive) { $CurlArchive = [IO.Path]::GetFullPath($CurlArchive) }
         $configure += "-DCLIPPI_CURL_ARCHIVE:FILEPATH=$CurlArchive"
-    }
-    if (-not $CoreOnly -and $PSBoundParameters.ContainsKey('Pcre2Archive')) {
-        if ($Pcre2Archive) { $Pcre2Archive = [IO.Path]::GetFullPath($Pcre2Archive) }
-        $configure += "-DCLIPPI_PCRE2_ARCHIVE:FILEPATH=$Pcre2Archive"
     }
     Invoke-Checked $cmake $configure
     $targets = @($Target)

@@ -21,13 +21,10 @@ void Term_Write(const char* data, u32 len) {
 
 void Term_WriteStr(const char* s) { Term_Write(s, (u32)strlen(s)); }
 
-// The keyboard requests make Shift+Enter distinguishable from Enter (legacy sends CR for both);
-// terminals implementing neither ignore them.
 static const char kSetup[] =
     "\x1b[?1049h\x1b[2J\x1b[H\x1b[?2004h\x1b[?1003h\x1b[?1006h"
     "\x1b[>4;2m\x1b[>1u";
 
-// Reverse of kSetup; every mode set above is reset here exactly once.
 static const char kTeardown[] =
     "\x1b[<1u\x1b[>4;0m"
     "\x1b[?1006l\x1b[?1003l\x1b[?2004l\x1b[?25h\x1b[?1049l";

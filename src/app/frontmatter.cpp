@@ -91,13 +91,6 @@ bool Frontmatter_ParseBool(StrView value) {
          StrView_EqInsensitiveAscii(value, SVL("on"));
 }
 
-bool Frontmatter_HasHeader(StrView content) {
-  if (content.Length < 4 || memcmp(content.Data, "---", 3) != 0) return false;
-  if (content.Data[3] != '\n' && content.Data[3] != '\r') return false;
-  StrView rest = {content.Data + 3, content.Length - 3};
-  return StrView_Contains(rest, "\n---");
-}
-
 void Frontmatter_Parse(Arena* arena, StrView content, FrontmatterField* fields,
                        u32 fieldCount, StrView* body) {
   StrView normalized = NormalizeNewlines(arena, content);
@@ -124,7 +117,6 @@ void Frontmatter_Parse(Arena* arena, StrView content, FrontmatterField* fields,
         break;
       }
     }
-    // Consume block-scalar continuations even for unknown keys.
     bool isBlock = raw.Length && (raw.Data[0] == '|' || raw.Data[0] == '>');
     StrView value = isBlock ? BlockScalar(arena, yaml, &pos, raw.Data[0] == '>')
                             : ScalarValue(raw);

@@ -1,0 +1,365 @@
+#include "app/freehand_context.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "base/arena.h"
+#include "base/file_io.h"
+#include "crypto/base64.h"
+#include "crypto/random.h"
+#include "json/json.h"
+#include "tools/fs.h"
+#include "check.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+#include "base/win32_utf8.h"
+#endif
+
+namespace {
+
+StrView MakeTempDir(Arena* arena, const char* tag) {
+  StrBuf path = StrBuf_Make(arena, 256);
+#if defined(_WIN32)
+  wchar_t temp[MAX_PATH + 1];
+  DWORD n = GetTempPathW(MAX_PATH + 1, temp);
+  StrView tempDir = {};
+  CHECK(n > 0 && n <= MAX_PATH && Win32_Utf8(arena, temp, n, &tempDir));
+  StrBuf_Append(&path, tempDir);
+  if (path.Length && path.Data[path.Length - 1] != '\\' &&
+      path.Data[path.Length - 1] != '/')
+    StrBuf_AppendChar(&path, '\\');
+#else
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !tmp[0]) tmp = "/tmp";
+  StrBuf_AppendCStr(&path, tmp);
+  if (path.Length && path.Data[path.Length - 1] != '/')
+    StrBuf_AppendChar(&path, '/');
+#endif
+  u64 rnd = 0;
+  RandomBytes((byte*)&rnd, sizeof(rnd));
+  char buf[64];
+  snprintf(buf, sizeof(buf), "clippi_%s_%016llx", tag, (unsigned long long)rnd);
+  StrBuf_AppendCStr(&path, buf);
+  StrView out = StrBuf_View(&path);
+  CHECK(Fs_MkdirP(arena, out));
+  return out;
+}
+
+StrView JoinPath(Arena* arena, StrView dir, const char* child) {
+  StrBuf path = StrBuf_Make(arena, dir.Length + (u32)strlen(child) + 2);
+  StrBuf_Append(&path, dir);
+  if (path.Length && path.Data[path.Length - 1] != '/' &&
+      path.Data[path.Length - 1] != '\\')
+    StrBuf_AppendChar(&path, '/');
+  StrBuf_AppendCStr(&path, child);
+  return StrBuf_View(&path);
+}
+
+bool Contains(StrView hay, const char* needle) {
+  u32 n = (u32)strlen(needle);
+  if (n == 0 || n > hay.Length) return false;
+  for (u32 i = 0; i + n <= hay.Length; i++) {
+    if (memcmp(hay.Data + i, needle, n) == 0) return true;
+  }
+  return false;
+}
+
+StrView ReadText(Arena* arena, StrView path) {
+  StrView out = {};
+  FileIoResult r = File_ReadAll(arena, path, &out);
+  CHECK(r == FileIoResult::Success);
+  return out;
+}
+
+void WriteText(Arena* arena, StrView path, StrView text) {
+  CHECK(File_WriteAtomic(arena, path, text) == FileIoResult::Success);
+}
+
+void TestMeterAndBatchFooter(Arena* arena) {
+  FreehandContextExtension ext = {};
+  FreehandContext_Init(&ext);
+  AppExtension app = FreehandContext_Make(&ext);
+
+  ext.StartedMs = 1000;
+  ext.TurnIndex = 7;
+  ext.ContextTokens = 42300;
+  ext.ContextWindow = 200000;
+  ext.TotalInput = 118000;
+  ext.TotalCacheRead = 89000;
+  ext.TotalOutput = 14000;
+
+  StrView meter = FreehandContext_FormatMeter(arena, &ext, 1000 + 134000);
+  CHECK(StrView_EqCStr(
+      meter,
+      "[meter] turn 7 | context 42k/200k | total in 118k (cached 89k) out 14k | 2m14s"));
+
+  Message assistant = Message_AssistantEmpty(arena);
+  Array_Push(&assistant.Content, Content_ToolCall(SVL("c1"), SVL("shell"), SVL("{\"command\":\"a\"}")));
+  Array_Push(&assistant.Content, Content_ToolCall(SVL("c2"), SVL("shell"), SVL("{\"command\":\"b\"}")));
+  assistant.Use.Input = 500;
+  assistant.Use.CacheRead = 100;
+  assistant.Use.Output = 50;
+  CHECK(SessionResult_IsOk(
+      app.Hooks.AfterProvider(app.Hooks.User, arena, AgentTurnKind::Run, 0, &assistant)));
+
+  ToolOutcome first = {};
+  first.Content = Array_Make<Content>(arena, 1);
+  Array_Push(&first.Content, Content_Text(SVL("out1")));
+  app.Hooks.AfterTool(app.Hooks.User, arena, SVL("shell"), SVL("c1"), nullptr, &first);
+  CHECK(!Contains(first.Content.Data[0].Text, "[meter]"));
+
+  ToolOutcome second = {};
+  second.Content = Array_Make<Content>(arena, 1);
+  Array_Push(&second.Content, Content_Text(SVL("out2")));
+  app.Hooks.AfterTool(app.Hooks.User, arena, SVL("shell"), SVL("c2"), nullptr, &second);
+  CHECK(Contains(second.Content.Data[0].Text, "out2\n[meter] turn 8"));
+
+  app.Shutdown(app.User);
+}
+
+void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
+  StrView dir = MakeTempDir(arena, "freehand_ctx");
+  StrView artifacts = JoinPath(arena, dir, "session_art");
+  CHECK(Fs_MkdirP(arena, artifacts));
+
+  FreehandContextExtension ext = {};
+  FreehandContext_Init(&ext);
+  AppExtension app = FreehandContext_Make(&ext);
+
+  AppSessionContext session = {};
+  session.ArtifactDirectory = artifacts;
+  session.WorkingDirectory = dir;
+  app.SessionChanged(app.User, &session);
+  CHECK(Contains(ext.ContextPath, "context.json"));
+
+  Array<Message> msgs = Array_Make<Message>(arena, 4);
+  Array_Push(&msgs, Message_User(arena, SVL("original long user prompt")));
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.Hooks.User, arena, &msgs.Data[0])));
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+      app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &msgs)));
+
+  AgentHarnessProviderInput providerIn = {};
+  providerIn.ModelInfo.ContextWindow = 128000;
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeProvider(
+      app.Hooks.User, arena, AgentTurnKind::Run, 0, &providerIn)));
+
+  Message assistant1 = Message_AssistantEmpty(arena);
+  Content thinking = Content_Thinking(SVL("secret plan"));
+  thinking.Signature = SVL("{\"id\":\"rs_1\",\"encrypted_content\":\"ENC\"}");
+  Array_Push(&assistant1.Content, thinking);
+  Array_Push(&assistant1.Content, Content_Text(SVL("checking files")));
+  Array_Push(&assistant1.Content,
+             Content_ToolCall(SVL("c1"), SVL("shell"), SVL("{\"command\":\"ls\"}")));
+  assistant1.Provider = SVL("openai");
+  assistant1.Model = SVL("gpt-5");
+  assistant1.Use.Input = 1000;
+  assistant1.Use.Output = 100;
+  CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
+      app.Hooks.User, arena, AgentTurnKind::Run, 0, &assistant1)));
+
+  StrView snap1 = ReadText(arena, ext.ContextPath);
+  CHECK(Contains(snap1, "\"sig\":\"s1\""));
+  CHECK(!Contains(snap1, "encrypted_content"));
+  CHECK(Contains(snap1, "original long user prompt"));
+
+  Message tr1 = Message_ToolResult(arena, SVL("c1"), SVL("shell"), SVL("a.txt"), false);
+  AgentTurnContext tc1 = {};
+  tc1.Turn = AgentTurnKind::Run;
+  tc1.Assistant = &assistant1;
+  tc1.ToolResults = Array_Make<Message>(arena, 1);
+  Array_Push(&tc1.ToolResults, tr1);
+  tc1.Context = Array_Make<Message>(arena, 3);
+  Array_Push(&tc1.Context, msgs.Data[0]);
+  Array_Push(&tc1.Context, assistant1);
+  Array_Push(&tc1.Context, tr1);
+
+  AgentNextTurnUpdate upd1 = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc1, &upd1)));
+  CHECK(!upd1.HasContext);
+
+  Array<Message> msgs2 = tc1.Context;
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+      app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &msgs2)));
+  Message assistant2 = Message_AssistantEmpty(arena);
+  Array_Push(&assistant2.Content,
+             Content_ToolCall(SVL("c2"), SVL("shell"), SVL("{\"command\":\"edit_ctx\"}")));
+  CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
+      app.Hooks.User, arena, AgentTurnKind::Run, 0, &assistant2)));
+
+  static const byte kPng[] = {
+      0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+      0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R',
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01};
+  StrView imgPath = JoinPath(arena, dir, "shot.png");
+  CHECK(File_WriteAtomic(arena, imgPath,
+                         StrView{(const char*)kPng, sizeof(kPng)}) ==
+        FileIoResult::Success);
+
+  StrView editedJson = SVL(
+      "[\n"
+      "  {\"role\":\"user\",\"content\":["
+      "{\"type\":\"text\",\"text\":\"short summary\"},"
+      "{\"type\":\"image\",\"path\":\"shot.png\"}"
+      "]},\n"
+      "  {\"role\":\"assistant\",\"sig\":\"s1\",\"content\":["
+      "{\"type\":\"text\",\"text\":\"checking files\"},"
+      "{\"type\":\"tool_call\",\"id\":\"c1\",\"name\":\"shell\",\"args\":{\"command\":\"ls\"}}"
+      "]},\n"
+      "  {\"role\":\"tool\",\"tool_call_id\":\"c1\",\"name\":\"shell\",\"content\":["
+      "{\"type\":\"text\",\"text\":\"a.txt\"},"
+      "{\"type\":\"image\",\"mime\":\"image/png\",\"data\":\"AAAA\"}"
+      "]},\n"
+      "  {\"role\":\"assistant\",\"content\":["
+      "{\"type\":\"tool_call\",\"id\":\"c2\",\"name\":\"shell\",\"args\":{\"command\":\"edit_ctx\"}}"
+      "]}\n"
+      "]\n");
+  WriteText(arena, ext.ContextPath, editedJson);
+
+  Message tr2 = Message_ToolResult(arena, SVL("c2"), SVL("shell"), SVL("done"), false);
+  AgentTurnContext tc2 = {};
+  tc2.Turn = AgentTurnKind::Run;
+  tc2.Assistant = &assistant2;
+  tc2.ToolResults = Array_Make<Message>(arena, 1);
+  Array_Push(&tc2.ToolResults, tr2);
+  tc2.Context = Array_Make<Message>(arena, 5);
+  Array_Push(&tc2.Context, msgs.Data[0]);
+  Array_Push(&tc2.Context, assistant1);
+  Array_Push(&tc2.Context, tr1);
+  Array_Push(&tc2.Context, assistant2);
+  Array_Push(&tc2.Context, tr2);
+
+  AgentNextTurnUpdate upd2 = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc2, &upd2)));
+  CHECK(upd2.HasContext);
+  CHECK(upd2.Context.Count == 5);
+  CHECK(upd2.Context.Data[0].Content.Count == 2);
+  CHECK(StrView_EqCStr(upd2.Context.Data[0].Content.Data[0].Text, "short summary"));
+  CHECK(upd2.Context.Data[0].Content.Data[1].Kind == ContentKind::Image);
+  CHECK(StrView_EqCStr(upd2.Context.Data[0].Content.Data[1].ImageMimeType, "image/png"));
+  StrView expectedB64 = Base64Encode(arena, kPng, sizeof(kPng));
+  CHECK(StrView_Eq(upd2.Context.Data[0].Content.Data[1].ImageData, expectedB64));
+  CHECK(upd2.Context.Data[1].Content.Count == 3);
+  CHECK(upd2.Context.Data[1].Content.Data[0].Kind == ContentKind::Thinking);
+  CHECK(Contains(upd2.Context.Data[1].Content.Data[0].Signature, "encrypted_content"));
+  CHECK(StrView_EqCStr(upd2.Context.Data[1].Provider, "openai"));
+  CHECK(upd2.Context.Data[2].Content.Count == 2);
+  CHECK(upd2.Context.Data[2].Content.Data[1].Kind == ContentKind::Image);
+  CHECK(StrView_EqCStr(upd2.Context.Data[2].Content.Data[1].ImageData, "AAAA"));
+  CHECK(upd2.Context.Data[4].Kind == Role::ToolResult);
+  CHECK(StrView_EqCStr(upd2.Context.Data[4].ToolCallId, "c2"));
+
+  Message user2 = Message_User(arena, SVL("follow-up question"));
+  Array<Message> run2Durable = Array_Make<Message>(arena, 6);
+  for (u32 i = 0; i < tc2.Context.Count; i++) Array_Push(&run2Durable, tc2.Context.Data[i]);
+  Array_Push(&run2Durable, user2);
+
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.Hooks.User, arena, &user2)));
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+      app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &run2Durable)));
+  CHECK(run2Durable.Count == 6);
+  CHECK(StrView_EqCStr(run2Durable.Data[0].Content.Data[0].Text, "short summary"));
+  CHECK(StrView_EqCStr(run2Durable.Data[5].Content.Data[0].Text, "follow-up question"));
+
+  DurableId navTarget = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.BeforeNavigation(app.Hooks.User, arena, &navTarget)));
+  CHECK(!ext.HasOverride);
+
+  app.Shutdown(app.User);
+}
+
+void TestValidationRollback(Arena* arena) {
+  StrView dir = MakeTempDir(arena, "freehand_invalid");
+  StrView artifacts = JoinPath(arena, dir, "art");
+  CHECK(Fs_MkdirP(arena, artifacts));
+
+  FreehandContextExtension ext = {};
+  FreehandContext_Init(&ext);
+  AppExtension app = FreehandContext_Make(&ext);
+
+  AppSessionContext session = {};
+  session.ArtifactDirectory = artifacts;
+  session.WorkingDirectory = dir;
+  app.SessionChanged(app.User, &session);
+
+  Array<Message> msgs = Array_Make<Message>(arena, 2);
+  Array_Push(&msgs, Message_User(arena, SVL("hello")));
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.Hooks.User, arena, &msgs.Data[0])));
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+      app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &msgs)));
+  Message assistant = Message_AssistantEmpty(arena);
+  Array_Push(&assistant.Content,
+             Content_ToolCall(SVL("c1"), SVL("shell"), SVL("{\"command\":\"bad\"}")));
+  CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
+      app.Hooks.User, arena, AgentTurnKind::Run, 0, &assistant)));
+
+  Message tr = Message_ToolResult(arena, SVL("c1"), SVL("shell"), SVL("ok"), false);
+  AgentTurnContext tc = {};
+  tc.Turn = AgentTurnKind::Run;
+  tc.Assistant = &assistant;
+  tc.ToolResults = Array_Make<Message>(arena, 1);
+  Array_Push(&tc.ToolResults, tr);
+  tc.Context = Array_Make<Message>(arena, 3);
+  Array_Push(&tc.Context, msgs.Data[0]);
+  Array_Push(&tc.Context, assistant);
+  Array_Push(&tc.Context, tr);
+
+  WriteText(arena, ext.ContextPath, SVL("{not json"));
+  AgentNextTurnUpdate upd = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc, &upd)));
+  CHECK(upd.HasContext);
+  CHECK(upd.Context.Count == 3);
+  CHECK(Contains(upd.Context.Data[2].Content.Data[0].Text, "[context.json error:"));
+  CHECK(Contains(ReadText(arena, ext.ContextPath), "\"role\":\"user\""));
+
+  WriteText(arena, ext.ContextPath,
+            SVL("[{\"role\":\"user\",\"content\":\"hi\"},"
+                "{\"role\":\"tool\",\"tool_call_id\":\"ghost\",\"content\":\"x\"}]"));
+  upd = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc, &upd)));
+  CHECK(upd.HasContext);
+  CHECK(Contains(upd.Context.Data[2].Content.Data[0].Text, "orphaned"));
+
+  WriteText(arena, ext.ContextPath,
+            SVL("[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_call\",\"id\":\"x1\",\"name\":\"shell\",\"args\":{}}]},"
+                "{\"role\":\"user\",\"content\":\"next\"}]"));
+  upd = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc, &upd)));
+  CHECK(upd.HasContext);
+  CHECK(Contains(upd.Context.Data[2].Content.Data[0].Text, "unpaired tool_call"));
+
+  WriteText(arena, ext.ContextPath,
+            SVL("[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"path\":\"does_not_exist.png\"}]}]"));
+  upd = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc, &upd)));
+  CHECK(upd.HasContext);
+  CHECK(Contains(upd.Context.Data[2].Content.Data[0].Text, "cannot read image path"));
+
+  AppSessionContext ephemeral = {};
+  ephemeral.WorkingDirectory = dir;
+  app.SessionChanged(app.User, &ephemeral);
+  CHECK(ext.OwnedTempPath && ext.ContextPath.Length > 0);
+  StrView tempPath = StrView_Dup(arena, ext.ContextPath);
+  WriteText(arena, tempPath, SVL("[]"));
+  app.Shutdown(app.User);
+  StrView unused = {};
+  CHECK(File_ReadAll(arena, tempPath, &unused) == FileIoResult::Missing);
+}
+
+}
+
+void TestFreehandContext() {
+  Arena arena = ArenaCreate((usize)16 << 20);
+  TestMeterAndBatchFooter(&arena);
+  TestSnapshotNoOpEditAndPersistence(&arena);
+  TestValidationRollback(&arena);
+  ArenaRelease(&arena);
+}

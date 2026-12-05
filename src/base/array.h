@@ -4,7 +4,6 @@
 #include "base/arena.h"
 #include "base/basics.h"
 
-// Growth reallocates within the arena, so element pointers do not survive an append.
 template <typename T>
 struct Array {
   T* Data;
@@ -16,7 +15,6 @@ struct Array {
 namespace ArrayInternal {
 template <typename T>
 inline void Grow(Array<T>* a, u32 minCapacity) {
-  // A u32 capacity doubled past 2^31 wraps to zero and never grows again.
   u64 newCap = a->Capacity ? (u64)a->Capacity * 2 : 8;
   while (newCap < minCapacity) newCap *= 2;
   if (newCap > 0xFFFFFFFFu) newCap = 0xFFFFFFFFu;
@@ -67,7 +65,6 @@ inline void Array_Clear(Array<T>* a) {
   a->Count = 0;
 }
 
-// Stable insertion sort; only for short arrays.
 template <typename T, typename Before>
 inline void Array_Sort(Array<T>* a, Before before) {
   for (u32 i = 1; i < a->Count; i++) {

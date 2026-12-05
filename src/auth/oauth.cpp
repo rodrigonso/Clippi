@@ -62,7 +62,6 @@ StrView OAuthPkce_Challenge(Arena* arena, StrView verifier) {
 
 OAuthPkce OAuthPkce_Create(Arena* arena) {
   OAuthPkce pkce = {};
-  // 32 bytes encode to 43 characters, the RFC 7636 minimum verifier length.
   pkce.Verifier = RandomToken(arena, 32);
   pkce.Challenge = OAuthPkce_Challenge(arena, pkce.Verifier);
   pkce.State = RandomToken(arena, 16);
@@ -127,7 +126,6 @@ OAuthCallback OAuthCallback_Parse(Arena* arena, StrView target, StrView path,
   OAuthQuery_Find(arena, query, "error", &error);
   OAuthQuery_Find(arena, query, "error_description", &errorDescription);
 
-  // Denials may omit state; if state is present it must match.
   if (error.Length) {
     if (hasState && !StrView_Eq(state, expectedState)) {
       result.Status = OAuthCallbackStatus::StateMismatch;

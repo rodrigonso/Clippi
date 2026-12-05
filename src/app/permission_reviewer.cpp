@@ -30,7 +30,6 @@ bool Unavailable(AgentPermissionReviewResult* out, StrView reason) {
   return false;
 }
 
-// `<` is escaped so the payload cannot close the surrounding tag.
 void AppendJsonField(StrBuf* out, const char* key, StrView value, bool first) {
   if (!first) StrBuf_AppendChar(out, ',');
   StrBuf_AppendChar(out, '"');
@@ -75,7 +74,6 @@ StrView OneLine(Arena* arena, StrView text) {
   return StrBuf_View(&line);
 }
 
-// Only a well-formed call to the decision tool counts; prose is never parsed.
 bool ParseDecision(Arena* arena, const Message* reply, AgentPermissionReviewResult* out) {
   for (u32 i = 0; i < reply->Content.Count; i++) {
     const Content& content = reply->Content.Data[i];
@@ -123,7 +121,6 @@ bool Review(void* user, Arena* arena, const AgentPermissionReviewRequest* reques
                       SVL("Record whether to allow the action or ask the user."),
                       kDecisionSchema};
   LlmContext llm = {};
-  // prompts/permission-reviewer.md carries the safety policy; editing it changes the policy.
   llm.SystemPrompt = PROMPT_PERMISSION_REVIEWER;
   llm.Messages = &input;
   llm.MessageCount = 1;

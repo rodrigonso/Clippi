@@ -60,10 +60,8 @@ void PrintList() {
   }
 }
 
-// Reserved re-exec subcommand for the cross-process lock test; dispatched before suite selection.
 int RunLockProbe(const char* path) {
   Arena arena = ArenaCreate();
-  // POSIX F_GETLK ignores self-held locks, so the probe can only be checked cross-process.
   bool held = ProcessFileLock_IsHeld(&arena, SV(path));
   bool survived = Fs_Exists(SV(path));
   ProcessFileLock lock = {};
@@ -89,10 +87,6 @@ bool DrainStdinToFile(const char* path) {
 }
 
 int main(int argc, char** argv) {
-  if (argc == 3 && strcmp(argv[1], "--echo-arg") == 0) {
-    fwrite(argv[2], 1, strlen(argv[2]), stdout);
-    return 0;
-  }
   if (argc == 3 && strcmp(argv[1], "--sink-stdin") == 0) {
     return DrainStdinToFile(argv[2]) ? 0 : 1;
   }
@@ -101,13 +95,11 @@ int main(int argc, char** argv) {
     fputs("denied by policy", stdout);
     return 3;
   }
-  // Exits 0 while denying, so a passing exit code cannot be what blocks.
   if (argc == 3 && strcmp(argv[1], "--deny-json-stdin") == 0) {
     if (!DrainStdinToFile(argv[2])) return 1;
     fputs("{\"block\":true,\"reason\":\"structured no\",\"terminate\":true}\n", stdout);
     return 0;
   }
-  // Exits non-zero while allowing, so the exit code cannot be what allows.
   if (argc == 3 && strcmp(argv[1], "--allow-json-stdin") == 0) {
     if (!DrainStdinToFile(argv[2])) return 1;
     fputs("{\"block\":false}\n", stdout);
@@ -117,7 +109,6 @@ int main(int argc, char** argv) {
     Sleep_Ms((u32)atoi(argv[2]));
     return 0;
   }
-  // Floods past a pipe buffer without reading stdin, deadlocking a parent that drains late.
   if (argc == 3 && strcmp(argv[1], "--flood-stdout") == 0) {
     int lines = atoi(argv[2]);
     for (int i = 0; i < lines; i++)

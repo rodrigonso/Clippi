@@ -1,6 +1,6 @@
 #pragma once
-#if !defined(_WIN32) && !defined(__APPLE__)
-#error "Clippi supports only Windows and macOS."
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__)
+#error "Clippi supports only Windows, macOS, and Linux."
 #endif
 
 #include <stddef.h>
@@ -32,7 +32,6 @@ inline void Memory_Zero(void* memory, usize size) {
 #define CLIPPI_TRAP() __builtin_trap()
 #endif
 
-// FFI(x) traps if x is true, i.e. x describes the disallowed state.
 #define FFI(cond)             \
   do {                        \
     if (cond) CLIPPI_TRAP(); \
@@ -43,7 +42,6 @@ inline T ClippiMin(T a, T b) {
   return a < b ? a : b;
 }
 
-// The addend is converted to the accumulator type first, so it must not be the wider of the two.
 template <typename T, typename U>
 inline T AddSaturated(T a, U b) {
   T limit = (T)~(T)0;
@@ -51,5 +49,4 @@ inline T AddSaturated(T a, U b) {
   return limit - a < addend ? limit : (T)(a + addend);
 }
 
-// Wall clock, not monotonic -- use MonotonicMillis() from base/thread.h for durations.
 u64 NowMillis();

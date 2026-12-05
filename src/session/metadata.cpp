@@ -57,14 +57,6 @@ u32 Utf8ScalarLength(const char* data, u32 remaining) {
 
 u64 Elapsed(u64 start, u64 end) { return end > start ? end - start : 0; }
 
-u64 NormalizedTokens(const Usage* usage) {
-  if (!usage) return 0;
-  if (usage->TotalTokens) return usage->TotalTokens;
-  u64 total = usage->Input;
-  total = AddSaturated(total, usage->CacheRead);
-  return AddSaturated(total, usage->Output);
-}
-
 void AddUsage(SessionInfo* info, const Usage* usage) {
   info->InputTokens = AddSaturated(info->InputTokens, usage->Input);
   info->OutputTokens = AddSaturated(info->OutputTokens, usage->Output);
@@ -73,7 +65,7 @@ void AddUsage(SessionInfo* info, const Usage* usage) {
   info->ReasoningTokens =
       AddSaturated(info->ReasoningTokens, usage->Reasoning);
   info->TotalTokens =
-      AddSaturated(info->TotalTokens, NormalizedTokens(usage));
+      AddSaturated(info->TotalTokens, Usage_TotalTokens(usage));
 }
 
 StrView FirstUserText(Arena* arena, const SessionRecord* record, u32 maxBytes) {
@@ -219,12 +211,6 @@ SessionResult SessionMetadata_Build(
         info.LastActivityAt = record->CreatedAt;
         break;
       }
-      case SessionRecordKind::Compaction:
-        info.CompactionCount++;
-        info.LastActivityAt = record->CreatedAt;
-        if (record->CompactionEntry.HasUsage)
-          AddUsage(&info, &record->CompactionEntry.Use);
-        break;
       default:
         break;
     }
@@ -299,7 +285,6 @@ StrView SessionProjectKey(Arena* arena, StrView directory) {
   for (u32 i = 0; i < base.Length; i++) {
     char c = base.Data[i];
 #if defined(_WIN32)
-    // Must fold like the hash half, or one directory gets two session dirs.
     if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
 #endif
     bool valid = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||

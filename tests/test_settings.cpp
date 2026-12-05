@@ -1,5 +1,6 @@
-#include <stdio.h>
 #include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #if defined(_WIN32)
 #include <direct.h>
@@ -16,8 +17,24 @@
 
 void TestSettings() {
   Arena a = ArenaCreate();
+#if defined(_WIN32)
   const char* dir = "clippi_settings_test";
   const char* path = "clippi_settings_test/settings.json";
+#else
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || tmp[0] != '/') tmp = "/tmp";
+  StrBuf dirBuf = StrBuf_Make(&a, 128);
+  StrBuf_AppendCStr(&dirBuf, tmp);
+  if (dirBuf.Length && dirBuf.Data[dirBuf.Length - 1] != '/')
+    StrBuf_AppendChar(&dirBuf, '/');
+  StrBuf_AppendCStr(&dirBuf, "clippi_settings_test_");
+  StrBuf_AppendI64(&dirBuf, (i64)getpid());
+  const char* dir = StrBuf_CStr(&dirBuf);
+  StrBuf pathBuf = StrBuf_Make(&a, dirBuf.Length + 16);
+  StrBuf_Append(&pathBuf, StrBuf_View(&dirBuf));
+  StrBuf_AppendCStr(&pathBuf, "/settings.json");
+  const char* path = StrBuf_CStr(&pathBuf);
+#endif
   remove(path);
 #if defined(_WIN32)
   _rmdir(dir);
@@ -45,11 +62,6 @@ void TestSettings() {
             loaded.PermissionMode == AgentPermissionMode::Auto,
             !loaded.PermissionReviewerModels.Count,
             !loaded.YoloAcknowledged);
-  CHECK_ALL(loaded.Compaction.Enabled,
-            loaded.Compaction.ReserveTokens ==
-                AGENT_COMPACTION_DEFAULT_RESERVE_TOKENS,
-            loaded.Compaction.KeepRecentTokens ==
-                AGENT_COMPACTION_DEFAULT_KEEP_RECENT_TOKENS);
 
   CHECK_ALL(loaded.Retry.Enabled,
             loaded.Retry.MaxRetries == AGENT_RETRY_DEFAULT_MAX_RETRIES,
@@ -96,8 +108,7 @@ void TestSettings() {
           "\"defaultProjectTrust\":\"never\",\"effort\":\"high\","
           "\"contextWindow\":1000000,\"rounded\":false,"
           "\"memory\":false,\"dreamModel\":\"cheap-model\",\"cacheIdleMinutes\":0,"
-          "\"compaction\":{\"enabled\":false,\"reserveTokens\":4096,"
-          "\"keepRecentTokens\":8192},\"retry\":{\"enabled\":false,"
+          "\"retry\":{\"enabled\":false,"
           "\"maxRetries\":5,\"baseDelayMs\":250,\"maxDelayMs\":3000},"
           "\"turnLimit\":{\"enabled\":false,\"maxTurns\":42},"
           "\"skills\":[\"skills/a\"],\"promptTemplates\":[\"prompts/a\"]}")));
@@ -122,33 +133,13 @@ void TestSettings() {
             loaded.DefaultTrust == DefaultProjectTrust::Never,
             loaded.Profile.Effort == ModelEffort::High,
             loaded.Profile.ContextWindow == 1000000);
-  CHECK_ALL(!loaded.Compaction.Enabled,
-            loaded.Compaction.ReserveTokens == 4096,
-            loaded.Compaction.KeepRecentTokens == 8192,
-            !loaded.Retry.Enabled, loaded.Retry.MaxRetries == 5,
+  CHECK_ALL(!loaded.Retry.Enabled, loaded.Retry.MaxRetries == 5,
             loaded.Retry.BaseDelayMs == 250, loaded.Retry.MaxDelayMs == 3000,
             !loaded.TurnLimit.Enabled, loaded.TurnLimit.MaxTurns == 42,
             loaded.Skills.Count == 1, loaded.PromptTemplates.Count == 1);
   CHECK_ALL(StrView_EqCStr(loaded.Skills.Data[0], "skills/a"),
             StrView_EqCStr(loaded.PromptTemplates.Data[0], "prompts/a"));
 
-  CHECK(ConfigFile_WriteAtomic(
-      &a, SV(path),
-      SVL("{\"provider\":\"anthropic\",\"model\":\"legacy\","
-          "\"compaction\":{\"enabled\":false}}")));
-  CHECK(AppSettings_Load(&a, SV(path), &loaded) ==
-        AppSettingsLoadResult::Success);
-  CHECK_ALL(!loaded.Compaction.Enabled, !loaded.HasCacheIdleMinutes,
-            loaded.Compaction.ReserveTokens ==
-                AGENT_COMPACTION_DEFAULT_RESERVE_TOKENS,
-            loaded.Compaction.KeepRecentTokens ==
-                AGENT_COMPACTION_DEFAULT_KEEP_RECENT_TOKENS);
-
-  CHECK(ConfigFile_WriteAtomic(
-      &a, SV(path),
-      SVL("{\"provider\":\"anthropic\",\"model\":\"bad\",\"compaction\":8}")));
-  CHECK(AppSettings_Load(&a, SV(path), &loaded) ==
-        AppSettingsLoadResult::Malformed);
   const char* badIdle[] = {"-1", "1441", "2.5", "\"10\""};
   for (const char* value : badIdle) {
     StrBuf json = StrBuf_Make(&a, 96);
@@ -158,24 +149,6 @@ void TestSettings() {
     CHECK(ConfigFile_WriteAtomic(&a, SV(path), StrBuf_View(&json)));
     CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Malformed);
   }
-  CHECK(ConfigFile_WriteAtomic(
-      &a, SV(path),
-      SVL("{\"provider\":\"anthropic\",\"model\":\"bad\","
-          "\"compaction\":{\"enabled\":\"yes\"}}")));
-  CHECK(AppSettings_Load(&a, SV(path), &loaded) ==
-        AppSettingsLoadResult::Malformed);
-  CHECK(ConfigFile_WriteAtomic(
-      &a, SV(path),
-      SVL("{\"provider\":\"anthropic\",\"model\":\"bad\","
-          "\"compaction\":{\"reserveTokens\":0}}")));
-  CHECK(AppSettings_Load(&a, SV(path), &loaded) ==
-        AppSettingsLoadResult::Malformed);
-  CHECK(ConfigFile_WriteAtomic(
-      &a, SV(path),
-      SVL("{\"provider\":\"anthropic\",\"model\":\"bad\","
-          "\"compaction\":{\"keepRecentTokens\":2.5}}")));
-  CHECK(AppSettings_Load(&a, SV(path), &loaded) ==
-        AppSettingsLoadResult::Malformed);
 
   CHECK(ConfigFile_WriteAtomic(
       &a, SV(path),
@@ -344,9 +317,6 @@ void TestSettings() {
   saved.DefaultTrust = DefaultProjectTrust::Always;
   saved.Profile.Effort = ModelEffort::High;
   saved.Profile.ContextWindow = 1000000;
-  saved.Compaction.Enabled = true;
-  saved.Compaction.ReserveTokens = 4096;
-  saved.Compaction.KeepRecentTokens = 8192;
   saved.Retry.Enabled = true;
   saved.Retry.MaxRetries = 5;
   saved.Retry.BaseDelayMs = 250;
@@ -362,10 +332,8 @@ void TestSettings() {
   CHECK_ALL(StrView_Eq(loaded.Provider, saved.Provider),
             StrView_Eq(loaded.Model, saved.Model),
             loaded.DefaultTrust == DefaultProjectTrust::Always,
-  loaded.Profile.Effort == ModelEffort::High,
-  loaded.Profile.ContextWindow == 1000000);
-  CHECK_ALL(loaded.Compaction.Enabled, loaded.Compaction.ReserveTokens == 4096,
-            loaded.Compaction.KeepRecentTokens == 8192, loaded.Rounded);
+            loaded.Profile.Effort == ModelEffort::High,
+            loaded.Profile.ContextWindow == 1000000, loaded.Rounded);
   CHECK_ALL(loaded.Retry.Enabled, loaded.Retry.MaxRetries == 5,
             loaded.Retry.BaseDelayMs == 250, loaded.Retry.MaxDelayMs == 3000);
   CHECK_ALL(loaded.TurnLimit.Enabled, loaded.TurnLimit.MaxTurns == 42);
@@ -381,23 +349,11 @@ void TestSettings() {
   CHECK(!loaded.Rounded);
   saved.Rounded = true;
 
-  saved.Compaction.Enabled = false;
-  CHECK(AppSettings_Save(&a, SV(path), &saved));
-  CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Success);
-  CHECK_ALL(!loaded.Compaction.Enabled, loaded.Compaction.ReserveTokens == 4096,
-            loaded.Compaction.KeepRecentTokens == 8192);
-
   AppSettings zeroed = saved;
-  zeroed.Compaction = AgentCompactionPolicy{};
   zeroed.Retry = AgentRetryPolicy{};
   zeroed.TurnLimit = AgentTurnLimitPolicy{};
   CHECK(AppSettings_Save(&a, SV(path), &zeroed));
   CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Success);
-  CHECK_ALL(!loaded.Compaction.Enabled,
-            loaded.Compaction.ReserveTokens ==
-                AGENT_COMPACTION_DEFAULT_RESERVE_TOKENS,
-            loaded.Compaction.KeepRecentTokens ==
-                AGENT_COMPACTION_DEFAULT_KEEP_RECENT_TOKENS);
   CHECK_ALL(!loaded.Retry.Enabled, loaded.Retry.MaxRetries == 0,
             loaded.Retry.BaseDelayMs == AGENT_RETRY_DEFAULT_BASE_DELAY_MS,
             loaded.Retry.MaxDelayMs == AGENT_RETRY_DEFAULT_MAX_DELAY_MS);

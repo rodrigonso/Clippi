@@ -21,7 +21,6 @@ StrView Sys_AbbreviatePath(Arena* a, StrView path, StrView home);
 
 StrView Sys_GitBranch(Arena* a, StrView dir);
 
-// May contain `..` segments; canonicalize before comparing.
 StrView Sys_GitCommonDir(Arena* a, StrView dir, StrView* workTree = nullptr);
 
 bool Sys_LocalTime(u64 timestampMs, struct tm* out);

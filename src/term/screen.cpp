@@ -6,7 +6,7 @@ namespace {
 
 void EmitUint(StrBuf* b, u32 v) { StrBuf_AppendU64(b, v); }
 
-void EmitCup(StrBuf* b, u16 x, u16 y) {  // 1-based row;col
+void EmitCup(StrBuf* b, u16 x, u16 y) {
   StrBuf_AppendCStr(b, "\x1b[");
   EmitUint(b, (u32)y + 1);
   StrBuf_AppendChar(b, ';');
@@ -76,7 +76,6 @@ static void ClearWideOverlap(Screen* s, u16 x, u16 y) {
 
 u32 Screen_PutChar(Screen* s, u16 x, u16 y, u32 cp, Style st) {
   if (x >= s->Cols || y >= s->Rows) return 1;
-  // Model and user text may bypass Sanitize_Display; a control would be obeyed, not shown.
   if (cp != 0 && Utf8IsControl(cp)) cp = 0xFFFD;
   u32 w = CharCellWidth(cp);
   ClearWideOverlap(s, x, y);

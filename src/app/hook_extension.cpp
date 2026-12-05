@@ -23,7 +23,6 @@ void SessionChanged(void* user, const AppSessionContext* session) {
   HookRunner_Dispatch(hooks->Runner, HookEvent::SessionStart, StrView{});
 }
 
-// From ordered delivery so Stop follows the last PostToolUse.
 void OnEvent(void* user, const AgentHarnessEvent* event) {
   HookRunner* runner = ((HookExtension*)user)->Runner;
   switch (event->Kind) {

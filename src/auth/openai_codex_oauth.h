@@ -7,7 +7,6 @@
 #define OPENAI_CODEX_OAUTH_AUTHORIZE_URL "https://auth.openai.com/oauth/authorize"
 #define OPENAI_CODEX_OAUTH_TOKEN_URL "https://auth.openai.com/oauth/token"
 #define OPENAI_CODEX_OAUTH_SCOPE "openid profile email offline_access"
-// Fixed, not OS-assigned: the client is registered with exactly this redirect.
 #define OPENAI_CODEX_OAUTH_CALLBACK_PORT 1455
 #define OPENAI_CODEX_OAUTH_CALLBACK_PATH "/auth/callback"
 #define OPENAI_CODEX_OAUTH_REDIRECT_URI "http://localhost:1455/auth/callback"

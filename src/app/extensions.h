@@ -4,7 +4,6 @@
 #include "agent/hook_chain.h"
 #include "base/str.h"
 
-// Views are valid only during the call; an extension copies what it keeps.
 struct AppSessionContext {
   StrView SessionId;
   StrView ProjectKey;
@@ -16,11 +15,8 @@ struct AppSessionContext {
 
 struct AppExtension {
   void* User;
-  // `Hooks.User` is ignored; the hooks receive `User` like everything else.
   AgentHarnessHooks Hooks;
-  // Main thread, no run active.
   void (*SessionChanged)(void* user, const AppSessionContext* session);
-  // Event delivery thread, in agent order.
   void (*OnEvent)(void* user, const AgentHarnessEvent* event);
   void (*Shutdown)(void* user);
 };
@@ -36,7 +32,6 @@ struct AppExtensions {
 
 bool AppExtensions_Add(AppExtensions* extensions, const AppExtension* extension);
 
-// `extensions` must outlive every harness configured with them.
 AgentHarnessHooks AppExtensions_Hooks(AppExtensions* extensions);
 
 void AppExtensions_SessionChanged(AppExtensions* extensions,

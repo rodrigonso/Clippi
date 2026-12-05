@@ -3,8 +3,6 @@
 #include "base/basics.h"
 #include "base/str.h"
 
-// Input to Json_Parse must be null-terminated at [Length] (StrBuf guarantees this).
-
 enum class JsonKind : u8 { Null, Bool, Number, String, Array, Object };
 
 struct JsonValue;
@@ -25,7 +23,6 @@ struct JsonValue {
   u32 MemberCount;
 };
 
-// Anything walked recursively (clone, compare, write, schema validation) inherits this bound.
 constexpr u32 JSON_MAX_DEPTH = 256;
 
 JsonValue* Json_Parse(Arena* arena, StrView text);
@@ -52,7 +49,6 @@ u32 Json_FormatNumber(char* dst, u32 cap, f64 value);
 void Json_WriteString(StrBuf* b, StrView s);
 void Json_WriteValue(StrBuf* b, const JsonValue* value);
 
-// Tracks only whether a comma is due; nesting is the caller's business.
 struct JsonWriter {
   StrBuf* Out;
   bool First;

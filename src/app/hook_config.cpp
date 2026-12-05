@@ -8,7 +8,6 @@
 
 namespace {
 
-// Other entry types are skipped, not treated as a malformed file.
 bool ReadCommandEntry(const JsonValue* entry, StrView matcher, HookCommand* out) {
   if (!Json_IsObject(entry)) return false;
 
@@ -23,8 +22,6 @@ bool ReadCommandEntry(const JsonValue* entry, StrView matcher, HookCommand* out)
   if (timeout && timeout->Kind == JsonKind::Number && timeout->Number > 0.0 &&
       timeout->Number < 3600.0) {
     timeoutMs = (u32)(timeout->Number * 1000.0);
-    // Sub-millisecond rounds to zero, which the exec layer reads as "wait
-    // forever".
     if (timeoutMs == 0) timeoutMs = 1;
   }
 
@@ -101,9 +98,7 @@ HookConfigLoadResult HookConfig_Load(Arena* arena, StrView path, HookConfig* out
 
 bool HookMatcher_Accepts(StrView matcher, StrView subject) {
   if (matcher.Length == 0) return true;
-  // "*" means every tool in the wider hook ecosystem.
   if (StrView_Eq(matcher, SVL("*"))) return true;
-  // No subject means a non-tool event, which a matcher cannot narrow.
   if (subject.Length == 0) return true;
 
   u32 start = 0;

@@ -54,8 +54,6 @@ struct UiListProps {
 
 u32 Ui_SelectableList(UiContext* ui, UiKey key, UiListProps props);
 
-u32 Ui_BeginScrollView(UiContext* ui, UiKey key, UiScrollState* state,
-                       UiLayoutStyle layout = {});
 u32 Ui_Scrollbar(UiContext* ui, UiKey key, UiScrollState* state,
                  Style track, Style thumb, UiLayoutStyle layout = {});
 

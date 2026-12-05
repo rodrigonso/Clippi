@@ -11,8 +11,6 @@
 #include "term/term.h"
 #include "ui/widgets.h"
 
-// TuiAgentHooks callbacks run under the TUI lock (order `Tui::Lock -> implementation`)
-// and must not call back into the TUI.
 enum class TuiPermissionMode : u8 { Ask, Auto, Yolo };
 
 struct TuiAgentHooks {
@@ -113,13 +111,11 @@ struct TuiCommandSpec {
   bool PrivateArguments = false;
 };
 
-// Strings backed by SessionMem. RebuildTranscriptLocked clears this whole struct on
-// an arena swap, so any SessionMem-backed view on Tui belongs here.
 struct TuiSessionStrings {
   StrView ModalTitle;
   StrView ModalCategory;
   StrView ModalPrompt;
-  StrView* ModalOptions;    // ModalMem-owned while a modal is active
+  StrView* ModalOptions;
   u32 ModalOptionCount;
 };
 
@@ -147,7 +143,6 @@ struct TuiOpts {
 
 struct Tui {
   Arena* Mem;
-  // Terminal, screen, synchronization, cwd, branch and model survive Tui_ClearSession.
   Arena SessionMem;
   usize SessionMemBaseline;
   Arena CommandMem;
@@ -156,7 +151,7 @@ struct Tui {
   Arena RevealMem;
   Arena ScreenMem;
   TuiAgentHooks Agent;
-  ToolLabel* ToolLabels;  // in Mem: survives session clears
+  ToolLabel* ToolLabels;
   u32 ToolLabelCount;
   Term Trm;  Screen Scr;
   UiContext Ui;
@@ -206,7 +201,7 @@ struct Tui {
   u64 SpinnerStartMs;
   bool MascotActive;
   u64 MascotSinceMs;
-  u32 MascotWakeMs;  // 0 unless the empty-state mascot is animating
+  u32 MascotWakeMs;
   StrView ModelName;
   ModelRequestProfile Profile;
   TuiPermissionMode Permission;
@@ -223,7 +218,6 @@ struct Tui {
   bool OperationYields;
   volatile i32 OperationAbortFlag;
 
-  // Wall clock, so a rebuilt transcript derives the same numbers from the log.
   u64 RunStartMs;
   u32 RunResponses;
   TurnStats RunStats;
@@ -238,7 +232,6 @@ struct Tui {
   u32 ModalSelected;
   u32 ModalFirst;
 
-  // Everything above owns its storage; these do not -- see TuiSessionStrings.
   TuiSessionStrings Sess;
 
   StrView Cwd;
@@ -266,7 +259,6 @@ struct Tui {
   bool MouseDragMoved;
   bool TranscriptDragging;
 
-  // Coordinates in the LineModel revision captured when the drag began.
   u32 TranscriptAnchorRow;
   u32 TranscriptFocusRow;
   u16 TranscriptAnchorCell;
@@ -276,12 +268,11 @@ struct Tui {
   i32 SelectionEdgeDirection;
   u64 NextSelectionScrollMs;
 
-  // Queued under Lock, then encoded by the render/shutdown path.
   StrBuf ClipboardRaw;
   StrBuf ClipboardOsc;
 
   u32 CopyNoticeChars;
-  u64 CopyNoticeExpiryMs;  // 0 while armed but not yet stamped by a frame
+  u64 CopyNoticeExpiryMs;
   bool CopyNoticeActive;
 
   StreamReveal Reveal;
@@ -305,11 +296,8 @@ void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts);
 bool Tui_ClearSession(Tui* t);
 void Tui_ReplaceTranscript(Tui* t, const Message* messages, u32 count,
                            bool follow = false);
-// Idle only: nothing may be streaming. Start from an empty Tui_ReplaceTranscript;
-// a non-empty one closes its last run.
 void Tui_AppendTranscript(Tui* t, const Message* messages, u32 count);
 
-// CompactSessionMemory re-checks under the lock and returns false if the moment passed.
 bool Tui_SessionMemoryWantsCompaction(Tui* t);
 bool Tui_CompactSessionMemory(Tui* t, const Message* messages, u32 count);
 
@@ -317,16 +305,12 @@ void Tui_FeedInput(Tui* t, const char* data, u32 n);
 
 bool Tui_WaitForSubmit(Tui* t, TuiSubmission* out);
 enum class TuiWaitResult : u8 { Submitted, Deadline, Stopped };
-// `deadlineMs` is MonotonicMillis() time, zero for none. Past the deadline it
-// still waits while the user is composing or a dialog is open.
 TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs);
 
 bool Tui_SubmissionPending(Tui* t, u32 waitMs);
 
-// Commits the turn atomically against shutdown; false if shutdown already won.
 bool Tui_AcceptPrompt(Tui* t, StrView text);
 
-// Thread-safe; callers must do network, credential and other blocking work after return.
 void Tui_CommandNotice(Tui* t, StrView text);
 void Tui_CommandError(Tui* t, StrView text);
 enum class TuiToggleAction : u8 { Disable, Enable, Toggle };
@@ -342,7 +326,6 @@ void Tui_SetOperationStatus(Tui* t, StrView status);
 bool Tui_EndOperation(Tui* t);
 volatile i32* Tui_OperationAbort(Tui* t);
 
-// Selection results remain available until the next modal begins; text is consumed.
 bool Tui_BeginSelection(Tui* t, StrView title, const StrView* options, u32 optionCount,
                         u32 initialSelection = 0,
                         StrView category = SVL("Commands"));
@@ -352,7 +335,6 @@ bool Tui_BeginTextEntry(Tui* t, StrView title, StrView prompt, StrView initial =
 TuiModalResult Tui_GetModalResult(Tui* t, u32* selected, StrView* text,
                                  Arena* arena = nullptr);
 
-// Cond_Wait releases the TUI lock, so input and render threads stay live meanwhile.
 TuiModalResult Tui_Select(Tui* t, StrView title, const StrView* options,
                          u32 optionCount, u32* selected,
                          u32 initialSelection = 0,

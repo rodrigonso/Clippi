@@ -22,7 +22,6 @@ static bool AppAuth_CacheToken(AppAuth* auth, StrView provider, StrView token,
                                       accountId, expiresAtMs);
 }
 
-// Copied: a refresh wipes the cached token while a request may still hold it.
 static bool ReturnAuth(Arena* arena, StrView token, StrView accountId,
                        ProviderAuth* out) {
   out->Token = StrView_Dup(arena, token);
@@ -42,8 +41,6 @@ static bool UseChatGptCredential(AppAuth* aa, Arena* arena, Arena* scratch,
   return ReturnAuth(arena, cred->AccessToken, accountId, out);
 }
 
-// Refresh tokens are single-use: hold the store lock and re-read before
-// refreshing.
 static bool RefreshChatGptCredential(AppAuth* aa, Arena* arena, Arena* scratch,
                                      StrView provider, const Credential* stale,
                                      volatile i32* abort, ProviderAuth* out) {
@@ -154,12 +151,16 @@ StrView AuthGuidance(Arena* arena, const ProviderSpec* spec, bool interactive) {
   StrBuf_Append(&b, spec->Id);
   StrBuf_AppendCStr(&b, "'). ");
   if (interactive) {
-    StrBuf_AppendCStr(&b, "Run `/auth` to sign in to ");
-    StrBuf_Append(&b, spec->Name);
+    if (spec->SignIn == ProviderSignIn::ApiKey) {
+      StrBuf_AppendCStr(&b, "Run `/auth` to enter an API key");
+    } else {
+      StrBuf_AppendCStr(&b, "Run `/auth` to sign in to ");
+      StrBuf_Append(&b, spec->Name);
+    }
     if (spec->ApiKeyEnvVar) StrBuf_AppendCStr(&b, " or ");
   }
   if (spec->ApiKeyEnvVar) {
-    StrBuf_AppendCStr(&b, "set ");
+    StrBuf_AppendCStr(&b, interactive ? "set " : "Set ");
     StrBuf_AppendCStr(&b, spec->ApiKeyEnvVar);
   } else if (!interactive) {
     StrBuf_AppendCStr(&b, "Configure credentials for this provider");
@@ -176,7 +177,10 @@ static void WarnUsingDefaults(StrView path, const ProviderSpec* defaults, const 
 }
 
 RuntimeSelection LoadRuntimeSelection(Arena* arena, StrView settingsPath,
-                                             const char* modelOverride) {
+                                      const char* modelOverride,
+                                      const char* providerOverride,
+                                      bool* unknownProvider) {
+  if (unknownProvider) *unknownProvider = false;
   RuntimeSelection selected = {};
   const ProviderSpec* defaults = ProviderRegistry_At(0);
   if (!defaults) return selected;
@@ -203,6 +207,21 @@ RuntimeSelection LoadRuntimeSelection(Arena* arena, StrView settingsPath,
     WarnUsingDefaults(settingsPath, defaults, "settings file is malformed:");
   } else if (load == AppSettingsLoadResult::ReadFailure) {
     WarnUsingDefaults(settingsPath, defaults, "could not read settings file:");
+  }
+
+  if (providerOverride) {
+    const ProviderSpec* overridden = ProviderRegistry_Find(SV(providerOverride));
+    if (!overridden) {
+      if (unknownProvider) *unknownProvider = true;
+      selected.Spec = nullptr;
+      selected.ModelId = {};
+      return selected;
+    }
+    if (overridden != selected.Spec) {
+      selected.Spec = overridden;
+      selected.ModelId = overridden->DefaultModel;
+      selected.Settings.Profile = {};
+    }
   }
 
   if (modelOverride) selected.ModelId = SV(modelOverride);
@@ -252,7 +271,6 @@ struct OAuthCodeResult {
 
 static const u32 OAUTH_CALLBACK_WAIT_MS = 10 * 60 * 1000;
 
-// The caller owns the listener.
 struct OAuthBrowserFlow {
   StrView ProviderName;
   StrView Url;
@@ -284,7 +302,6 @@ static OAuthCodeResult AwaitOAuthCallback(InteractiveRuntime* rt, Arena* scratch
   OAuthCodeResult result = {OAuthCodeStatus::Failed, StrView{}, StrView{}};
   u64 deadline = MonotonicMillis() + OAUTH_CALLBACK_WAIT_MS;
   for (;;) {
-    // Rejected requests roll the arena back so stray connections cannot grow it.
     usize mark = scratch->Used;
     u64 now = MonotonicMillis();
     LoopbackRequest request;
@@ -314,7 +331,6 @@ static OAuthCodeResult AwaitOAuthCallback(InteractiveRuntime* rt, Arena* scratch
       ArenaRestore(scratch, mark);
       continue;
     }
-    // A stale tab from an earlier attempt must not end this one.
     if (callbackResult.Status == OAuthCallbackStatus::StateMismatch ||
         callbackResult.Status == OAuthCallbackStatus::MissingCode) {
       LoopbackRequest_Respond(
@@ -402,8 +418,6 @@ static OAuthCodeResult ReadPastedOAuthCode(InteractiveRuntime* rt, Arena* scratc
   }
 }
 
-// ChatGPT's redirect port is fixed; if unreachable, the code is in the address
-// bar.
 static OAuthCodeResult ReadPastedChatGptCode(InteractiveRuntime* rt, Arena* scratch,
                                              const OAuthPkce* pkce, StrView url,
                                              bool portBusy, const AppCommandUx* ux) {
@@ -517,6 +531,18 @@ static AppCommandHandlerResult RunOAuthLogin(InteractiveRuntime* rt,
     return AppCommandHandlerResult{AppCommandHandlerStatus::Failed,
                                    SVL("No provider is selected.")};
   if (spec->SignIn == ProviderSignIn::ChatGpt) return RunChatGptLogin(rt, spec, ux);
+  if (spec->SignIn == ProviderSignIn::ApiKey) {
+    Arena scratch = ArenaCreate((usize)1 << 20);
+    StrBuf title = StrBuf_Make(&scratch, spec->Name.Length + 24);
+    StrBuf_AppendCStr(&title, "Sign in to ");
+    StrBuf_Append(&title, spec->Name);
+    AppCommandHandlerResult entered = RuntimeEnterApiKey(
+        rt, spec->Id, StrBuf_View(&title), SVL("auth"), ux);
+    ArenaRelease(&scratch);
+    if (entered.Status == AppCommandHandlerStatus::Success)
+      AppAuth_Invalidate(rt->Auth);
+    return entered;
+  }
 
   Arena scratch = ArenaCreate((usize)16 << 20);
   OAuthPkce pkce = OAuthPkce_Create(&scratch);
@@ -605,7 +631,7 @@ struct RuntimeModelChoice {
   RuntimeChoiceStatus Status;
   Model Selected;
   StrView Message;
-  ModelRequestProfile Profile;
+  ModelRequestProfile Profile = {};
 };
 
 static RuntimeModelChoice ChooseModelForProvider(InteractiveRuntime* rt,

@@ -7,10 +7,8 @@ namespace {
 
 constexpr u32 HOOK_GATE_REASON_MAX_BYTES = 4096;
 
-// Output that cannot be read blocks.
 constexpr u32 HOOK_GATE_JSON_MAX_BYTES = 1u << 16;
 
-// One byte of headroom distinguishes clipped output from output that fit.
 constexpr u32 HOOK_GATE_CAPTURE_MAX_BYTES = HOOK_GATE_JSON_MAX_BYTES + 1u;
 
 StrView BoundedTrim(StrView value) {
@@ -49,7 +47,6 @@ struct HookGate {
 HookGate* HookGate_Create(Arena* arena, const HookConfig* config,
                           const HookSessionInfo* session, volatile i32* abort) {
   if (!arena || !config || !config->CommandCount) return nullptr;
-  // No PreToolUse command means no policy and no added cost.
   const HookCommand* probe = nullptr;
   if (!HookConfig_Select(config, HookEvent_Name(HookEvent::PreToolUse), StrView{}, &probe, 1))
     return nullptr;
@@ -90,7 +87,6 @@ void HookGate_Decide(Arena* arena, const ExecResult* result, AgentToolGateDecisi
     return;
   }
 
-  // Only a boolean `block` is a verdict; other JSON must not read as consent.
   if (result->Output.Length) {
     JsonValue* root = Json_Parse(arena, result->Output);
     JsonValue* blocked = Json_IsObject(root) ? Json_Get(root, "block") : nullptr;
@@ -98,7 +94,6 @@ void HookGate_Decide(Arena* arena, const ExecResult* result, AgentToolGateDecisi
       if (!blocked->Bool) return;
       out->Block = true;
       out->Reason = BoundedDup(arena, Json_GetStr(root, "reason"));
-      // pi reads terminate only alongside a block.
       out->Terminate = Json_GetBool(root, "terminate", false);
       return;
     }
@@ -140,7 +135,6 @@ void HookGate_BeforeTool(void* user, Arena* arena, StrView toolName, StrView too
   StrBuf payload = StrBuf_Make(&scratch, 1024);
   HookRunner_BuildPayload(&payload, HookEvent::PreToolUse, &session, &tool);
   if (payload.Length >= EXEC_INPUT_PIPE_BYTES) {
-    // Dropped whole: half a JSON object is not a JSON object.
     tool.InputJson = StrView{};
     tool.InputOmitted = true;
     StrBuf_Clear(&payload);
@@ -159,7 +153,6 @@ void HookGate_BeforeTool(void* user, Arena* arena, StrView toolName, StrView too
                                            commands[i]->TimeoutMs, gate->Abort, &captured,
                                            HOOK_GATE_CAPTURE_MAX_BYTES);
     HookGate_Decide(arena, &result, out);
-    // First block wins, matching pi's extension runner.
     if (out->Block) break;
   }
   ArenaRelease(&scratch);

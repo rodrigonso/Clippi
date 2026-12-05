@@ -8,6 +8,16 @@
 #include "app/tui_bridge.h"
 #include "tui/tui.h"
 
+#if defined(__SANITIZE_ADDRESS__)
+#include <sanitizer/asan_interface.h>
+#define TEST_ASAN_ENABLED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#include <sanitizer/asan_interface.h>
+#define TEST_ASAN_ENABLED 1
+#endif
+#endif
+
 namespace {
 
 bool g_displayDrainsOk;
@@ -56,9 +66,26 @@ void Feed(Tui* t, const char* s) {
 bool MemoryContains(const void* memory, usize size, StrView needle) {
   if (!needle.Length || size < needle.Length) return false;
   const byte* bytes = (const byte*)memory;
-  for (usize i = 0; i <= size - needle.Length; i++)
+  for (usize i = 0; i <= size - needle.Length; i++) {
+#if defined(TEST_ASAN_ENABLED)
+    if (__asan_region_is_poisoned((void*)(bytes + i), needle.Length)) continue;
+#endif
     if (memcmp(bytes + i, needle.Data, needle.Length) == 0) return true;
+  }
   return false;
+}
+
+bool ArenaClearedContains(const Arena* a, StrView needle) {
+  if (!a->Base || !a->Committed) return false;
+#if defined(TEST_ASAN_ENABLED)
+  usize tail = a->Committed > a->Used ? a->Committed - a->Used : 0;
+  if (tail) ASAN_UNPOISON_MEMORY_REGION(a->Base + a->Used, tail);
+#endif
+  bool found = MemoryContains(a->Base, a->Committed, needle);
+#if defined(TEST_ASAN_ENABLED)
+  if (tail) ASAN_POISON_MEMORY_REGION(a->Base + a->Used, tail);
+#endif
+  return found;
 }
 
 void DrainDisplay(Tui* t, u64 startMs = 1000) {
@@ -197,7 +224,6 @@ bool ScreenRowContains(const Tui* t, u16 row, const char* needle) {
 
 u16 ScrollbarColumn(const Tui* t) { return (u16)(t->Scr.Cols - 1); }
 
-// Context bar, one char per cell: '=' full, '>' half, '-' empty track.
 constexpr u16 kBarCells = 8;
 
 struct ContextBarCells {
@@ -392,10 +418,10 @@ StrView RepeatText(Arena* arena, StrView part, u32 count) {
   return StrView{data, length};
 }
 
-StrView LargeReadArgs(Arena* arena) {
+StrView LargeShellArgs(Arena* arena) {
   StrView padding = RepeatText(arena, SVL("x"), 320u << 10);
   StrBuf args = StrBuf_Make(arena, padding.Length + 64);
-  StrBuf_AppendCStr(&args, "{\"path\":\"owned.txt\",\"padding\":\"");
+  StrBuf_AppendCStr(&args, "{\"command\":\"owned.txt\",\"padding\":\"");
   StrBuf_Append(&args, padding);
   StrBuf_AppendCStr(&args, "\"}");
   return StrBuf_View(&args);
@@ -403,7 +429,7 @@ StrView LargeReadArgs(Arena* arena) {
 
 void TestToolPayloadOwnership(Arena* outer) {
   Arena input = ArenaCreate();
-  StrView args = LargeReadArgs(&input);
+  StrView args = LargeShellArgs(&input);
   StrView result = RepeatText(&input, SVL("line\n"), 65536);
   Tui t;
   InitHeadlessTui(&t, outer, false);
@@ -411,10 +437,10 @@ void TestToolPayloadOwnership(Arena* outer) {
   usize committed = t.SessionMem.Committed;
   for (u32 i = 0; i < 16; i++) {
     StrBuf id = StrBuf_Make(&input, 32);
-    StrBuf_AppendCStr(&id, "large-read-");
+    StrBuf_AppendCStr(&id, "large-shell-");
     StrBuf_AppendU64(&id, i);
     usize beforeQueue = t.SessionMem.Used;
-    Tui_ToolStarted(&t, StrBuf_View(&id), SVL("read"), args);
+    Tui_ToolStarted(&t, StrBuf_View(&id), SVL("shell"), args);
     Tui_ToolEnded(&t, StrBuf_View(&id), result, false);
     CHECK(t.SessionMem.Used == beforeQueue);
     CHECK_ALL(t.DisplayFirst != nullptr, t.DisplayLast != t.DisplayFirst);
@@ -424,7 +450,7 @@ void TestToolPayloadOwnership(Arena* outer) {
     ToolEntry& tool = t.Model.Entries.Data[i].Tool;
     CHECK_ALL(tool.Done, !tool.Error,
               StrView_Eq(StrBuf_View(&tool.View.Detail), SVL("owned.txt")),
-              StrView_Eq(StrBuf_View(&tool.View.Outcome), SVL("65536 lines")),
+              StrView_Eq(StrBuf_View(&tool.View.Outcome), SVL("exit 0 \xc2\xb7 65536 lines")),
               StrView_Eq(StrBuf_View(&tool.Preview), StrView{result.Data, 1500}));
   }
   CHECK_ALL(t.SessionMem.Used <= baseline + (128u << 10),
@@ -451,13 +477,13 @@ void TestDisplayBatchOwnership(Arena* outer) {
   CHECK(DisplayStorageIdle(&t));
   CHECK(Tui_ClearSession(&t));
 
-  StrView args = LargeReadArgs(&input);
+  StrView args = LargeShellArgs(&input);
   StrView body = RepeatText(&input, SVL("stream \xc3\xa9 "), 128);
   auto enqueue = [&](u32 number) {
     StrBuf id = StrBuf_Make(&input, 32);
     StrBuf_AppendCStr(&id, "continuous-");
     StrBuf_AppendU64(&id, number);
-    Tui_ToolStarted(&t, StrBuf_View(&id), SVL("read"), args);
+    Tui_ToolStarted(&t, StrBuf_View(&id), SVL("shell"), args);
     Tui_ToolEnded(&t, StrBuf_View(&id), SVL("one line"), false);
     Tui_AppendAssistantText(&t, body);
     Tui_AssistantMessageEnded(&t, StopReason::Stop, Usage{}, {});
@@ -475,7 +501,7 @@ void TestDisplayBatchOwnership(Arena* outer) {
     }
     CHECK_ALL(t.Model.Entries.Count == targetEntries,
               t.State == TuiState::Tool,
-              StrView_Eq(t.StateTool.Text, SVL("read")));
+              StrView_Eq(t.StateTool.Text, SVL("shell")));
     usize used = 0;
     usize committed = 0;
     for (const TuiDisplayBatch* batch = t.DisplayFirst; batch; batch = batch->Next) {
@@ -489,8 +515,15 @@ void TestDisplayBatchOwnership(Arena* outer) {
       Arena* spare = &t.DisplaySpare->Mem;
       CHECK_ALL(spare->Used <= (64u << 10), spare->Committed <= (64u << 10),
                 !t.DisplaySpare->Next, !t.DisplaySpare->Count);
-      memset(spare->Base + spare->Used, 0xa5, spare->Committed - spare->Used);
-      CHECK(StrView_Eq(t.StateTool.Text, SVL("read")));
+      usize tail = spare->Committed - spare->Used;
+#if defined(TEST_ASAN_ENABLED)
+      if (tail) ASAN_UNPOISON_MEMORY_REGION(spare->Base + spare->Used, tail);
+#endif
+      memset(spare->Base + spare->Used, 0xa5, tail);
+#if defined(TEST_ASAN_ENABLED)
+      if (tail) ASAN_POISON_MEMORY_REGION(spare->Base + spare->Used, tail);
+#endif
+      CHECK(StrView_Eq(t.StateTool.Text, SVL("shell")));
     }
     enqueue(turn + 2);
   }
@@ -725,7 +758,7 @@ void TestTransientStatusOwnership(Arena* outer) {
 
 void TestHydrationPayloadOwnership(Arena* outer) {
   Arena input = ArenaCreate();
-  StrView args = LargeReadArgs(&input);
+  StrView args = LargeShellArgs(&input);
   StrView resultPart = RepeatText(&input, SVL("line\n"), 40000);
   StrView userPart = RepeatText(&input, SVL("user "), 14000);
   for (u32 multipart = 0; multipart < 2; multipart++) {
@@ -749,9 +782,9 @@ void TestHydrationPayloadOwnership(Arena* outer) {
       StrBuf_AppendCStr(&id, "hydrated-");
       StrBuf_AppendU64(&id, i);
       Message call = Message_AssistantEmpty(&input);
-      Array_Push(&call.Content, Content_ToolCall(StrBuf_View(&id), SVL("read"), args));
+      Array_Push(&call.Content, Content_ToolCall(StrBuf_View(&id), SVL("shell"), args));
       Array_Push(&messages, call);
-      Message result = Message_ToolResult(&input, StrBuf_View(&id), SVL("read"),
+      Message result = Message_ToolResult(&input, StrBuf_View(&id), SVL("shell"),
                                          resultPart, false);
       Array_Push(&result.Content, Content_Text(resultPart));
       Array_Push(&messages, result);
@@ -767,7 +800,7 @@ void TestHydrationPayloadOwnership(Arena* outer) {
       ToolEntry& tool = t.Model.Entries.Data[i].Tool;
       CHECK_ALL(t.Model.Entries.Data[i].Kind == EntryKind::Tool, tool.Done, !tool.Error,
                 StrView_Eq(StrBuf_View(&tool.View.Detail), SVL("owned.txt")),
-                StrView_Eq(StrBuf_View(&tool.View.Outcome), SVL("80001 lines")),
+                StrView_Eq(StrBuf_View(&tool.View.Outcome), SVL("exit 0 \xc2\xb7 80001 lines")),
                 StrView_Eq(StrBuf_View(&tool.Preview), StrView{resultPart.Data, 1500}));
     }
     usize rowStorage = (usize)2 * t.Model.Lines.Capacity * sizeof(SpanLine);
@@ -823,7 +856,6 @@ void TestTranscriptAppend(Arena* outer) {
   }
   CHECK(hashes[0] == hashes[1]);
 
-  // TestTui's frame is near the stack limit, so further fixtures live in the arena.
   Tui* whole = ArenaPushStruct(&input, Tui);
   InitHeadlessTui(whole, outer, true);
   Tui_ReplaceTranscript(whole, messages.Data, messages.Count);
@@ -1075,7 +1107,7 @@ static void TestSecretText() {
   CHECK_ALL(StrView_Eq(entered, secret), t.QCount == 0,
             t.ModalResult == TuiModalResult::None,
             LineEdit_Empty(&t.ModalEdit),
-            !MemoryContains(t.ModalMem.Base, t.ModalMem.Committed, secret),
+            !ArenaClearedContains(&t.ModalMem, secret),
             !MemoryContains(t.SessionMem.Base, t.SessionMem.Used, secret),
             StrView_Eq(LineEdit_Text(&t.Edit), SVL("draft")));
   ArenaResetSecure(&resultArena);
@@ -1088,7 +1120,7 @@ static void TestSecretText() {
     Feed(&t, key);
     CHECK_ALL(t.ModalResult == TuiModalResult::Cancelled,
               LineEdit_Empty(&t.ModalEdit),
-              !MemoryContains(t.ModalMem.Base, t.ModalMem.Committed, secret),
+              !ArenaClearedContains(&t.ModalMem, secret),
               t.QCount == 0, t.ClipboardRaw.Length == 0);
   }
 
@@ -1116,13 +1148,13 @@ static void TestSecretText() {
   Feed(&t, secret.Data);
   CHECK(Tui_ClearSession(&t));
   CHECK_ALL(LineEdit_Empty(&t.ModalEdit),
-            !MemoryContains(t.ModalMem.Base, t.ModalMem.Committed, secret));
+            !ArenaClearedContains(&t.ModalMem, secret));
   CHECK(Tui_BeginTextEntry(&t, SVL("Key"), SVL("Paste"), {},
                            SVL("Commands"), TextInputMode::Secret));
   Feed(&t, secret.Data);
   Feed(&t, "\x04");
   CHECK_ALL(t.Quit, t.ModalResult == TuiModalResult::Cancelled,
-            !MemoryContains(t.ModalMem.Base, t.ModalMem.Committed, secret));
+            !ArenaClearedContains(&t.ModalMem, secret));
   Tui_Stop(&t);
   ArenaReleaseSecure(&resultArena);
   ArenaRelease(&arena);
@@ -1195,7 +1227,6 @@ void TestTui() {
   Tui t;
   Tui_InitModel(&t, &a, o);
 
-  // Golden frame hashes: re-capture from FrameHash() only for an intentional visual change.
   {
     Arena af = ArenaCreate();
     TuiCommandSpec commands[] = {
@@ -1334,12 +1365,12 @@ void TestTui() {
     CHECK(FrameHash(&ot) == 10216703255224257733ull);
 
     CHECK_ALL(ScreenContains(&ot, "debug"),
-              ScreenContains(&ot, "58.8"),     // 1e7 / 17000us, in tenths
+              ScreenContains(&ot, "58.8"),
               ScreenContains(&ot, "17.0ms"),
               ScreenContains(&ot, "18.0ms"),
               ScreenContains(&ot, "5.0GiB"),
               ScreenContains(&ot, "612.0ms"),
-              ScreenContains(&ot, "43.0"),     // 362 output tokens over 8.4s
+              ScreenContains(&ot, "43.0"),
               ScreenContains(&ot, "grep"),
               ScreenContains(&ot, "214.0ms"));
 
@@ -1499,22 +1530,14 @@ void TestTui() {
   ev.Tool.CallId = SVL("shell-1");
   ev.Tool.Result = tr;
   TuiBridge_HarnessEvent(&t, &ev);
-  // The tool result is not billed yet: 16 bytes at 4/token plus 4.
   CHECK(t.ContextTokens == 19 + 8);
 
   ev = {};
   ev.Kind = AgentHarnessEventKind::TransientTurnEnd;
-  ev.Turn.Kind = AgentTurnKind::Compaction;
-  ev.Turn.Outcome = AgentTurnOutcome::Failed;
-  TuiBridge_HarnessEvent(&t, &ev);
-  CHECK(t.ContextTokens == 27);
   ev.Turn.Kind = AgentTurnKind::Run;
   ev.Turn.Outcome = AgentTurnOutcome::Succeeded;
   TuiBridge_HarnessEvent(&t, &ev);
   CHECK(t.ContextTokens == 27);
-  ev.Turn.Kind = AgentTurnKind::Compaction;
-  TuiBridge_HarnessEvent(&t, &ev);
-  CHECK(t.ContextTokens == 0);
 
   ev = {};
   ev.Kind = AgentHarnessEventKind::TransientAgentEnd;
@@ -3000,9 +3023,9 @@ void TestTui() {
     ClipboardCapture capture = {};
     capture.Bytes = StrBuf_Make(&as, 64);
     auto captureWrite = [](void* user, const char* data, u32 n) {
-      ClipboardCapture* capture = (ClipboardCapture*)user;
-      StrBuf_Append(&capture->Bytes, StrView{data, n});
-      capture->Writes++;
+      ClipboardCapture* cap = (ClipboardCapture*)user;
+      StrBuf_Append(&cap->Bytes, StrView{data, n});
+      cap->Writes++;
     };
     CHECK(Tui_TestDrainShutdown(&ts, captureWrite, &capture));
     CHECK_ALL(capture.Writes == 1,
@@ -3269,7 +3292,6 @@ void TestTui() {
     Tui tb;
     Tui_InitModel(&tb, &ab, ob);
     const u16 statusY = 11;
-    // Composes first: CHECK_ALL's arguments are evaluated in no fixed order.
     auto barAt = [&](u16 cols) {
       Tui_ComposeFrame(&tb, cols, 12);
       ContextBarCells cells = {};
@@ -3302,7 +3324,6 @@ void TestTui() {
     bar = barAt(80);
     CHECK_ALL(strcmp(bar.Shape, "========") == 0, bar.FillFg == 196);
 
-    // "auto · m" is 8 cells, the bar segment 14, usage 17, and effort 8.
     tb.Use.Input = 2048;
     tb.Use.Output = 1024;
     Tui_ComposeFrame(&tb, 80, 12);

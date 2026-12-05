@@ -44,23 +44,9 @@ AppCommandHandlerResult SetMemory(InteractiveRuntime* rt, bool enabled) {
   return Succeeded(StrBuf_View(&message));
 }
 
-AppCommandHandlerResult Lint(InteractiveRuntime* rt, const WikiLocation* location) {
-  Arena* arena = &rt->CommandMem;
-  Wiki wiki = {};
-  Wiki_Scan(arena, location->Pages, &wiki);
-  Array<WikiIssue> issues = Array_Make<WikiIssue>(arena, 16);
-  Wiki_Lint(arena, &wiki, &issues);
-  if (!issues.Count) return Succeeded(SVL("The memory wiki has no lint findings."));
-  StrBuf message = StrBuf_Make(arena, 1024);
-  StrBuf_AppendCStr(&message, "Memory wiki lint:\n");
-  Wiki_AppendIssues(&message, &issues);
-  StrBuf_AppendCStr(&message, "Run /dream to have them fixed.");
-  return Succeeded(StrBuf_View(&message));
-}
-
 AppCommandHandlerResult Restore(InteractiveRuntime* rt, const WikiLocation* location) {
   if (!rt->Harness || rt->Harness->Running)
-    return Failed(SVL("The wiki can only be restored while the agent is idle."));
+    return Failed(SVL("Memory can only be restored while the agent is idle."));
   u32 pages = 0;
   StrView snapshot = {};
   switch (Dream_RestoreLatestSnapshot(&rt->CommandMem, location, &pages, &snapshot)) {
@@ -78,7 +64,7 @@ AppCommandHandlerResult Restore(InteractiveRuntime* rt, const WikiLocation* loca
   StrBuf message = StrBuf_Make(&rt->CommandMem, 160);
   StrBuf_AppendCStr(&message, "Restored ");
   StrBuf_AppendU64(&message, pages);
-  StrBuf_AppendCStr(&message, pages == 1 ? " page from snapshot " : " pages from snapshot ");
+  StrBuf_AppendCStr(&message, pages == 1 ? " file from snapshot " : " files from snapshot ");
   StrBuf_Append(&message, snapshot);
   StrBuf_AppendChar(&message, '.');
   if (!rebuilt) StrBuf_AppendCStr(&message, " Run /reload to refresh the prompt.");
@@ -87,11 +73,8 @@ AppCommandHandlerResult Restore(InteractiveRuntime* rt, const WikiLocation* loca
 
 AppCommandHandlerResult Status(InteractiveRuntime* rt, const WikiLocation* location) {
   Arena* arena = &rt->CommandMem;
-  Wiki wiki = {};
-  Wiki_Scan(arena, location->Pages, &wiki);
-  Array<WikiIssue> issues = Array_Make<WikiIssue>(arena, 16);
-  Wiki_Lint(arena, &wiki, &issues);
-  u32 errors = Wiki_ErrorCount(&issues);
+  MemoryStats stats = {};
+  Wiki_CountPages(arena, location->Pages, &stats);
   DreamStatus dream = {};
   Dream_ReadStatus(arena, location, &dream);
 
@@ -102,26 +85,21 @@ AppCommandHandlerResult Status(InteractiveRuntime* rt, const WikiLocation* locat
                                                  : "off for this run");
   StrBuf_AppendCStr(&message, "\nRepository: ");
   StrBuf_Append(&message, location->Repository);
-  StrBuf_AppendCStr(&message, "\nWiki: ");
+  StrBuf_AppendCStr(&message, "\nDirectory: ");
   StrBuf_Append(&message, location->Pages);
-  StrBuf_AppendCStr(&message, "\nPages: ");
-  StrBuf_AppendU64(&message, wiki.Pages.Count);
+  StrBuf_AppendCStr(&message, "\nFiles: ");
+  StrBuf_AppendU64(&message, stats.FileCount);
   StrBuf_AppendCStr(&message, " (");
-  StrBuf_AppendU64(&message, wiki.TotalBytes);
-  StrBuf_AppendCStr(&message, " of ");
-  StrBuf_AppendU64(&message, WIKI_TOTAL_MAX_BYTES);
-  StrBuf_AppendCStr(&message, " bytes); pinned ");
-  StrBuf_AppendU64(&message, wiki.PinnedPages);
-  StrBuf_AppendCStr(&message, " (");
-  StrBuf_AppendU64(&message, wiki.PinnedBytes);
-  StrBuf_AppendCStr(&message, " of ");
-  StrBuf_AppendU64(&message, WIKI_PINNED_MAX_BYTES);
-  StrBuf_AppendCStr(&message, " bytes)\nLint: ");
-  StrBuf_AppendU64(&message, errors);
-  StrBuf_AppendCStr(&message, errors == 1 ? " error, " : " errors, ");
-  StrBuf_AppendU64(&message, issues.Count - errors);
-  StrBuf_AppendCStr(&message, issues.Count - errors == 1 ? " warning" : " warnings");
-  if (issues.Count) StrBuf_AppendCStr(&message, " (/memory lint)");
+  StrBuf_AppendU64(&message, stats.TotalBytes);
+  StrBuf_AppendCStr(&message, " bytes); INDEX.md ");
+  if (stats.HasIndex) {
+    StrBuf_AppendU64(&message, stats.IndexBytes);
+    StrBuf_AppendCStr(&message, " of ");
+    StrBuf_AppendU64(&message, MEMORY_INDEX_MAX_BYTES);
+    StrBuf_AppendCStr(&message, " bytes");
+  } else {
+    StrBuf_AppendCStr(&message, "not created yet");
+  }
   StrBuf_AppendCStr(&message, "\nDreaming: ");
   if (dream.Running) {
     StrBuf_AppendCStr(&message, "running now (/dream watch)");
@@ -133,22 +111,19 @@ AppCommandHandlerResult Status(InteractiveRuntime* rt, const WikiLocation* locat
                                                           : SVL("unknown"));
     StrBuf_AppendCStr(&message, ", ");
     StrBuf_AppendU64(&message, dream.LastDream.PagesChanged);
-    StrBuf_AppendCStr(&message, dream.LastDream.PagesChanged == 1 ? " page changed"
-                                                                  : " pages changed");
+    StrBuf_AppendCStr(&message, dream.LastDream.PagesChanged == 1 ? " file changed"
+                                                                  : " files changed");
   } else {
     StrBuf_AppendCStr(&message, "never (/dream)");
   }
   StrBuf_AppendCStr(&message, "\nSessions since the last dream: ");
   StrBuf_AppendU64(&message, dream.PendingSessions);
-  StrBuf_AppendCStr(&message, "\nNotes waiting for a dream: ");
-  StrBuf_AppendU64(&message, dream.PendingNotes);
   StrBuf_AppendCStr(&message, "\nSnapshots: ");
   StrBuf_AppendU64(&message, dream.Snapshots);
   if (dream.Snapshots) StrBuf_AppendCStr(&message, " (/memory restore)");
   return Succeeded(StrBuf_View(&message));
 }
 
-// Empty on success, otherwise why it could not start.
 StrView StartDream(InteractiveRuntime* rt) {
   if (!rt->Memory || !rt->MemoryEnabled) return SVL("Memory is off; run /memory on first.");
   if (!Dream_SpawnBackground(&rt->CommandMem, rt->WorkingDirectory))
@@ -250,7 +225,6 @@ AppCommandHandlerResult Watch(InteractiveRuntime* rt, const AppCommandUx* ux,
     if (error.Length) return Failed(error);
   }
 
-  // A private reader, so polling leaves nothing behind in the live store.
   JsonlRepository reader = {};
   JsonlRepository_Init(&reader, rt->JsonlSessions->Root);
   Arena scratch = ArenaCreate();
@@ -319,7 +293,6 @@ AppCommandHandlerResult HandleMemoryCommand(void* user, const AppCommandUx*,
   if (!CurrentWiki(rt, &rt->CommandMem, &location))
     return Failed(SVL("The memory wiki could not be located."));
   if (!arguments.Length) return Status(rt, &location);
-  if (StrView_Eq(arguments, SVL("lint"))) return Lint(rt, &location);
   if (StrView_Eq(arguments, SVL("restore"))) return Restore(rt, &location);
   return Failed(AppCommand_Usage(AppCommandKind::Memory));
 }

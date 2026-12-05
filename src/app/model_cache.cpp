@@ -58,7 +58,6 @@ u32 PositiveU32(const JsonValue* value) {
   return (u32)number;
 }
 
-// Unknown effort names are skipped so newer caches still apply.
 bool ReadEntry(const JsonValue* entry, Model* model) {
   model->ContextWindow = PositiveU32(Json_Get(entry, "contextWindow"));
   JsonValue* options = Json_Get(entry, "contextWindowOptions");
@@ -101,7 +100,6 @@ bool ModelCache_Save(StrView agentDirectory, StrView providerId,
     WriteModel(&json, &models[i]);
   }
   StrBuf_AppendCStr(&json, "]}");
-  // ConfigFile_WriteAtomic creates only the immediate parent directory.
   bool saved =
       File_MakeDir(&scratch, agentDirectory) &&
       ConfigFile_WriteAtomic(&scratch,

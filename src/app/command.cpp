@@ -32,9 +32,6 @@ const AppCommandSpec kCommands[] = {
     {AppCommandKind::Fork, SVL("fork"), {},
      SVL("Fork the current or selected entry"), SVL("Usage: /fork [entry-id]"),
      AppCommandArgumentPolicy::Optional},
-    {AppCommandKind::Compact, SVL("compact"), {},
-     SVL("Compact the current branch"), SVL("Usage: /compact [instructions]"),
-     AppCommandArgumentPolicy::Optional},
     {AppCommandKind::Trust, SVL("trust"), {},
      SVL("Change saved project trust"), SVL("Usage: /trust"),
      AppCommandArgumentPolicy::None},
@@ -47,7 +44,7 @@ const AppCommandSpec kCommands[] = {
      AppCommandArgumentPolicy::None},
     {AppCommandKind::Memory, SVL("memory"), {},
      SVL("Show, lint, restore, or turn the memory wiki on and off"),
-     SVL("Usage: /memory [lint|on|off|restore]"),
+     SVL("Usage: /memory [on|off|restore]"),
      AppCommandArgumentPolicy::Optional},
     {AppCommandKind::Dream, SVL("dream"), {},
      SVL("Consolidate the memory wiki in the background, or watch it happen"),
@@ -236,7 +233,6 @@ AppCommandDispatchResult AppCommand_Dispatch(StrView input, const AppCommandHand
         case AppCommandKind::Tree: fn = handlers->Tree; break;
         case AppCommandKind::Checkout: fn = handlers->Checkout; break;
         case AppCommandKind::Fork: fn = handlers->Fork; break;
-        case AppCommandKind::Compact: fn = handlers->Compact; break;
         case AppCommandKind::Trust: fn = handlers->Trust; break;
         case AppCommandKind::Permissions: fn = handlers->Permissions; break;
         case AppCommandKind::Reload: fn = handlers->Reload; break;

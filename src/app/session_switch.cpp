@@ -137,7 +137,6 @@ bool RuntimeRestorePreviousSession(
   open.Writable = true;
   SessionResult restored =
       rt->Sessions->Open(rt->Sessions->Ctx, &scratch, &open, &log, &info);
-  // A session with no user message was never written; start a fresh one.
   bool created = restored.Status == SessionStatus::NotFound;
   if (created) {
     SessionCreateOptions create = {};
@@ -150,7 +149,6 @@ bool RuntimeRestorePreviousSession(
     restored = AgentHarness_Init(rt->Harness, log, config);
   }
   bool ok = SessionResult_IsOk(restored) && RuntimeRestartWatch(rt, ux);
-  // Extensions still name the discarded session; the replacement has a new ID.
   if (ok && created) RuntimeAnnounceSession(rt, info.ProjectKey, info.SessionId);
   ArenaRelease(&scratch);
   return ok;
@@ -264,7 +262,6 @@ SessionResult RuntimeSwitchToLog(InteractiveRuntime* rt,
   }
   config.WorkingDirectory =
       StrView_Dup(rt->Mem, targetInfo->WorkingDirectory);
-  // The engine's atomic mode is authoritative: the TUI cycles it off-thread.
   config.PermissionMode = AgentHarness_GetPermissionMode(rt->Harness);
   config.PermissionReviewer = PermissionReviewer_ForProvider(
       rt->Mem, rt->AgentDirectory, targetSpec,
@@ -494,11 +491,9 @@ Array<StrView> SessionDetailLines(Arena* arena,
   StrBuf_AppendCStr(&messages, " tool)");
   AddDetail(&lines, arena, "Messages   ", StrBuf_View(&messages));
 
-  StrBuf counts = StrBuf_Make(arena, 96);
+  StrBuf counts = StrBuf_Make(arena, 64);
   StrBuf_AppendU64(&counts, info->ToolCallCount);
-  StrBuf_AppendCStr(&counts, " tool calls, ");
-  StrBuf_AppendU64(&counts, info->CompactionCount);
-  StrBuf_AppendCStr(&counts, " compactions");
+  StrBuf_AppendCStr(&counts, " tool calls");
   AddDetail(&lines, arena, "Counts     ", StrBuf_View(&counts));
 
   StrBuf tokens = StrBuf_Make(arena, 128);

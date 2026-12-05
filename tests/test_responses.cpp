@@ -430,7 +430,6 @@ void TestStreamEdgeCases() {
         &state,
         SVL("data: {\"type\":\"response.completed\",\"response\":{}}\n\n"));
     ResponsesParse_Finish(&state);
-    // 500 JSON event trees in `arena` would exceed 200 KiB; EventMem keeps `arena` bounded.
     CHECK_ALL(ResponsesParse_SawTerminal(&state), after - before < 32768,
               message.Content.Count == 1,
               message.Content.Data[0].Text.Length == 500);
@@ -565,6 +564,23 @@ void TestModelsCatalog() {
   CHECK(!Responses_ParseModelsResponse(&arena, &endpoint,
                                        SVL("{\"data\":[{}]}"), &bad));
   CHECK(bad.Error.Length != 0);
+
+  ResponsesEndpoint openaiEndpoint = {};
+  openaiEndpoint.Id = SVL("openai");
+  openaiEndpoint.BaseUrl = SVL("https://api.openai.com/v1");
+  openaiEndpoint.Dialect = ResponsesDialect::OpenAI;
+  ProviderModelList openaiList = {};
+  CHECK(Responses_ParseModelsResponse(
+      &arena, &openaiEndpoint,
+      SVL("{\"object\":\"list\",\"data\":["
+          "{\"id\":\"gpt-6.1-sol\",\"object\":\"model\",\"owned_by\":\"openai\"},"
+          "{\"id\":\"gpt-6-luna\",\"object\":\"model\",\"owned_by\":\"openai\"}"
+          "]}"),
+      &openaiList));
+  CHECK_ALL(openaiList.Status == ProviderModelListStatus::Success,
+            openaiList.Count == 2,
+            StrView_EqCStr(openaiList.Models[0].Id, "gpt-6.1-sol"),
+            StrView_EqCStr(openaiList.Models[1].Id, "gpt-6-luna"));
   ArenaRelease(&arena);
 }
 

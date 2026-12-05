@@ -20,8 +20,6 @@ bool BridgeRequestCancel(void* user) {
   return SessionResult_IsOk(AgentHarness_RequestCancel(harness));
 }
 
-// Lock-free atomic read: StateLock here would nest under the TUI lock
-// during a clear. Advisory; the caller re-checks under its own lock.
 bool BridgeIsBusy(void* user) {
   AgentHarness* harness = (AgentHarness*)user;
   return harness && Atomic_LoadI32(&harness->Running) != 0;
@@ -72,17 +70,15 @@ void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev) {
       if (ev->Stream.Kind == StreamEventKind::TextDelta)
         Tui_AppendAssistantText(t, ev->Stream.Delta);
       break;
-    // The durable record, not a transient end, completes an assistant turn.
     case AgentHarnessEventKind::DurableRecord: {
       if (ev->Record->Kind != SessionRecordKind::Message) break;
       const Message* message = &ev->Record->MessageEntry.Value;
       if (message->Kind != Role::Assistant) break;
-      // Reported usage covers the whole prompt, so it replaces the total.
-      u32 reported = AgentCompaction_UsageTokens(&message->Use);
+      u32 reported = AgentContext_UsageTokens(&message->Use);
       if (reported)
         Tui_SetContextTokens(t, reported);
       else
-        Tui_AddContextTokens(t, AgentCompaction_EstimateMessageTokens(message));
+        Tui_AddContextTokens(t, AgentContext_EstimateMessageTokens(message));
       Tui_AssistantMessageEnded(t, message->Stop, message->Use,
                                 message->ErrorMessage);
       break;
@@ -98,15 +94,12 @@ void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev) {
       result.Kind = Role::ToolResult;
       result.Content = ev->Tool.Result.Content;
       result.ToolName = ev->Tool.Name;
-      Tui_AddContextTokens(t, AgentCompaction_EstimateMessageTokens(&result));
+      Tui_AddContextTokens(t, AgentContext_EstimateMessageTokens(&result));
       Tui_ToolEnded(t, ev->Tool.CallId, FirstText(ev->Tool.Result),
                     ev->Tool.IsError);
       break;
     }
     case AgentHarnessEventKind::TransientTurnEnd:
-      if (ev->Turn.Kind == AgentTurnKind::Compaction &&
-          ev->Turn.Outcome == AgentTurnOutcome::Succeeded)
-        Tui_SetContextTokens(t, 0);
       break;
     case AgentHarnessEventKind::TransientAgentEnd:
       Tui_TurnEnded(t);

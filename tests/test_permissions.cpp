@@ -129,7 +129,6 @@ bool OversizedGrantKey(void*, Arena* arena, const ToolArgs*, const ToolPermissio
   return true;
 }
 
-// Byte 1983 starts a three-byte character that straddles the clip point.
 bool LongAction(void*, Arena* arena, const ToolArgs*, const ToolPermissionScope*,
                 ToolPermissionInfo* out, StrBuf*) {
   *out = {};

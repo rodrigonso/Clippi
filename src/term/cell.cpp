@@ -29,7 +29,6 @@ u8 Color_NearestXterm256(u8 r, u8 g, u8 b) {
   u32 cubeDistance =
       Distance2(r, g, b, CUBE_LEVELS[ri], CUBE_LEVELS[gi], CUBE_LEVELS[bi]);
 
-  // Grey ramp 232..255 runs from 8 to 238 in steps of 10.
   u32 average = ((u32)r + g + b) / 3;
   u32 step = average < 8 ? 0 : (average - 8 + 5) / 10;
   if (step > 23) step = 23;
@@ -62,7 +61,6 @@ u32 Utf8Decode(StrView s, u32* i) {
   if (*i >= s.Length) return 0;
   const u8* p = (const u8*)s.Data + *i;
   u32 length = StrView_Utf8SequenceLength(s, *i);
-  // Only the offending byte is consumed, so an ESC can never hide inside a "continuation".
   if (!length) {
     *i += 1;
     return 0xFFFD;
