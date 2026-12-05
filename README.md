@@ -19,13 +19,14 @@ streaming peaks around **12 MB RSS**.
 
 - **Single native binary** — no runtime, package manager, or helper tools.
 - **Freehand toolset** — `shell` (PowerShell on Windows, `/bin/bash -lc` on
-  macOS/Linux) and `ask_user`, executed in parallel per turn.
+  macOS/Linux), `persistent_shell` (long-lived piped sessions), and `ask_user`,
+  executed in parallel per turn.
 - **Self-editable context** — per-turn `[meter]` footer plus an editable
   `context.json` for pruning turns or attaching images on demand.
 - **OS shell sandboxing** — Seatbelt (`sandbox-exec`) on macOS, restricted
   tokens + hardened Job Objects on Windows, Landlock + `no_new_privs` on Linux
   (`--permission-mode yolo` bypasses).
-- **Providers** — OpenRouter and ChatGPT via OpenAI's Responses API.
+- **Providers** — OpenRouter, OpenAI, and ChatGPT via OpenAI's Responses API.
 - **Durable sessions** — branchable JSONL logs with resume and fork.
 - **Full-screen TUI & headless JSON mode** — plus `AGENTS.md`, Agent Skills,
   prompt templates, lifecycle hooks, and plain-Markdown per-repo memory (`/dream`).

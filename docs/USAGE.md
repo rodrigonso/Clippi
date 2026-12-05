@@ -4,8 +4,9 @@
 
 ```sh
 clippi                                      # TUI (falls back to plain text off-TTY)
-clippi -p "summarize README.md"             # single prompt
-clippi -m z-ai/glm-4.6 -p "explain main"    # model override
+clippi -p "summarize README.md"             # single prompt (-p @FILE or -p - for stdin)
+clippi --provider openai -m gpt-6.1-sol -p "explain main" # provider / model override
+clippi --effort high -p "refactor parser"   # reasoning effort (none|minimal|low|medium|high|xhigh|default)
 clippi --permission-mode ask -p "review"    # ask | auto | yolo
 clippi --mode json -p "list TODOs"          # NDJSON events (requires -p)
 clippi --continue | --resume SESSION_ID     # resume latest or exact session

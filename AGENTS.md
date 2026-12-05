@@ -83,8 +83,9 @@ session switch.
 
 Prompt prose lives in `prompts/*.md`, embedded at build time as
 `PROMPT_<STEM>` (`prompts/prompt_text.h`); code fills in `{{placeholders}}`.
-The agent exposes only `shell` (PowerShell on Windows, `/bin/bash -lc` on macOS)
-and `ask_user`, keeping the system prompt short and unconstrained.
+The agent exposes `shell` (PowerShell on Windows, `/bin/bash -lc` on
+macOS/Linux), `persistent_shell` (piped cross-turn sessions), and `ask_user`,
+keeping the system prompt short and unconstrained.
 
 `FreehandContextExtension` (`src/app/freehand_context.{h,cpp}`) appends a
 per-turn `[meter]` usage footer to the last tool result of each turn and
@@ -94,10 +95,10 @@ caching when left unmodified.
 
 Shell execution (`src/tools/exec.cpp`) supports OS-level sandboxing via
 `ExecSandbox`: Seatbelt (`sandbox-exec` SBPL) on macOS restricting writes to
-`WritableRoots`, denying sensitive credential reads, and gating network; and
-hardened Job Objects (`UI_RESTRICTIONS` + `ACTIVE_PROCESS` +
-`KILL_ON_JOB_CLOSE`) with `CreateRestrictedToken` on Windows (`--permission-mode
-yolo` bypasses the sandbox).
+`WritableRoots`, denying sensitive credential reads, and gating network;
+Landlock + `no_new_privs` on Linux; and hardened Job Objects (`UI_RESTRICTIONS`
++ `ACTIVE_PROCESS` + `KILL_ON_JOB_CLOSE`) with `CreateRestrictedToken` on
+Windows (`--permission-mode yolo` bypasses the sandbox).
 
 The provider layer speaks OpenAI's Responses API (`src/llm/responses*`). A
 provider is a row in `src/app/provider_registry.cpp` pairing a `ProviderSpec`

@@ -27,16 +27,18 @@ Project prompt overrides, skills, and templates require trust
 
 ## Providers
 
-Both use OpenAI's Responses API (`POST <base>/responses`, `store: false`,
+All use OpenAI's Responses API (`POST <base>/responses`, `store: false`,
 encrypted reasoning replay):
 
 | Provider | Default base URL | Key / URL env | Default model |
 | --- | --- | --- | --- |
 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` | `openrouter/auto` |
+| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | `gpt-6.1-sol` |
 | `openai-codex` | `https://chatgpt.com/backend-api` | sign-in only, `OPENAI_CODEX_BASE_URL` | `gpt-6.1-sol` |
 
-Run `/auth` for OAuth PKCE (or set `OPENROUTER_API_KEY`), `/model` to select
-from the live catalog, and `--logout <provider>` to clear stored credentials.
+Run `/auth` for OAuth PKCE / API keys (or set `OPENROUTER_API_KEY` /
+`OPENAI_API_KEY`), `/model` to select from the live catalog, and
+`--logout <provider>` to clear stored credentials.
 
 ## Retries and turn limit
 

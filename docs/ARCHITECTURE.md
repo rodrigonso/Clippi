@@ -13,7 +13,7 @@ src/
   llm/      model types, OpenAI Responses builder + SSE parser, retry policy
   net/      libcurl streaming/fetch HTTP client, OAuth loopback server
   auth/     auth.json store, OAuth PKCE (OpenRouter & ChatGPT)
-  tools/    shell, ask_user, process exec + OS sandbox, fs/glob/truncate
+  tools/    shell, persistent_shell, ask_user, process exec + OS sandbox, fs/glob/truncate
   term/     raw terminal (Win32/POSIX), keys, cells, screen diff, sanitizer
   ui/       immediate-mode arena layout/canvas/widgets/LineEdit
   tui/      LineModel, incremental Markdown, StreamReveal, modals, TUI
@@ -27,7 +27,7 @@ tests/      offline-by-default test runner (tests/suites.txt)
 - **No C++ standard library, exceptions, or RTTI.** All allocations come from
   bump `Arena`s; `FFI(cond)` traps invariant violations. CLI links static
   libcurl (Schannel on Windows, SecureTransport on macOS, OpenSSL on Linux).
-- **Freehand harness:** exposes only `shell` and `ask_user`.
+- **Freehand harness:** exposes `shell`, `persistent_shell`, and `ask_user`.
   `FreehandContextExtension` appends a `[meter]` footer to each turn and
   materializes `<session-id>/context.json` so the model can prune turns or
   attach images without breaking prompt caching when untouched.
