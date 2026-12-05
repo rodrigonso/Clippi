@@ -14,6 +14,7 @@ static constexpr u32 PERSISTENT_SHELL_READ_HIGH_WATER =
     (PERSISTENT_SHELL_RING_BYTES * 3u) / 4u;
 static constexpr u32 PERSISTENT_SHELL_MAX_WAIT_MS = 3600000;
 static constexpr u32 PERSISTENT_SHELL_DEFAULT_WAIT_MS = 1000;
+static constexpr u32 PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS = 30000;
 static constexpr u32 PERSISTENT_SHELL_INTERACTIVE_START_WAIT_MS = 200;
 static constexpr u32 PERSISTENT_SHELL_SETTLE_MS = 150;
 static constexpr u32 PERSISTENT_SHELL_PREVIEW_BYTES = 120;
@@ -626,8 +627,8 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
   }
 
   if (StrView_EqCStr(action, "read")) {
-    u32 waitMs = PERSISTENT_SHELL_DEFAULT_WAIT_MS;
-    if (!ParseWaitMs(args, PERSISTENT_SHELL_DEFAULT_WAIT_MS, &waitMs, err))
+    u32 waitMs = PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS;
+    if (!ParseWaitMs(args, PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS, &waitMs, err))
       return false;
 
     Arena work = ArenaCreate((usize)8 << 10);
@@ -768,8 +769,8 @@ Tool PersistentShellTool(PersistentShellToolContext* context) {
   t.Label = SVL("Persistent Shell");
   t.Description = SVL(
       "Manage persistent piped shell sessions across turns (start, write, read, kill, list). "
-      "Use for stateful shells, REPLs, servers, or long-running commands overlapped with other work "
-      "(use shell for standalone blocking commands).");
+      "Use for stateful shells, REPLs, servers, or long-running commands overlapped with other work; "
+      "prefer shell for standalone blocking commands and avoid short read polling loops.");
   t.PromptSnippet = SVL("Manage persistent background or stateful shell sessions");
   t.ParamsJsonSchema = SVL(
       "{\"type\":\"object\",\"properties\":{"
@@ -784,7 +785,8 @@ Tool PersistentShellTool(PersistentShellToolContext* context) {
       "\"close_stdin\":{\"type\":\"boolean\","
       "\"description\":\"For write: close stdin (EOF) after writing input\"},"
       "\"wait_ms\":{\"type\":\"number\",\"minimum\":0,\"maximum\":3600000,"
-      "\"description\":\"Optional wait window in milliseconds (max 3600000); read accumulates output for up to wait_ms or until exit (0 for non-blocking poll)\"}"
+      "\"description\":\"Wait window in ms (max 3600000). On read, defaults to 30000 and blocks until exit or wait_ms; "
+      "prefer large waits (30000-300000) over tight polling loops (use 0 only for an instant peek).\"}"
       "},\"required\":[\"action\"]}");
   t.Ctx = context;
   t.PermissionEffect = ToolPermissionEffect::Sensitive;
