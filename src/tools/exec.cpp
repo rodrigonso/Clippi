@@ -352,17 +352,9 @@ static HANDLE Exec_CreateRestrictedToken(Arena* scratch) {
                         &selfToken))
     return nullptr;
   HANDLE restricted = nullptr;
-  // On elevated non-interactive sessions, LUA_TOKEN can lose WindowStation/Desktop
-  // access and fail user32.dll init (0xC0000142); fall back if AccessCheck denies.
-  if (CreateRestrictedToken(selfToken, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 0,
-                            nullptr, 0, nullptr, 0, nullptr, &restricted)) {
-    if (Exec_TokenCanAccessDesktop(scratch, restricted)) {
-      CloseHandle(selfToken);
-      return restricted;
-    }
-    CloseHandle(restricted);
-    restricted = nullptr;
-  }
+  // Use DISABLE_MAX_PRIVILEGE without LUA_TOKEN: on elevated sessions without
+  // UAC (e.g. Windows Server CI runners), LUA_TOKEN leaves TokenOwner/DefaultDacl
+  // pointing at Administrators while marking it deny-only, causing 0xC0000142.
   BOOL ok = CreateRestrictedToken(selfToken, DISABLE_MAX_PRIVILEGE, 0, nullptr,
                                   0, nullptr, 0, nullptr, &restricted);
   CloseHandle(selfToken);
