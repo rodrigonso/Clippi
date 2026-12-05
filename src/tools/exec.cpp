@@ -306,7 +306,45 @@ static wchar_t* Exec_WritePowerShellTempScript(Arena* arena, StrView command,
   return nullptr;
 }
 
-static HANDLE Exec_CreateRestrictedToken() {
+static bool Exec_TokenCanAccessUserObject(Arena* scratch, HANDLE obj,
+                                          HANDLE impToken, DWORD desiredAccess) {
+  if (!obj) return false;
+  SECURITY_INFORMATION info = OWNER_SECURITY_INFORMATION |
+                              GROUP_SECURITY_INFORMATION |
+                              DACL_SECURITY_INFORMATION |
+                              LABEL_SECURITY_INFORMATION;
+  DWORD needed = 0;
+  GetUserObjectSecurity(obj, &info, nullptr, 0, &needed);
+  if (!needed || needed > 65536) return false;
+  byte* sd = ArenaPushArray(scratch, byte, needed);
+  if (!GetUserObjectSecurity(obj, &info, sd, needed, &needed)) return false;
+  GENERIC_MAPPING mapping = {STANDARD_RIGHTS_READ, STANDARD_RIGHTS_WRITE,
+                             STANDARD_RIGHTS_EXECUTE, STANDARD_RIGHTS_ALL};
+  byte privBuf[256] = {};
+  DWORD privLen = sizeof(privBuf);
+  DWORD granted = 0;
+  BOOL allowed = FALSE;
+  return AccessCheck(sd, impToken, desiredAccess, &mapping,
+                     (PPRIVILEGE_SET)privBuf, &privLen, &granted, &allowed) &&
+         allowed;
+}
+
+static bool Exec_TokenCanAccessDesktop(Arena* scratch, HANDLE primaryToken) {
+  HANDLE impToken = nullptr;
+  if (!DuplicateToken(primaryToken, SecurityImpersonation, &impToken))
+    return false;
+  bool ok =
+      Exec_TokenCanAccessUserObject(
+          scratch, GetProcessWindowStation(), impToken,
+          WINSTA_READATTRIBUTES | WINSTA_ACCESSGLOBALATOMS) &&
+      Exec_TokenCanAccessUserObject(
+          scratch, GetThreadDesktop(GetCurrentThreadId()), impToken,
+          DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS);
+  CloseHandle(impToken);
+  return ok;
+}
+
+static HANDLE Exec_CreateRestrictedToken(Arena* scratch) {
   HANDLE selfToken = nullptr;
   if (!OpenProcessToken(GetCurrentProcess(),
                         TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY |
@@ -314,10 +352,26 @@ static HANDLE Exec_CreateRestrictedToken() {
                         &selfToken))
     return nullptr;
   HANDLE restricted = nullptr;
-  BOOL ok = CreateRestrictedToken(selfToken, DISABLE_MAX_PRIVILEGE | LUA_TOKEN,
-                                  0, nullptr, 0, nullptr, 0, nullptr, &restricted);
+  // On elevated non-interactive sessions, LUA_TOKEN can lose WindowStation/Desktop
+  // access and fail user32.dll init (0xC0000142); fall back if AccessCheck denies.
+  if (CreateRestrictedToken(selfToken, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 0,
+                            nullptr, 0, nullptr, 0, nullptr, &restricted)) {
+    if (Exec_TokenCanAccessDesktop(scratch, restricted)) {
+      CloseHandle(selfToken);
+      return restricted;
+    }
+    CloseHandle(restricted);
+    restricted = nullptr;
+  }
+  BOOL ok = CreateRestrictedToken(selfToken, DISABLE_MAX_PRIVILEGE, 0, nullptr,
+                                  0, nullptr, 0, nullptr, &restricted);
   CloseHandle(selfToken);
-  return ok ? restricted : nullptr;
+  if (!ok) return nullptr;
+  if (!Exec_TokenCanAccessDesktop(scratch, restricted)) {
+    CloseHandle(restricted);
+    return nullptr;
+  }
+  return restricted;
 }
 
 static bool Exec_StartProcess(StrView application, StrView commandLine,
@@ -340,7 +394,7 @@ static bool Exec_StartProcess(StrView application, StrView commandLine,
     DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED |
                   (environment ? CREATE_UNICODE_ENVIRONMENT : 0);
     if (sandboxed) {
-      HANDLE token = Exec_CreateRestrictedToken();
+      HANDLE token = Exec_CreateRestrictedToken(&scratch);
       if (token) {
         ok = CreateProcessAsUserW(token, program, command, nullptr, nullptr, TRUE,
                                   flags, environment, nullptr, startup, out) != 0;
