@@ -58,7 +58,10 @@ u64 PeakRssBytes() {
 #if defined(__APPLE__)
   return (u64)r.ru_maxrss;  // bytes on macOS
 #else
-  return (u64)r.ru_maxrss * 1024ull;  // kilobytes on Linux
+  u64 peak = (u64)r.ru_maxrss * 1024ull;  // kilobytes on Linux
+  // Linux hiwater_rss lags behind /proc/self/statm due to per-CPU split_rss_count caching.
+  u64 cur = CurrentRssBytes();
+  return cur > peak ? cur : peak;
 #endif
 }
 

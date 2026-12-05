@@ -92,9 +92,6 @@ StrView SpansWithFg(Arena* a, const SpanLine* row, u8 fg, u32 from = 0) {
   return StrBuf_View(&out);
 }
 
-// Spans 0-2 of a tool header are the left padding, the status marker and its gap.
-constexpr u32 TOOL_TEXT_SPAN = 3;
-
 enum class FuzzOp : u8 {
   User, Notice, Error, Footer, Thinking, EndThinking, BeginAssistant, Append, EndAssistant,
   AddTool, UpdateTool, FinishTool, Tick, Settle, Toggle, ToggleAll, SetWidth, FitsAtWidth,
@@ -135,8 +132,9 @@ const char* const kFuzzBlocks[] = {
 
 const char* const kFuzzPreviewLines[] = {
     "+added line", "-removed line", "@@ -1,2 +1,3 @@", "plain output", "", "\t\tindented",
-    "\xe4\xb8\xad\xe6\x96\x87 wide", "very long output line that will certainly need wrapping "
-    "at most terminal widths used here"};
+    "\xe4\xb8\xad\xe6\x96\x87 wide",
+    ("very long output line that will certainly need wrapping "
+     "at most terminal widths used here")};
 
 StrView FuzzText(Arena* a, FuzzRng* rng, u32 maxWords, bool blocks) {
   StrBuf out = StrBuf_Make(a, 64);

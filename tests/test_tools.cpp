@@ -936,7 +936,11 @@ static void TestExecSandbox(Arena* arena) {
 #else
   StrView probeCmd = SVL("{\"command\":\"echo sb=$CLIPPI_SANDBOX\"}");
 #endif
-  CHECK(RunTool(shell, arena, probeCmd, &out, &err));
+  bool probeOk = RunTool(shell, arena, probeCmd, &out, &err);
+  if (!probeOk) {
+    fprintf(stderr, "sandbox probe failed: %.*s\n", (int)err.Length, err.Data);
+  }
+  CHECK(probeOk);
   CHECK(out.Content.Count == 1 &&
         StrView_Contains(out.Content.Data[0].Text, "sb=1"));
 

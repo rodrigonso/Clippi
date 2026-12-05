@@ -1057,8 +1057,6 @@ void RenderTable(MdCtx* ctx, const StrView* lines, u32 lineCount, u32 columns) {
   ctx->PendingBlank = true;
 }
 
-const u32 kListIndent = 4;
-
 bool IsItemContinuation(StrView line, u32 contentCol) {
   if (IsBlank(line)) return true;
   return LeadingSpaces(line) >= contentCol;
