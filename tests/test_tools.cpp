@@ -645,6 +645,30 @@ static void TestShell(Arena* a) {
   bool ok2 = RunTool(shell, a, SV("{\"command\":\"exit 3\"}"), &o2, &e2);
   CHECK_ALL(!ok2, StrView_Contains(StrBuf_View(&e2), "exited with code 3"));
 
+  {
+    ToolResult negOut = {};
+    StrBuf negErr = StrBuf_Make(a, 64);
+    bool negOk = RunTool(shell, a, SVL("{\"command\":\"echo hi\",\"timeout_ms\":-1}"),
+                         &negOut, &negErr);
+    CHECK_ALL(!negOk, StrView_Contains(StrBuf_View(&negErr), "timeout_ms"));
+
+    ToolResult overOut = {};
+    StrBuf overErr = StrBuf_Make(a, 64);
+    bool overOk = RunTool(shell, a, SVL("{\"command\":\"echo hi\",\"timeout_ms\":3600001}"),
+                          &overOut, &overErr);
+    CHECK_ALL(!overOk, StrView_Contains(StrBuf_View(&overErr), "timeout_ms"));
+
+    ToolResult toOut = {};
+    StrBuf toErr = StrBuf_Make(a, 64);
+#if defined(_WIN32)
+    StrView sleepCmd = SVL("{\"command\":\"Start-Sleep -Seconds 10\",\"timeout_ms\":500}");
+#else
+    StrView sleepCmd = SVL("{\"command\":\"sleep 10\",\"timeout_ms\":500}");
+#endif
+    bool toOk = RunTool(shell, a, sleepCmd, &toOut, &toErr);
+    CHECK_ALL(!toOk, StrView_Contains(StrBuf_View(&toErr), "timed out after 500 ms"));
+  }
+
 #if defined(_WIN32)
   {
     ToolResult nativeFail = {};

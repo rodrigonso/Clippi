@@ -23,6 +23,8 @@
 #include <unistd.h>
 #endif
 
+static constexpr u32 SHELL_MAX_TIMEOUT_MS = 3600000;
+
 static void Shell_AppendHex16(StrBuf* b, u64 v) {
   static const char* hex = "0123456789abcdef";
   for (i32 i = 15; i >= 0; --i) StrBuf_AppendChar(b, hex[(v >> ((u32)i * 4u)) & 0xFu]);
@@ -459,12 +461,13 @@ static bool ShellExec(void* ctx, Arena* arena, StrView id,
     StrBuf_AppendCStr(err, "missing 'command' argument");
     return false;
   }
-  i64 sec = ToolArgs_GetInt(args, "timeout", 0);
-  if (sec > 0xFFFFFFFFu / 1000u) {
-    StrBuf_AppendCStr(err, "timeout exceeds the supported duration");
+  f64 rawTimeout = args ? Json_GetNum(args->Root, "timeout_ms", 0.0) : 0.0;
+  if (!(rawTimeout >= 0.0) || rawTimeout > (f64)SHELL_MAX_TIMEOUT_MS) {
+    StrBuf_AppendCStr(err, "timeout_ms must be between 0 and 3600000 ms");
     return false;
   }
-  u32 ms = sec > 0 ? (u32)(sec * 1000) : 0;
+  u32 ms = (u32)rawTimeout;
+  if (rawTimeout > 0.0 && ms == 0) ms = 1;
 
   ToolResult initial = {};
   initial.Content = Array_Make<Content>(arena, 1);
@@ -543,8 +546,8 @@ static bool ShellExec(void* ctx, Arena* arena, StrView id,
     failed = true;
   } else if (r.TimedOut) {
     StrBuf_AppendCStr(&text, "\n\nCommand timed out after ");
-    StrBuf_AppendI64(&text, sec);
-    StrBuf_AppendCStr(&text, " seconds");
+    StrBuf_AppendU64(&text, ms);
+    StrBuf_AppendCStr(&text, " ms");
     failed = true;
   } else if (r.ExitCode != 0 && !failed) {
     StrBuf_AppendCStr(&text, "\n\nCommand exited with code ");
@@ -571,8 +574,9 @@ Tool ShellTool(ShellToolContext* context) {
   t.PromptSnippet = SVL("Execute shell commands");
   t.ParamsJsonSchema = SVL(
       "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Shell "
-      "command to execute\"},\"timeout\":{\"type\":\"number\",\"description\":\"Timeout in seconds "
-      "(optional, no default timeout)\"}},\"required\":[\"command\"]}");
+      "command to execute\"},\"timeout_ms\":{\"type\":\"number\",\"minimum\":0,\"maximum\":3600000,"
+      "\"description\":\"Timeout in milliseconds (optional, max 3600000; 0 or omitted means no "
+      "timeout)\"}},\"required\":[\"command\"]}");
   t.Ctx = context;
   t.PermissionEffect = ToolPermissionEffect::Sensitive;
   t.DescribePermission = ShellDescribePermission;

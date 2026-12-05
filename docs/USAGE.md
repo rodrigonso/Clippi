@@ -31,7 +31,7 @@ Built-in tools: `shell` and `ask_user`.
 - **`shell`:** Runs PowerShell (Windows) or `/bin/bash -lc` (macOS/Linux).
   Keeps the tail up to **2,000 lines / 50 KiB**; overflow spills to
   `shell-<hex>.log` in the session artifact directory (or OS temp under
-  `--no-session`). No default timeout.
+  `--no-session`). Optional `timeout_ms` per call (max 3,600,000 ms; no default timeout).
 - **`ask_user`:** Free-form or multiple-choice user prompt (runs alone; errors
   in non-interactive `-p` / `--mode json` runs).
 
