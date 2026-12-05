@@ -26,7 +26,6 @@ const ResponsesEndpoint CODEX_ENDPOINT = {
 Provider CreateResponsesProvider(Arena* arena, const ProviderSpec* spec) {
   (void)arena;
   Provider provider = Responses_Provider();
-  // Process-lifetime static; the harness copies the Provider, not the endpoint.
   provider.Ctx = (void*)(spec ? spec->Endpoint : nullptr);
   return provider;
 }
@@ -43,7 +42,6 @@ ProviderModelList ListResponsesModels(Arena* arena, const ProviderSpec* spec,
                               abort);
 }
 
-// OpenRouter stays first: it is the default when nothing else is configured.
 const ProviderSpec PROVIDERS[] = {
     {
         SVL("openrouter"),

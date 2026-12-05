@@ -32,8 +32,6 @@ void ResetModalMatches(Tui* t) {
   t->ModalFirst = 0;
 }
 
-// Title and prompt paint as one clipped row, where a control character would
-// swallow everything after it.
 StrView DupModalLine(Arena* arena, StrView text) {
   StrBuf line = StrBuf_Make(arena, text.Length + 1);
   for (u32 i = 0; i < text.Length; i++) {
@@ -189,7 +187,7 @@ void PaintModalNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
   Style edit = panel;
   u16 editY;
   u16 textX;
-  u16 textEnd;  // exclusive
+  u16 textEnd;
   if (boxed) {
     UiRect box{(u16)(x0 + 2), boxTop, (u16)(x1 - x0 - 3), 3};
     UiCanvas_Fill(canvas, box, panel);
@@ -236,7 +234,6 @@ static void TakeModalText(Tui* t, Arena* arena, StrView* out) {
 void FinishModal(Tui* t, TuiModalResult result) {
   if (result != TuiModalResult::Confirmed || !t->ModalTextReady) ResetModalInput(t);
   t->ModalResult = result;
-  // Leaving Kind set looked permanently open and disabled session-memory compaction.
   t->ModalKind = TuiModalKind::None;
   Cond_Broadcast(&t->ModalCv);
 }

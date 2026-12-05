@@ -134,8 +134,6 @@ static PersistentShellSlot* FindSlotLocked(PersistentShellManager* mgr,
   return nullptr;
 }
 
-// Caller holds `mgr->Lock` and must NOT hold an ActiveOp on `slot`.
-// Unlocks while killing/joining/destroying and re-locks before returning.
 static void ReapSlotLocked(PersistentShellManager* mgr,
                            PersistentShellSlot* slot, bool killFirst) {
   slot->Reaping = true;
@@ -489,7 +487,6 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       return false;
     }
 
-    // Reserve a free slot; if full, reclaim the oldest already-exited slot.
     PersistentShellSlot* slot = nullptr;
     for (;;) {
       for (u32 i = 0; i < PERSISTENT_SHELL_MAX_SESSIONS; i++) {

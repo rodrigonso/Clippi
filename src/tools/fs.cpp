@@ -197,7 +197,6 @@ bool Fs_RemoveTree(Arena* arena, StrView path) {
   if (!path.Length) return false;
   if (!Fs_Exists(path)) {
 #if !defined(_WIN32)
-    // A dangling symlink reports missing through stat but still has to go.
     Fs_Remove(arena, path);
 #endif
     return !Fs_Exists(path);
@@ -269,8 +268,6 @@ StrView Fs_RealPath(Arena* arena, StrView path) {
   const char* in = StrView_DupCStr(arena, path);
   char resolved[4096];
   if (realpath(in, resolved)) return StrView_Dup(arena, SV(resolved));
-  // For nonexistent targets, resolve the deepest existing ancestor so relative and absolute
-  // spellings produce the same canonical key.
   StrView normalized = Fs_NormalizedCopy(arena, path);
   StrView probe = normalized;
   u32 split = normalized.Length;
@@ -320,7 +317,6 @@ static StrView Fs_AbsoluteForPermission(Arena* arena, StrView path,
     if (path.Data[i] == '\0') *safe = false;
   }
 #if defined(_WIN32)
-  // Drive-relative paths resolve here but stay unsafe; the caller rejects them.
   return Fs_RealPath(arena, path);
 #else
   if (Fs_PathIsAbsolute(path)) return StrView_Dup(arena, path);
@@ -596,13 +592,6 @@ StrView Fs_ToPosix(Arena* arena, StrView path) {
   return StrBuf_View(&out);
 }
 
-static u32 Fs_TrimTrailingSlashLength(StrView s) {
-  u32 rootLen = Fs_RootLength(s);
-  u32 n = s.Length;
-  while (n > rootLen && n > 0 && s.Data[n - 1] == '/') n--;
-  return n;
-}
-
 static bool Fs_PathPrefixEq(StrView a, StrView b, u32 n) {
   if (a.Length < n || b.Length < n) return false;
 #if defined(_WIN32)
@@ -610,19 +599,6 @@ static bool Fs_PathPrefixEq(StrView a, StrView b, u32 n) {
 #else
   return StrView_Eq(StrView{a.Data, n}, StrView{b.Data, n});
 #endif
-}
-
-StrView Fs_Relativize(Arena* arena, StrView root, StrView path) {
-  StrView r = Fs_ToPosix(arena, root);
-  StrView p = Fs_ToPosix(arena, path);
-  u32 rn = Fs_TrimTrailingSlashLength(r);
-  if (p.Length == rn && Fs_PathPrefixEq(p, r, rn)) return SVL(".");
-  if (p.Length > rn && Fs_PathPrefixEq(p, r, rn) && (rn == 0 || p.Data[rn] == '/')) {
-    u32 start = rn;
-    while (start < p.Length && p.Data[start] == '/') start++;
-    return StrView{p.Data + start, p.Length - start};
-  }
-  return p;
 }
 
 static bool Fs_Error(StrBuf* err, const char* operation, StrView path, u32 code = 0) {
@@ -647,8 +623,10 @@ static bool Fs_Cancelled(volatile i32* abort, StrBuf* err) {
   return true;
 }
 
-bool Fs_ForEachEntry(Arena* scratch, StrView dir, volatile i32* abort, StrBuf* err,
-                     FsEntryVisitor visit, void* user) {
+typedef bool (*FsEntryVisitor)(void* user, const FsEntry& entry);
+
+static bool Fs_ForEachEntry(Arena* scratch, StrView dir, volatile i32* abort, StrBuf* err,
+                            FsEntryVisitor visit, void* user) {
   if (dir.Length > 4090 || Fs_PathHasNul(dir))
     return Fs_Error(err, "Invalid or overlong directory path", dir);
   if (Fs_Cancelled(abort, err)) return false;
@@ -777,8 +755,6 @@ static bool Fs_HasSlash(StrView s) {
   return false;
 }
 
-// Windows splits on both separators, else 8.3 names and junctions above a
-// missing leaf stay unresolved.
 static bool Fs_IsSegmentSep(char c) {
 #if defined(_WIN32)
   return Fs_IsSep(c);
@@ -830,7 +806,6 @@ static bool Fs_IgnoreMatches(const FsIgnorePattern& p, StrView relPath, bool isD
 }
 
 bool Fs_IsIgnored(const Array<FsIgnorePattern>* patterns, StrView relPath, bool isDir) {
-  // Test ancestors separately: a file negation cannot reopen a pruned directory.
   for (u32 end = 0; end <= relPath.Length; end++) {
     if (end != relPath.Length && relPath.Data[end] != '/') continue;
     if (!end) continue;

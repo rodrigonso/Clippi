@@ -4,8 +4,6 @@
 #include "app/wiki.h"
 #include "session/repository.h"
 
-// Only a finished pass advances `.dream/state.json`; a failed one is retried.
-
 constexpr u32 DREAM_SNAPSHOTS_KEPT = 3;
 constexpr u64 DREAM_RECHECK_MS = 7ull * 24 * 60 * 60 * 1000;
 constexpr u64 DREAM_FORGET_MS = 90ull * 24 * 60 * 60 * 1000;
@@ -26,7 +24,6 @@ struct DreamState {
   Array<DreamSessionState> Sessions;
 };
 
-// An unreadable file is an error so a pass never silently starts over.
 bool DreamState_Load(Arena* arena, StrView path, DreamState* out);
 bool DreamState_Save(Arena* arena, StrView path, const DreamState* state);
 
@@ -58,11 +55,7 @@ struct DreamResult {
   StrView Message;
 };
 
-// Temporarily changes the process working directory. Results owned by `arena`.
 void Dream_Execute(Arena* arena, const DreamRun* run, DreamResult* out);
-
-// Only the dream lock holder writes progress.json, atomically, before
-// unlocking.
 
 enum class DreamPhase : u8 { Preparing, Dreaming, Finished };
 
@@ -91,12 +84,9 @@ enum class DreamWatchState : u8 {
 
 constexpr u64 DREAM_WATCH_START_TIMEOUT_MS = 20000;
 
-// Progress older than `sinceMs` is an earlier pass's; 0 follows the lock
-// holder.
 DreamWatchState Dream_WatchState(bool running, const DreamProgress* progress,
                                  u64 sinceMs, u64 nowMs);
 
-// Lock first, then progress, so a pass seen without the lock is seen finished.
 bool Dream_ReadProgress(Arena* arena, const WikiLocation* location, bool* running,
                         DreamProgress* out);
 

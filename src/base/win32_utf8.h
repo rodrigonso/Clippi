@@ -21,7 +21,6 @@ inline bool Win32_Path(StrView path, wchar_t* out, u32 capacity) {
                   (length >= 2 && out[0] == L'\\' && out[1] == L'\\');
   DWORD fullLength = absolute ? (DWORD)length : GetFullPathNameW(out, 0, nullptr, nullptr);
   if (!fullLength) return false;
-  // Extended paths avoid MAX_PATH without requiring a process manifest.
   if (fullLength >= 248) {
     wchar_t full[4096];
     fullLength = GetFullPathNameW(out, 4096, full, nullptr);

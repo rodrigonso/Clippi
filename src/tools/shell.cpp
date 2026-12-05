@@ -60,8 +60,6 @@ static void* Shell_OpenOutput(void*, Arena* arena, StrView directory, StrView* o
   }
   u32 prefixLength = path.Length;
 
-  // Security: temp dirs are world-writable, so the name comes from the CSPRNG
-  // and the file is created exclusively (no pre-created path or symlink).
   for (u32 attempt = 0; attempt < 8; attempt++) {
     path.Length = prefixLength;
     u64 unique = 0;
@@ -100,7 +98,6 @@ static bool Shell_CloseOutput(void*, void* file) {
   return fclose((FILE*)file) == 0;
 }
 
-// +1 tells Trunc_Tail whether the tail starts after a newline / UTF-8 boundary.
 static constexpr u32 SHELL_TAIL_CAPACITY = TRUNC_MAX_BYTES + 1;
 
 void ShellCapture_Init(ShellCapture* capture, Arena* arena, StrView directory,
@@ -147,7 +144,6 @@ bool ShellCapture_Feed(ShellCapture* capture, StrView chunk) {
     if (!capture->File) {
       capture->Error = SVL("failed to create shell output log");
     } else {
-      // Before the first overflow the ring still holds every earlier byte.
       u32 first = ClippiMin(capture->Count, SHELL_TAIL_CAPACITY - capture->Head);
       if (ShellCapture_Write(capture, StrView{capture->Tail + capture->Head, first}))
         ShellCapture_Write(capture, StrView{capture->Tail, capture->Count - first});
@@ -430,7 +426,6 @@ static bool ShellDescribePermission(void* ctx, Arena* arena,
       Shell_CanonicalPermissionCommand(arena, command, &autoAllow,
                                        &stableCanonical);
 #if defined(__APPLE__)
-  // Seatbelt enforces filesystem and network boundaries at the kernel level.
   if (shell && shell->SandboxEnabled) autoAllow = true;
 #else
   (void)shell;

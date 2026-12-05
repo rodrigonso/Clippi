@@ -9,8 +9,6 @@
 
 namespace {
 
-// Absent keeps the default; present but not a positive integer is a hard
-// failure.
 bool ReadTokenCount(JsonValue* object, const char* key, u32* io) {
   JsonValue* value = Json_Get(object, key);
   if (!value) return true;
@@ -122,7 +120,6 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
       if (enabled->Kind != JsonKind::Bool) return AppSettingsLoadResult::Malformed;
       retry.Enabled = enabled->Bool;
     }
-    // Zero is meaningful (retry off), so not read through ReadTokenCount.
     JsonValue* maxRetries = Json_Get(retryValue, "maxRetries");
     if (maxRetries) {
       if (maxRetries->Kind != JsonKind::Number || maxRetries->Number < 0.0 ||
@@ -146,7 +143,6 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
       if (enabled->Kind != JsonKind::Bool) return AppSettingsLoadResult::Malformed;
       turnLimit.Enabled = enabled->Bool;
     }
-    // Zero is meaningful (no cap), so this is not read through ReadTokenCount.
     JsonValue* maxTurns = Json_Get(turnLimitValue, "maxTurns");
     if (maxTurns) {
       if (maxTurns->Kind != JsonKind::Number || maxTurns->Number < 0.0 ||
@@ -208,8 +204,6 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
       return AppSettingsLoadResult::Malformed;
   }
 
-  // The retired single-string `permissionReviewerModel` only ever named TypeSafe
-  // Jev models, so it is ignored rather than migrated.
   Array<ProviderModelChoice> permissionReviewerModels = {};
   JsonValue* permissionReviewerValue = Json_Get(root, "permissionReviewerModels");
   if (permissionReviewerValue) {
@@ -276,7 +270,6 @@ bool AppSettings_Save(Arena* a, StrView path, const AppSettings* settings) {
     StrBuf_AppendCStr(&content, ",\"contextWindow\":");
     StrBuf_AppendU64(&content, settings->Profile.ContextWindow);
   }
-  // Normalize on write: a zero delay would not survive the strict loader.
   u32 baseDelayMs = settings->Retry.BaseDelayMs
                         ? settings->Retry.BaseDelayMs
                         : AGENT_RETRY_DEFAULT_BASE_DELAY_MS;

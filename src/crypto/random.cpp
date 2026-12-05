@@ -2,7 +2,6 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-// bcrypt.h must follow windows.h
 #include <bcrypt.h>
 
 void RandomBytes(byte* out, u32 len) {

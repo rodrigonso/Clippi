@@ -77,10 +77,7 @@ static void TestGlob() {
 }
 
 static void TestTruncate(Arena* a) {
-  TruncResult h = Trunc_Head(a, SVL("a\nb\nc\nd\ne"), 3, 1000);
-  CHECK_ALL(h.Truncated, !h.ByBytes, h.TotalLines == 5, h.OutputLines == 3);
-
-  TruncResult none = Trunc_Head(a, SVL("a\nb"), 100, 1000);
+  TruncResult none = Trunc_Tail(a, SVL("a\nb"), 100, 1000);
   CHECK(!none.Truncated);
 
   TruncResult t = Trunc_Tail(a, SVL("a\nb\nc\nd\ne"), 2, 1000);
@@ -88,10 +85,6 @@ static void TestTruncate(Arena* a) {
             !StrView_Contains(t.Content, "a"));
 
   StrView wide = SVL("\xE4\xB8\xAD\xE4\xB8\xAD\xE4\xB8\xAD");
-  TruncResult head = Trunc_Head(a, wide, 100, 4);
-  CHECK_ALL(head.Truncated, head.ByBytes, head.Content.Length == 3,
-            (u8)head.Content.Data[0] == 0xE4);
-
   TruncResult tail = Trunc_Tail(a, wide, 100, 4);
   CHECK_ALL(tail.Truncated, tail.ByBytes, tail.Content.Length == 3,
             (u8)tail.Content.Data[0] == 0xE4);
@@ -104,22 +97,15 @@ static void TestFsPaths(Arena* a) {
             StrView_EqCStr(Fs_Ext(SVL("noext")), ""),
             StrView_EqCStr(Fs_ToPosix(a, SVL("a\\b\\c")), "a/b/c"),
             StrView_EqCStr(Fs_ToPosix(a, Fs_Join(a, SVL("a/b"), SVL("c.txt"))),
-                           "a/b/c.txt"),
-            StrView_EqCStr(Fs_Relativize(a, SVL("src"), SVL("src/x/y.ts")),
-                           "x/y.ts"));
+                           "a/b/c.txt"));
   CHECK_ALL(StrView_EqCStr(Fs_Join(a, SVL("src"), SVL("/absolute")), "/absolute"),
             StrView_EqCStr(Fs_Join(a, SVL("src/"), SVL("/absolute")), "/absolute"),
             StrView_EqCStr(Fs_Join(a, SVL("src/"), SVL("child")), "src/child"),
             StrView_EqCStr(Fs_Join(a, SVL("src"), StrView{}), "src"),
-            StrView_EqCStr(Fs_Join(a, StrView{}, SVL("child")), "child"),
-            StrView_EqCStr(Fs_Relativize(a, SVL("src/"), SVL("src")), "."),
-            StrView_EqCStr(Fs_Relativize(a, SVL("src"), SVL("src-other/x")),
-                           "src-other/x"));
+            StrView_EqCStr(Fs_Join(a, StrView{}, SVL("child")), "child"));
 #if defined(_WIN32)
-  CHECK(StrView_EqCStr(Fs_Relativize(a, SVL("SRC\\"), SVL("src\\x")), "x"));
   CHECK(StrView_EqCStr(Fs_Parent(SVL("C:\\child")), "C:\\"));
 #else
-  CHECK(StrView_EqCStr(Fs_Relativize(a, SVL("SRC/"), SVL("src/x")), "src/x"));
   CHECK(StrView_EqCStr(Fs_Parent(SVL("/child")), "/"));
 #endif
 }

@@ -194,8 +194,6 @@ void ToolWorker(void* argument) {
     if (index < pool->Count) pool->Next = index + 1;
     Mutex_Unlock(&pool->Lock);
     if (index >= pool->Count) break;
-    // Reserved when claimed so address space tracks running workers, not batch size.
-    // Completion is published under the lock, which hands both fields over.
     AgentPreparedTool* job = pool->Jobs[index];
     job->Worker = ArenaCreate(WORKER_ARENA_RESERVE);
     job->HasWorker = true;
@@ -258,7 +256,6 @@ void AgentProvider_BuildRequest(Arena* arena, StrView systemPrompt,
                                 const Tool* tools, u32 toolCount,
                                 AgentProviderRequest* out) {
   AgentProviderRequest request = {};
-  // Request-time-only replay normalization; never mutates the session log.
   Array<Message> replay =
       SessionReplay_TransformMessages(arena, messages, messageCount);
   if (toolCount) {

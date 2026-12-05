@@ -36,7 +36,6 @@ void SessionChanged(void* user, const AppSessionContext* session) {
     StrView dreamDir = Fs_PermissionPath(&memory->Mem, memory->Location.Root,
                                          memory->Location.DreamDir);
     memory->Root = root;
-    // Reject symlinked pages/ that aliases Root or covers Clippi-owned state.
     if (root.Length && pages.Length && Fs_PathContained(root, pages) &&
         !Fs_PathEquals(root, pages) &&
         (!journal.Length || !Fs_PathContained(pages, journal)) &&
@@ -56,8 +55,6 @@ void SessionChanged(void* user, const AppSessionContext* session) {
   ApplyWritableRoots(memory);
 }
 
-// Journaled at the first prompt: a session that never gets one is never
-// written.
 SessionResult BeforeRun(void* user, Arena* arena, Message*) {
   MemoryExtension* memory = (MemoryExtension*)user;
   u64 now = NowMillis();

@@ -4,19 +4,18 @@
 
 namespace {
 
-// Link takes 110, not its nearest 109, to stay distinct from inline code.
 const MarkdownPalette kDarkPalette = {
-    /*Heading*/ 222,
-    /*Code*/ 109,
-    /*Link*/ 110,
-    /*LinkUrl*/ 241,
-    /*CodeBlock*/ 143,
-    /*CodeBlockBorder*/ 244,
-    /*Quote*/ 245,
-    /*QuoteBorder*/ 242,
-    /*Hr*/ 242,
-    /*ListBullet*/ 244,
-    /*TableBorder*/ 244,
+    222,
+    109,
+    110,
+    241,
+    143,
+    244,
+    245,
+    242,
+    242,
+    244,
+    244,
 };
 
 Style Recolour(Style base, bool color, u8 fg, u8 extraAttr) {
@@ -228,7 +227,6 @@ void PushLinkAtoms(InlineCtx* ic, Array<MdAtom>* atoms, StrView text, StrView ur
   StrView bare = url;
   if (bare.Length > 7 && memcmp(bare.Data, "mailto:", 7) == 0) bare = Slice(bare, 7, bare.Length);
   if (StrView_Eq(text, bare)) return;
-  // pi's non-hyperlink fallback, built as one run so the line model wraps it as one token.
   StrBuf suffix = StrBuf_Make(ic->A, url.Length + 4);
   StrBuf_AppendCStr(&suffix, " (");
   StrBuf_Append(&suffix, url);
@@ -349,12 +347,9 @@ void Tokenize(InlineCtx* ic, StrView s, Array<MdAtom>* atoms) {
       atom.DelimCh = c;
       atom.DelimLeft = (u8)(n > 255 ? 255 : n);
       if (c == '~') {
-        // pi tightens marked's rule: no whitespace or `~` beside the fence, and a closer
-        // may not be followed by another `~`.
         atom.CanOpen = n == 2 && !afterSpace && after != '~';
         atom.CanClose = n == 2 && !beforeSpace && before != '~' && before != '\\';
       } else if (c == '_') {
-        // Intraword `_` never opens or closes, keeping snake_case_names literal.
         atom.CanOpen = leftFlank && (!rightFlank || IsPunct(before));
         atom.CanClose = rightFlank && (!leftFlank || IsPunct(after));
       } else {
@@ -377,9 +372,7 @@ void Tokenize(InlineCtx* ic, StrView s, Array<MdAtom>* atoms) {
   PushAtomText(atoms, Slice(s, plain, s.Length));
 }
 
-// The rule-of-three refinement is deliberately omitted.
 void ResolveEmphasis(Array<MdAtom>* atoms) {
-  // Lowest index that can still hold an available opener for '*', '_', '~'.
   u32 openBottom[3] = {0, 0, 0};
   u32 spanSteps = 0;
   constexpr u32 MAX_EMPHASIS_SPAN_STEPS = 256000;
@@ -453,7 +446,6 @@ struct MdCtx {
   const MarkdownPalette* Pal;
   Style Base;
   u16 Width;
-  // Puts nested lists on pi's absolute 4-columns-per-depth grid.
   u32 ListIndent;
   bool Color;
   bool PendingBlank;
@@ -480,7 +472,6 @@ void PushBlankRow(MdCtx* ctx) {
   ctx->EmittedAny = true;
 }
 
-// Held pending so a streaming reply never ends on a blank row that flickers.
 void FlushPendingBlank(MdCtx* ctx) {
   if (ctx->PendingBlank && ctx->EmittedAny) PushBlankRow(ctx);
   ctx->PendingBlank = false;
@@ -697,7 +688,6 @@ bool IsHtmlBlockStart(StrView line) {
   return c == '!' || c == '/' || c == '?' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
-// Nested row arrays are abandoned in the arena; the waste is bounded by the block's size.
 void RenderNested(MdCtx* ctx, StrView content, Span firstPrefix, Span restPrefix,
                   StrView contPrefix, Style contStyle, u16 innerWidth, Style innerBase,
                   u32 childListIndent = 0) {
@@ -857,8 +847,6 @@ void RenderHorizontalRule(MdCtx* ctx) {
   ctx->PendingBlank = true;
 }
 
-// pi keeps a soft break as a real break, so the inline pass spans the whole block
-// (emphasis may cross a break) and the spans are cut at every newline.
 void PushInlineRows(MdCtx* ctx, StrView text, Style base) {
   if (text.Length == 0) return;
   Array<Span> spans = Array_Make<Span>(ctx->A, 8);
@@ -966,7 +954,6 @@ void RenderTable(MdCtx* ctx, const StrView* lines, u32 lineCount, u32 columns) {
   if (naturalTotal <= ctx->Width) {
     for (u32 c = 0; c < columns; c++) width[c] = natural[c] ? natural[c] : 1;
   } else if (ctx->Width <= overhead || ctx->Width - overhead < columns) {
-    // Too narrow for one column each: fall back to the raw source, as pi does.
     for (u32 i = 0; i < lineCount; i++) RenderParagraphText(ctx, TrimAscii(lines[i]));
     ctx->PendingBlank = true;
     return;
@@ -1430,8 +1417,6 @@ void RenderBlocks(MdCtx* ctx, StrView md) {
   }
 }
 
-// pi's trimPartialClosingFences: drop a partial closing run so an open block does
-// not shrink and regrow as the backticks arrive.
 StrView TrimPartialClosingFence(StrView md) {
   bool open = false;
   char fenceChar = '`';

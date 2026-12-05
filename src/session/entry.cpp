@@ -236,7 +236,6 @@ void WriteMessage(StrBuf* out, const Message* message) {
   JsonWrite_End(&w);
 }
 
-// Views into the JSON document, which the caller's arena owns.
 bool DecodeContent(const JsonValue* object, Content* out) {
   if (!Json_IsObject(object)) return false;
   Content result = {};

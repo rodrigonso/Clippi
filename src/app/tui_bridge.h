@@ -3,7 +3,6 @@
 #include "agent/harness.h"
 #include "tui/tui.h"
 
-// `user` is a Tui*.
 void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev);
 
 TuiPermissionMode TuiBridge_ToTuiPermissionMode(AgentPermissionMode mode);

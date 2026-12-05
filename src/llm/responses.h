@@ -6,9 +6,6 @@
 #include "llm/types.h"
 #include "net/http.h"
 
-// The only wire protocol Clippi speaks; the endpoint's dialect selects the ChatGPT backend's layout.
-
-// ChatGptCodex rejects `max_output_tokens` and requires `instructions`.
 enum class ResponsesDialect : u8 { OpenRouter, OpenAI, ChatGptCodex };
 
 struct ResponsesEndpoint {
@@ -18,13 +15,11 @@ struct ResponsesEndpoint {
   ResponsesDialect Dialect;
 };
 
-// The backend lists only models a Codex client this new can drive; tracks the Codex CLI release Clippi matches.
 #define RESPONSES_CODEX_CLIENT_VERSION "0.169.0"
 
 StrView ResponsesEndpoint_ResolveBaseUrl(Arena* arena,
                                          const ResponsesEndpoint* endpoint);
 
-// A root already ending in "/v1" does not get a second one, since that is how most gateways publish their address.
 StrView Responses_Url(Arena* arena, StrView baseUrl, const char* path);
 
 StrView Responses_CodexUrl(Arena* arena, StrView baseUrl, const char* path);
@@ -34,11 +29,10 @@ StrBuf Responses_BuildRequest(
     const StreamOptions* options,
     ResponsesDialect dialect = ResponsesDialect::OpenRouter);
 
-// The stream keys every event by `output_index`, so a slot is found by that and nothing else.
 struct ResponsesSlot {
   i64 OutputIndex;
   u32 ContentIndex;
-  u8 Kind;  // 1 text, 2 reasoning, 3 function call
+  u8 Kind;
   StrBuf Value;
   StrView ItemId;
   StrView CallId;
@@ -68,10 +62,8 @@ struct ResponsesParse {
 void ResponsesParse_Init(ResponsesParse* state, Arena* arena, Message* message,
                          StreamSink sink);
 void ResponsesParse_Feed(ResponsesParse* state, StrView chunk);
-// Must be called exactly once, after the last Feed, before the message is read.
 void ResponsesParse_Finish(ResponsesParse* state);
 
-// A stream that ends without a terminal event was truncated.
 inline bool ResponsesParse_SawTerminal(const ResponsesParse* state) {
   return state && state->SawTerminal;
 }

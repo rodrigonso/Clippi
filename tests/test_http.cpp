@@ -157,7 +157,6 @@ void TestDelayMsComputation() {
   HttpRetryMeta noMeta = {};
   noMeta.RetryAfterMs = -1;
 
-  // Exponential fallback: base 500ms doubling, capped at 8000ms, +/-25% jitter.
   CHECK(HttpRetry_DelayMs(&p, &noMeta, 0, 0.0) == 375);
   CHECK(HttpRetry_DelayMs(&p, &noMeta, 0, 1.0) == 625);
   CHECK(HttpRetry_DelayMs(&p, &noMeta, 1, 0.0) == 750);

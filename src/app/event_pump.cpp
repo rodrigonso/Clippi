@@ -74,7 +74,6 @@ void ReplSink(void* user, const AgentHarnessEvent* ev) {
 
 void ReportHarnessResult(SessionResult result) {
   if (SessionResult_IsOk(result)) {
-    // Only surfaced here: neither REPL renders agent_end's message.
     if (result.Message.Length)
       printf("\n%.*s\n", (int)result.Message.Length, result.Message.Data);
     return;
@@ -142,7 +141,6 @@ static bool ConsumeLiveToolEnd(HarnessEventPump* pump, StrView toolCallId) {
   return false;
 }
 
-// A tool result arrives as TransientToolEnd and as ToolResult; first one wins.
 static void PumpHarnessEvent(HarnessEventPump* pump,
                              const AgentHarnessEvent* event) {
   if (event->Kind == AgentHarnessEventKind::TransientToolEnd) {
@@ -186,7 +184,6 @@ static SessionResult RegisterHarnessWatch(HarnessEventPump* pump) {
     return AgentHarness_Watch(pump->Harness, AGENT_HARNESS_MAX_WATCH_EVENTS,
                               &pump->Watch);
 
-  // Registration and history share one cursor: hydrate before queued events.
   Arena snapshotMem = ArenaCreate();
   AgentTranscriptSnapshot snapshot = {};
   SessionResult watched = AgentHarness_WatchTranscript(
@@ -294,7 +291,6 @@ SessionResult StartHarnessJsonOutput(AgentHarness* harness,
     return SessionResult_Error(SessionStatus::Busy,
                                SVL("JSON output requires an idle, unobserved harness"));
 #if !defined(_WIN32)
-  // Process-wide: a closed consumer must yield EPIPE, not kill the process.
   if (!writer.Write && signal(SIGPIPE, SIG_IGN) == SIG_ERR)
     return SessionResult_Error(SessionStatus::IoError,
                                SVL("failed to configure JSON pipe error handling"));

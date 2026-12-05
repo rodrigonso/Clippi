@@ -24,7 +24,6 @@
 
 namespace {
 
-// Dot names are skipped, hiding staged copies.
 Array<StrView> SortedNames(Arena* arena, StrView dir, bool directories,
                            bool* listedOut = nullptr) {
   bool listed = false;
@@ -49,7 +48,6 @@ bool CopyPages(Arena* arena, StrView from, StrView to, u32* copied) {
   if (!Fs_MkdirP(arena, to)) return false;
   bool listed = false;
   Array<StrView> names = SortedNames(arena, from, false, &listed);
-  // An existing source that cannot be listed is not an empty wiki.
   if (!listed && Fs_Exists(from)) return false;
   usize mark = arena->Used;
   for (u32 i = 0; i < names.Count; i++) {
@@ -102,7 +100,6 @@ StrView Timestamp(Arena* arena, u64 nowMs) {
   return StrView_Dup(arena, SV(text));
 }
 
-// Staged under a dot name: a partial snapshot must never be the newest one.
 bool Snapshot(Arena* arena, StrView snapshots, StrView pages, u64 nowMs) {
   StrView base = Timestamp(arena, nowMs);
   StrView name = base;
@@ -113,7 +110,6 @@ bool Snapshot(Arena* arena, StrView snapshots, StrView pages, u64 nowMs) {
     StrBuf_AppendU64(&numbered, n);
     name = StrBuf_View(&numbered);
   }
-  // The dream lock is held, so no other snapshot is in progress.
   bool listed = false;
   Array<FsEntry> entries = Fs_ListDir(arena, snapshots, &listed);
   for (u32 i = 0; i < entries.Count; i++)
@@ -615,7 +611,6 @@ DreamRestoreResult Dream_RestoreLatestSnapshot(Arena* arena,
   if (locked == ProcessFileLockStatus::Busy) return DreamRestoreResult::Busy;
   if (locked != ProcessFileLockStatus::Acquired) return DreamRestoreResult::Failed;
   *snapshot = snapshots.Data[snapshots.Count - 1];
-  // Staged beside the pages so a failed copy leaves the live wiki untouched.
   StrView staging = Fs_Join(arena, location->DreamDir, SVL("restoring"));
   StrView rollback = Fs_Join(arena, location->DreamDir, SVL("rollback"));
   Fs_RemoveTree(arena, staging);
@@ -686,8 +681,6 @@ DreamWatchState Dream_WatchState(bool running, const DreamProgress* progress,
                                  u64 sinceMs, u64 nowMs) {
   bool current = progress && progress->StartedMs >= sinceMs;
   if (running) {
-    // Lock held with finished progress: the new pass has not written its own
-    // yet.
     if (!current || progress->Phase == DreamPhase::Finished)
       return DreamWatchState::Starting;
     return progress->Phase == DreamPhase::Preparing ? DreamWatchState::Preparing
@@ -737,7 +730,6 @@ bool Dream_SpawnBackground(Arena* arena, StrView workingDirectory) {
 
 namespace {
 
-// Dreaming runs unattended, so an undecided repository counts as untrusted.
 StrView DreamPromptTemplate(Arena* arena, const DreamCommandLine* options,
                             const WikiLocation* location,
                             DefaultProjectTrust defaultTrust, StrView* source) {

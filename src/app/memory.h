@@ -8,13 +8,11 @@ struct MemoryExtension {
   AgentHarness* Harness;
   StrView Store;
   bool Enabled;
-  // Holds everything below; reset on every session change.
   Arena Mem;
   WikiLocation Location;
   StrView Root;
   StrView Pages;
   StrView WorkingDirectory;
-  // The harness keeps a view of this array as its writable roots.
   StrView WritableRoots[1];
   WikiJournalEntry Session;
   u64 JournaledMs;
@@ -22,7 +20,6 @@ struct MemoryExtension {
 
 constexpr u64 MEMORY_REJOURNAL_MS = 24ull * 60 * 60 * 1000;
 
-// `store` must outlive the extension.
 void MemoryExtension_Init(MemoryExtension* memory, AgentHarness* harness,
                           StrView store, bool enabled);
 AppExtension MemoryExtension_Make(MemoryExtension* memory);

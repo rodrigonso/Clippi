@@ -2,7 +2,6 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-// bcrypt.h must follow windows.h
 #include <bcrypt.h>
 
 void Sha256(const byte* data, u32 len, byte out[SHA256_DIGEST_SIZE]) {

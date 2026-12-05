@@ -22,7 +22,6 @@ static bool AppAuth_CacheToken(AppAuth* auth, StrView provider, StrView token,
                                       accountId, expiresAtMs);
 }
 
-// Copied: a refresh wipes the cached token while a request may still hold it.
 static bool ReturnAuth(Arena* arena, StrView token, StrView accountId,
                        ProviderAuth* out) {
   out->Token = StrView_Dup(arena, token);
@@ -42,8 +41,6 @@ static bool UseChatGptCredential(AppAuth* aa, Arena* arena, Arena* scratch,
   return ReturnAuth(arena, cred->AccessToken, accountId, out);
 }
 
-// Refresh tokens are single-use: hold the store lock and re-read before
-// refreshing.
 static bool RefreshChatGptCredential(AppAuth* aa, Arena* arena, Arena* scratch,
                                      StrView provider, const Credential* stale,
                                      volatile i32* abort, ProviderAuth* out) {
@@ -274,7 +271,6 @@ struct OAuthCodeResult {
 
 static const u32 OAUTH_CALLBACK_WAIT_MS = 10 * 60 * 1000;
 
-// The caller owns the listener.
 struct OAuthBrowserFlow {
   StrView ProviderName;
   StrView Url;
@@ -306,7 +302,6 @@ static OAuthCodeResult AwaitOAuthCallback(InteractiveRuntime* rt, Arena* scratch
   OAuthCodeResult result = {OAuthCodeStatus::Failed, StrView{}, StrView{}};
   u64 deadline = MonotonicMillis() + OAUTH_CALLBACK_WAIT_MS;
   for (;;) {
-    // Rejected requests roll the arena back so stray connections cannot grow it.
     usize mark = scratch->Used;
     u64 now = MonotonicMillis();
     LoopbackRequest request;
@@ -336,7 +331,6 @@ static OAuthCodeResult AwaitOAuthCallback(InteractiveRuntime* rt, Arena* scratch
       ArenaRestore(scratch, mark);
       continue;
     }
-    // A stale tab from an earlier attempt must not end this one.
     if (callbackResult.Status == OAuthCallbackStatus::StateMismatch ||
         callbackResult.Status == OAuthCallbackStatus::MissingCode) {
       LoopbackRequest_Respond(
@@ -424,8 +418,6 @@ static OAuthCodeResult ReadPastedOAuthCode(InteractiveRuntime* rt, Arena* scratc
   }
 }
 
-// ChatGPT's redirect port is fixed; if unreachable, the code is in the address
-// bar.
 static OAuthCodeResult ReadPastedChatGptCode(InteractiveRuntime* rt, Arena* scratch,
                                              const OAuthPkce* pkce, StrView url,
                                              bool portBusy, const AppCommandUx* ux) {

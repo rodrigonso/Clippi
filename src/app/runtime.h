@@ -37,8 +37,6 @@ inline void HarnessEventSink_Emit(const HarnessEventSink& sink,
 
 struct InteractiveRuntime {
   Arena* Mem;
-  // Reset at every dispatch: only values consumed before the next one may live
-  // here; anything installed on the runtime or harness belongs on Mem.
   Arena CommandMem;
   StrView AuthPath;
   StrView SettingsPath;
@@ -47,14 +45,12 @@ struct InteractiveRuntime {
   ModelRequestProfile PreferredProfile;
   AgentHarness* Harness;
   SessionRepository* Sessions;
-  // Null under `--no-session`.
   JsonlRepository* JsonlSessions;
   StrView ProjectKey;
   StrView WorkingDirectory;
   StrView AgentDirectory;
   StrView TrustPath;
   bool NoSession;
-  // Reported to hooks so a gate can fail closed when nobody could approve.
   bool Interactive;
   bool ProjectTrusted;
   bool HasProjectResources;
@@ -63,15 +59,12 @@ struct InteractiveRuntime {
   DefaultProjectTrust DefaultTrust;
   AgentPermissionMode PermissionMode = AgentPermissionMode::Auto;
   AgentPermissionMode PersistedPermissionMode = AgentPermissionMode::Auto;
-  // Saved per-provider overrides, in Mem; see RuntimeReviewerOverride.
   Array<ProviderModelChoice> PermissionReviewerModels;
   bool YoloAcknowledged = false;
-  // Keeps a one-run CLI mode from leaking into unrelated settings saves.
   bool PermissionModeOverridden = false;
   bool Rounded = true;
   PromptContext* Prompt;
   PromptContextOptions PromptOptions;
-  // Allocated from CommandMem: consume it before dispatching anything else.
   StrView PendingPrompt;
   HarnessEventPump* EventPump;
   HarnessEventSink EventSink;
@@ -79,15 +72,11 @@ struct InteractiveRuntime {
   AppAuth* Auth;
   AppExtensions* Extensions;
   FreehandContextExtension* FreehandContext;
-  // Null when memory is off for this run.
   MemoryExtension* Memory;
-  // The persisted setting, which a run-level override leaves untouched.
   bool MemoryEnabled = true;
   StrView DreamModel;
   bool HasCacheIdleMinutes = false;
   u32 CacheIdleMinutes = 0;
-  // Bumped by RuntimeAnnounceSession, so idle work armed for one session never
-  // fires on the next.
   u64 SessionGeneration = 0;
 };
 
@@ -98,7 +87,6 @@ inline u32 RuntimeCacheIdleMinutes(const InteractiveRuntime* rt) {
   return rt->Spec ? rt->Spec->PromptCacheIdleMinutes : 0;
 }
 
-// The active provider's saved reviewer model; empty means its default.
 inline StrView RuntimeReviewerOverride(const InteractiveRuntime* rt) {
   return rt->Spec ? ProviderModelChoice_Find(&rt->PermissionReviewerModels, rt->Spec->Id)
                   : StrView{};
@@ -120,8 +108,6 @@ AppExtension ShellDirectoryExtension_Make(ShellDirectoryExtension* state,
 
 void RuntimeAnnounceSession(InteractiveRuntime* rt, StrView projectKey,
                             DurableId sessionId);
-
-// One session per process; the signal handler has no other way to reach it.
 
 extern volatile i32 g_abort;
 extern AgentHarness* g_activeHarness;
@@ -148,8 +134,6 @@ RuntimeInputResult RuntimeReadText(InteractiveRuntime* rt, Arena* arena,
                                    StrView category = SVL("Commands"),
                                    TextInputMode mode = TextInputMode::Plain);
 
-// Safe from a tool worker thread: the TUI's input thread serves the modal, and
-// the plain REPL's main thread is parked in AgentHarness_Run.
 AgentAskUser RuntimeAskUser(InteractiveRuntime* rt);
 
 volatile i32* RuntimeBeginOperation(InteractiveRuntime* rt, const AppCommandUx* ux,
@@ -162,7 +146,6 @@ AppCommandHandlerResult CommandResult(SessionResult result, StrView successMessa
 AppCommandHandlerResult RuntimeOwnedFailure(InteractiveRuntime* rt, StrView message);
 AppCommandHandlerResult ReturnToCommandPalette(InteractiveRuntime* rt);
 
-// Every InteractiveRuntime must go through this: uncreated arenas trap.
 void InteractiveRuntime_Init(InteractiveRuntime* rt, Arena* mem);
 void InteractiveRuntime_Release(InteractiveRuntime* rt);
 void RuntimeSetPromptOptions(InteractiveRuntime* rt,
@@ -170,7 +153,6 @@ void RuntimeSetPromptOptions(InteractiveRuntime* rt,
 bool RuntimePersistSettings(InteractiveRuntime* rt);
 bool RuntimeRefreshPermissionReviewer(InteractiveRuntime* rt);
 
-// Use this, not AppCommand_Dispatch, so CommandMem cannot grow.
 AppCommandDispatchResult RuntimeDispatchCommand(InteractiveRuntime* rt, StrView input,
                                                 const AppCommandHandlers* handlers,
                                                 const AppCommandUx* ux);

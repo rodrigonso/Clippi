@@ -206,7 +206,6 @@ void TestJson() {
   CHECK(StrView_Contains(StrBuf_View(&unsupportedErr),
                          "unsupported schema keyword"));
 
-  // Pre-sized string parsing avoids doubling waste in the arena.
   {
     Arena parseArena = ArenaCreate();
     StrBuf bigJson = StrBuf_Make(&a, 131200);

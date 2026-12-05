@@ -18,7 +18,6 @@ struct MarkdownPalette {
 const MarkdownPalette& Markdown_DefaultPalette();
 
 struct MarkdownOpts {
-  // Passed per render, never cached: LineModel_FitsAtWidth re-renders at a trial width.
   u16 Width;
   bool Color;
   u8 Accent;
@@ -32,14 +31,9 @@ inline MarkdownOpts MarkdownOpts_Make(u16 width, bool color, u8 accent = 0) {
   return opts;
 }
 
-// Rows carry their wrap prefix in SpanLine::Continuation; callers adding an outer
-// prefix must concatenate onto it rather than overwrite it.
 void Markdown_Render(Arena* a, StrView md, Array<SpanLine>* out, MarkdownOpts opts);
 
-// Spans borrow `line` except the " (url)" link suffix, which is allocated in `a`.
 void Markdown_Inline(Arena* a, StrView line, Style base, Array<Span>* out,
                      bool color = true);
 
-// Returns the furthest byte offset >= fromOffset that is a guaranteed top-level
-// block boundary (blank line followed by a complete column-0 non-list line).
 u32 Markdown_FindStableSplit(StrView md, u32 fromOffset);

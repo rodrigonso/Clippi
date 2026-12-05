@@ -22,12 +22,8 @@ SessionResult AgentHarness_Append(AgentHarness* harness, SessionRecord* records,
                                   u32 count,
                                   bool rejectIfCancelled = false);
 
-// The copy's backing arrays stay valid for the harness's lifetime: the arena
-// never frees an abandoned block.
 SessionReduction AgentHarness_ReduceSnapshot(AgentHarness* harness);
 
-// Drains under StateLock. Queues are memory-only: a drained-but-unflushed item
-// is lost if the process exits. `outMessages` get harness-lifetime clones.
 SessionResult AgentHarness_FlushQueue(AgentHarness* harness, Array<Message>* queue,
                                       DurableId* ioHead, u32* outFlushedCount,
                                       Array<Message>* outMessages = nullptr);

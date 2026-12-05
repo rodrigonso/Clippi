@@ -44,7 +44,6 @@ bool ApplyEffortOverride(Model* model, ModelRequestProfile* preference,
     profile->Effort = ModelEffort::None;
     return true;
   }
-  // Cold containers have no cached catalog metadata; trust an explicit CLI flag.
   if (model->EffortMask == 0) {
     model->Reasoning = true;
     model->EffortMask = ModelEffort_Bit(effort);

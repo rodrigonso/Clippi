@@ -430,7 +430,6 @@ void TestSkills() {
   Arena scratch = ArenaCreate((usize)64 << 20);
   StrView root = SVL("clippi_skills_test");
   CHECK(Fs_MkdirP(&scratch, root));
-  // Stop ancestor skill discovery at the fixture, not the enclosing worktree.
   CHECK(Fs_MkdirP(&scratch, Fs_Join(&scratch, root, SVL(".git"))));
 
   TestFrontmatter(&scratch);

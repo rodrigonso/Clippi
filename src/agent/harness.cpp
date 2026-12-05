@@ -13,7 +13,6 @@ SessionResult EnsureIdleLocked(const AgentHarness* harness, StrView busyMessage)
   return SessionResult_Ok();
 }
 
-// Clone only the active member: payloads share storage.
 SessionResult CloneHarnessEvent(Arena* arena, const AgentHarnessEvent* source,
                                 AgentHarnessEvent* out) {
   AgentHarnessEvent clone = *source;
@@ -76,12 +75,8 @@ void MarkWatcherLagged(AgentHarnessWatch* watch) {
   Cond_Broadcast(&watch->Changed);
 }
 
-// Merging adjacent same-block text deltas keeps a slow consumer from exhausting
-// the ring; ordering is unaffected.
 constexpr u32 WATCH_COALESCE_LIMIT = (u32)64 << 10;
 
-// The ring's arena is only reclaimed on drain: go lagged well before ArenaAlloc
-// would trap on the reservation.
 constexpr usize WATCH_ARENA_SOFT_LIMIT = (usize)32 << 20;
 
 bool CoalesceStreamDelta(AgentHarnessWatch* watch, const AgentHarnessEvent* event) {
@@ -112,7 +107,6 @@ bool CoalesceStreamDelta(AgentHarnessWatch* watch, const AgentHarnessEvent* even
   return true;
 }
 
-// Durable records are never dropped. False when every queued event is durable.
 bool DropOldestTransient(AgentHarnessWatch* watch) {
   for (u32 i = 0; i < watch->Count; i++) {
     u32 index = (watch->Head + i) % watch->Capacity;
@@ -138,8 +132,6 @@ void EnqueueWatcherEvent(AgentHarnessWatch* watch, const AgentHarnessEvent* even
     Cond_Signal(&watch->Changed);
     return;
   }
-  // Dropping reclaims no arena: a never-draining consumer must go lagged before
-  // ArenaAlloc traps.
   if (watch->Mem.Used > WATCH_ARENA_SOFT_LIMIT) {
     MarkWatcherLagged(watch);
     return;
@@ -155,7 +147,6 @@ void EnqueueWatcherEvent(AgentHarnessWatch* watch, const AgentHarnessEvent* even
     MarkWatcherLagged(watch);
     return;
   }
-  // The clone is exact-fit; the previous occupant's capacity is gone.
   slot->StreamCapacity = 0;
   watch->Count++;
   if (event->Kind == AgentHarnessEventKind::DurableRecord) watch->Cursor = event->Cursor;
@@ -201,8 +192,6 @@ SessionResult CloneReduction(Arena* arena, const SessionReduction* source,
   return SessionResult_Ok(copy.RecordCount);
 }
 
-// StateLock keeps the projection's borrowed content stable until selected
-// messages have been cloned. Neither projection scratch nor tree state escapes.
 SessionResult BuildTranscriptLocked(Arena* arena, AgentHarness* harness,
                                     u32 maxMessages,
                                     AgentTranscriptSnapshot* out) {
@@ -270,7 +259,6 @@ void CloseRegisteredWatchers(AgentHarness* harness) {
   harness->WatcherCount = 0;
 }
 
-// Requires WatcherLock.
 void PublishToWatchersLocked(AgentHarness* harness, AgentHarnessEvent* event) {
   if (event->Kind == AgentHarnessEventKind::DurableRecord)
     harness->PublishedCursor = event->Record->Seq;
@@ -286,7 +274,6 @@ void PublishToWatchersLocked(AgentHarness* harness, AgentHarnessEvent* event) {
   }
 }
 
-// Takes only WatcherLock; safe with StateLock held (declared lock order).
 void PublishToWatchers(AgentHarness* harness, AgentHarnessEvent* event) {
   ScopedLock lock(&harness->WatcherLock);
   PublishToWatchersLocked(harness, event);
@@ -323,8 +310,6 @@ void ResetQueuesIfEmptyLocked(AgentHarness* harness) {
   harness->Queues.NextTurn = Array_Make<Message>(&harness->Queued, 4);
 }
 
-// `result` is rewritten in place because its message may point into Work, which
-// is trimmed here. Copied to LastResult, not append-only State.
 void CompleteAgentTurnLocked(AgentHarness* harness, AgentTurnKind turn,
                              SessionResult* result,
                              const AgentRunMetrics* metrics) {
@@ -372,8 +357,6 @@ SessionResult AgentHarness_Append(AgentHarness* harness, SessionRecord* records,
   }
   if (!SessionResult_IsOk(result)) return result;
 
-  // The echoed payload may live in the repository's arena: clone into State now,
-  // while it is still valid.
   for (u32 i = 0; i < count; i++) {
     SessionRecord persistent = {};
     SessionResult cloned = SessionRecord_Clone(&harness->State, &records[i], &persistent);
@@ -446,8 +429,6 @@ SessionResult AgentHarness_FlushQueue(AgentHarness* harness, Array<Message>* que
     ScopedLock lock(&harness->StateLock);
     ResetQueuesIfEmptyLocked(harness);
   }
-  // Append rewrote each record in place with its harness-lifetime clone, so
-  // these values outlive the scratch arena released below.
   if (outMessages) {
     for (u32 i = 0; i < records.Count; i++)
       Array_Push(outMessages, records.Data[i].MessageEntry.Value);
@@ -631,7 +612,6 @@ SessionResult AgentHarness_Init(AgentHarness* harness, SessionLog log,
     }
   }
 
-  // The only ReadAll: it already deep-clones into State, so no extra copy.
   Array<SessionRecord> loaded = {};
   SessionResult read = SessionLog_ReadAll(&harness->Log, &harness->State, &loaded);
   if (!SessionResult_IsOk(read)) {
@@ -745,8 +725,6 @@ static SessionResult StartWatch(Arena* arena, AgentHarness* harness, u32 capacit
 
   SessionResult result = {};
   {
-    // Snapshot and registration must be atomic w.r.t. appends, which publish under
-    // StateLock; holding it across both suffices.
     ScopedLock lock(&harness->StateLock);
     bool full = false;
     {
@@ -818,7 +796,6 @@ SessionResult AgentHarness_WatchNext(Arena* arena, AgentHarnessWatch* watch,
     Mutex_Unlock(&watch->Lock);
     return SessionResult_Ok(dropped.Cursor);
   }
-  // Drain before closing so a consumer still gets trailing turn_end/agent_end.
   if (watch->Count == 0) {
     watch->Waiting--;
     Mutex_Unlock(&watch->Lock);
@@ -942,16 +919,6 @@ void AgentHarness_SetWritableRoots(AgentHarness* harness, const StrView* roots,
   harness->Config.WritableRoots = roots;
   harness->Config.WritableRootCount = count;
   AgentPermissionEngine_SetWritableRoots(&harness->Permissions, roots, count);
-}
-
-bool AgentHarness_ResolvePermissionRequest(AgentHarness* harness, Arena* arena,
-                                           StrView requestId,
-                                           volatile i32* abort,
-                                           StrView* outMessage,
-                                           StrBuf* error) {
-  return harness &&
-         AgentPermission_ResolveRequest(&harness->Permissions, arena, requestId,
-                                        abort, outMessage, error);
 }
 
 u32 AgentContext_EstimateMessageTokens(const Message* message) {
@@ -1143,8 +1110,6 @@ SessionResult AgentHarness_Fork(Arena* arena, AgentHarness* harness,
       return SessionResult_Error(SessionStatus::Busy, SVL("agent harness is running"));
     if (harness->Records.Count == 0)
       return SessionResult_Error(SessionStatus::InvalidState, SVL("agent harness has no session root"));
-    // The repository may read the live source log until Fork returns. Keep
-    // its head and lifetime stable, while allowing read-only snapshots.
     Atomic_StoreI32(&harness->Running, 1);
     ResetLastResultLocked(harness);
     const SessionRecord* root = &harness->Records.Data[0];

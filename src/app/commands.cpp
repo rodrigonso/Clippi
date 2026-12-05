@@ -393,7 +393,6 @@ static AppCommandHandlerResult HandleForkCommand(
   SessionResult forked =
       AgentHarness_Fork(&scratch, rt->Harness, rt->Sessions, head, {}, {},
                         &forkLog, &forkInfo);
-  // RuntimeSwitchToLog takes ownership of the log, including on failure.
   if (SessionResult_IsOk(forked))
     forked = RuntimeSwitchToLog(rt, forkLog, &forkInfo, ux);
   ArenaRelease(&scratch);
@@ -711,7 +710,6 @@ static AppCommandHandlerResult HandleReloadCommand(
   }
   PromptContextOptions options = rt->PromptOptions;
   options.ProjectTrusted = trust.Trusted;
-  // Settings strings live in `scratch`; the context copies what it keeps.
   options.SettingsSkillPaths = settings.Skills.Data;
   options.SettingsSkillPathCount = settings.Skills.Count;
   options.SettingsPromptTemplatePaths = settings.PromptTemplates.Data;
@@ -725,7 +723,6 @@ static AppCommandHandlerResult HandleReloadCommand(
     return result;
   }
 
-  // Copied out of `scratch`, which the settings strings live in.
   Array<ProviderModelChoice> previousReviewers = rt->PermissionReviewerModels;
   Array<ProviderModelChoice> reviewers = {};
   for (u32 i = 0; i < permissionReviewerModels.Count; i++)
@@ -934,7 +931,6 @@ static bool HandlePromptTemplateCommand(void* user, const AppCommandUx*,
   return true;
 }
 
-// `/clear` is here only to cancel; the reset still runs on the main loop.
 static TuiCommandInline InlineActionFor(AppCommandKind kind) {
   switch (kind) {
     case AppCommandKind::Debug: return TuiCommandInline::Debug;

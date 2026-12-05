@@ -86,8 +86,6 @@ void RespondAndClose(LoopbackSocket s, u32 status, StrView html) {
   CloseSocket(s);
 }
 
-// Reads through the blank line so closing does not reset the connection while the browser has
-// bytes queued. `buf` holds REQUEST_HEAD_CAPACITY + 1 bytes.
 bool ReadHead(LoopbackSocket s, volatile i32* abort, char* buf, StrView* out) {
   u32 length = 0;
   u64 deadline = MonotonicMillis() + CLIENT_READ_TIMEOUT_MS;
@@ -144,7 +142,6 @@ bool LoopbackServer_OpenPort(LoopbackServer* server, u16 port) {
     WSACleanup();
     return false;
   }
-  // Otherwise another local process could bind the port with SO_REUSEADDR and receive the authorization code.
   BOOL exclusive = TRUE;
   setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&exclusive,
              sizeof(exclusive));
@@ -155,7 +152,6 @@ bool LoopbackServer_OpenPort(LoopbackServer* server, u16 port) {
 #if defined(SO_NOSIGPIPE)
   setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
-  // A fixed port is reused across attempts, so a previous attempt's TIME_WAIT must not block the bind.
   if (port) setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 #endif
   sockaddr_in addr = {};
@@ -212,7 +208,6 @@ LoopbackWait LoopbackServer_Accept(LoopbackServer* server, Arena* arena,
 #endif
 #endif
     LoopbackSocket client = (LoopbackSocket)accepted;
-    // Skipped connections must cost no arena memory, or a local process could exhaust the arena.
     char buf[REQUEST_HEAD_CAPACITY + 1];
     StrView head = {};
     bool isGet = false;

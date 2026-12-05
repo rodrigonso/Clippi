@@ -27,7 +27,6 @@ const char* INSTALL_COMMAND =
     "\"[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; "
     "irm " CLIPPI_INSTALL_SCRIPT_BASE_URL "install.ps1 | iex\"";
 #else
-// Download first: in `curl | sh` a failed download still exits 0.
 const char* INSTALL_COMMAND =
     "script=$(curl -fsSL " CLIPPI_INSTALL_SCRIPT_BASE_URL "install.sh) && "
     "printf '%s\\n' \"$script\" | sh";
@@ -35,7 +34,6 @@ const char* INSTALL_COMMAND =
 
 bool IsSeparator(char c) { return c == '/' || c == '\\'; }
 
-// `value` is UTF-8; the narrow CRT call would read it in the ANSI code page.
 void SetEnv(const char* name, const char* value) {
 #if defined(_WIN32)
   wchar_t wideName[64];
@@ -162,7 +160,6 @@ int RunUpgrade(Arena* arena, const char* version) {
   SetEnv("CLIPPI_INSTALL_DIR", StrView_DupCStr(arena, prefix));
   SetEnv("CLIPPI_INSTALL_VERSION", version);
 #if defined(_WIN32)
-  // Windows PowerShell cannot load the PowerShell 7 modules it would inherit.
   SetEnv("PSModulePath", nullptr);
 #endif
   fflush(stdout);
@@ -198,7 +195,6 @@ StrView UpdateCache_Format(Arena* arena, const UpdateCache* cache) {
 }
 
 bool UpdateCache_IsStale(const UpdateCache* cache, u64 nowMs) {
-  // A future timestamp (clock moved back) must not suppress checks.
   return !cache->CheckedAtMs || nowMs < cache->CheckedAtMs ||
          nowMs - cache->CheckedAtMs >= UPDATE_CHECK_INTERVAL_MS;
 }

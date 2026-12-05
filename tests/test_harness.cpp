@@ -196,7 +196,6 @@ struct GateScript {
   bool Terminate;
   StrView TerminateOnlyTool;
   u32 Calls;
-  // Copied, not viewed: the gate's inputs live in the turn's recycled scratch arena.
   char LastCallId[64];
   u32 LastCallIdLength;
   char LastArgumentsJson[128];
@@ -403,7 +402,6 @@ AgentHarnessConfig ScriptConfig(ScriptProvider* script, Tool* tools, u32 toolCou
 struct LimitPrompter {
   u32 ContinueTimes;
   u32 Calls;
-  // Copied out: the question's arena is recycled every turn.
   char Questions[8][160];
   u32 LastChoiceCount;
   bool Unavailable;
@@ -3284,7 +3282,6 @@ static void TestHarnessWatchDrainsAfterClose() {
 
   CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("hello"))));
 
-  // Close before reading so every event of the run is still in the ring buffer.
   CHECK(SessionResult_IsOk(AgentHarness_WatchRequestClose(&watch)));
   CHECK_ALL(watch.Closed, !watch.Registered, watch.Owner == nullptr,
             harness.WatcherCount == 0);
@@ -3450,7 +3447,6 @@ void TestHarnessStateGrowthRate() {
     CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("prompt"))));
   }
 
-  // ~2 KB of text per turn; 6 KB/turn allows arena-growth slack but not a second copy.
   usize perTurn = harness.State.Used / kTurns;
   CHECK_ALL(harness.Records.Count == kTurns * 2 + 1, perTurn > sizeof(body),
             perTurn < (usize)6 * 1024);
@@ -3460,7 +3456,6 @@ void TestHarnessStateGrowthRate() {
   ArenaRelease(&arena);
 }
 
-// Samples Work from inside a tool call, the only place it is observable mid-run.
 struct WorkPeakProbe {
   AgentHarness* Harness;
   usize Peak;
@@ -3589,7 +3584,6 @@ void TestHarnessOverrideOutlivesTurnArena() {
   SessionLog log = {};
   CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
 
-  // Big enough to be reallocated over; arena-allocated so .bss doesn't skew --benchmark.
   const u32 filledLength = 128 * 1024;
   char* filled = ArenaPushArray(&arena, char, filledLength);
   for (u32 i = 0; i < filledLength; i++) filled[i] = 'Z';
@@ -4014,7 +4008,6 @@ void TestHarnessWorkArenaTrim() {
   CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("long"))));
   usize afterLong = harness.Work.Committed;
 
-  // 1 MiB keep (driver.h WORK_ARENA_KEEP_BYTES) + one 64 KiB commit chunk.
   usize floor = ((usize)1 << 20) + (usize)64 * 1024;
   CHECK_ALL(afterShort <= floor, afterLong <= floor, harness.Work.Used == 0);
 
@@ -4554,7 +4547,6 @@ struct MutationAdmissionProbe {
 
 SessionResult AdmissionAppend(void* user, SessionRecord* record) {
   MutationAdmissionProbe* probe = (MutationAdmissionProbe*)user;
-  // Runs under StateLock after public admission released it: the old check/unlock/append gap.
   CHECK(probe->Harness->Running);
   CHECK(DurableId_Eq(probe->Harness->Reduction.HeadId, probe->Head));
   if (record->Kind != SessionRecordKind::SessionName)

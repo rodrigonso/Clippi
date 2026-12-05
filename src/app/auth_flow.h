@@ -11,7 +11,6 @@ struct RuntimeSelection {
 
 void AppAuth_Invalidate(AppAuth* auth);
 
-// `user` is an AppAuth*.
 bool AppResolveAuth(void* user, Arena* arena, StrView provider, volatile i32* abort,
                     ProviderAuth* out);
 

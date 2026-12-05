@@ -18,7 +18,6 @@ struct Thread {
 bool Thread_Start(Thread* t, ThreadFn fn, void* arg);
 void Thread_Join(Thread* t);
 
-// `task` must remain alive until the submitted callback has completed.
 bool ThreadPool_Submit(ThreadPoolTask* task, ThreadFn fn, void* arg);
 
 struct Mutex {
@@ -43,8 +42,6 @@ void Cond_Broadcast(CondVar* c);
 
 void Sleep_Ms(u32 ms);
 
-// MSVC volatile has acquire/release semantics only under /volatile:ms, so both sides go through
-// these. Relaxed is intentional: a cancellation flag publishes no data alongside itself.
 void Atomic_StoreI32(volatile i32* target, i32 value);
 i32 Atomic_LoadI32(const volatile i32* target);
 

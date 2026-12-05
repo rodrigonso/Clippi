@@ -1000,7 +1000,6 @@ static bool ChildSeesLockBusy(Arena* arena, StrView lockPath) {
   return system(StrBuf_CStr(&command)) == 0;
 }
 
-// A session with no user content is never written to disk; durable fixtures must say something.
 static void PersistWithUserMessage(Arena* arena, SessionLog* log,
                                    DurableId entryId) {
   Array<SessionRecord> records = {};

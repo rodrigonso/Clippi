@@ -190,16 +190,6 @@ bool EventList(UiContext* ui, UiNode* node, const UiEvent& event) {
   return true;
 }
 
-bool EventScrollView(UiContext*, UiNode* node, const UiEvent& event) {
-  UiScrollState* state = (UiScrollState*)node->User;
-  if (!state || event.Kind != UiEventKind::Wheel) return false;
-  state->Offset += event.Delta * 3;
-  if (state->Offset < 0) state->Offset = 0;
-  if (state->Offset > state->MaxOffset) state->Offset = state->MaxOffset;
-  state->Follow = state->Offset >= state->MaxOffset;
-  return true;
-}
-
 struct ScrollbarData {
   UiScrollState* State;
   Style Track;
@@ -488,7 +478,7 @@ void CancelInput(void* persistent) {
   if (state) state->Dragging = false;
 }
 
-}  // namespace
+}
 
 u32 Ui_BeginRow(UiContext* ui, UiKey key, UiLayoutStyle layout) {
   UiNodeDesc desc = {};
@@ -576,17 +566,6 @@ u32 Ui_SelectableList(UiContext* ui, UiKey key, UiListProps props) {
   desc.Flags = UI_NODE_FOCUSABLE;
   desc.Layout = props.Layout;
   return Ui_Leaf(ui, desc);
-}
-
-u32 Ui_BeginScrollView(UiContext* ui, UiKey key, UiScrollState* state,
-                       UiLayoutStyle layout) {
-  UiNodeDesc desc = {};
-  desc.Kind = UiNodeKind::ScrollView;
-  desc.Key = key;
-  desc.Ops.Event = EventScrollView;
-  desc.User = state;
-  desc.Layout = layout;
-  return Ui_Begin(ui, desc);
 }
 
 u32 Ui_Scrollbar(UiContext* ui, UiKey key, UiScrollState* state,

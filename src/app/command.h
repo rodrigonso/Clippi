@@ -51,7 +51,6 @@ struct AppCommand {
   StrView Name;
 };
 
-// Views point into `input`.
 AppCommand AppCommand_Parse(StrView input);
 
 enum class AppLoopAction : u8 {
@@ -110,7 +109,6 @@ struct AppCommandHandlers {
 };
 
 struct AppCommandDispatchResult {
-  // Every slash input, even unknown, is handled and never sent to the model.
   bool Handled;
   AppLoopAction Action;
 };

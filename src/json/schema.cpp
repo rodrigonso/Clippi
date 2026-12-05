@@ -309,8 +309,6 @@ bool ValidateComposition(Arena* arena, const JsonValue* schemas,
                          JsonValue* value, bool requireExactOne,
                          bool allowCoerce, StrBuf* err, StrView path) {
   if (requireExactOne) {
-    // Check uncoerced matches first so a native match (e.g. "1" as string) is not
-    // falsely rejected by a sibling branch that only accepts it via coercion.
     u32 exactMatches = 0;
     JsonValue* exactMatched = nullptr;
     for (u32 i = 0; i < schemas->Count; i++) {

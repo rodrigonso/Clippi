@@ -6,7 +6,6 @@
 #define OPENROUTER_OAUTH_AUTHORIZE_URL "https://openrouter.ai/auth"
 #define OPENROUTER_OAUTH_CALLBACK_PATH "/callback"
 
-// An empty `callbackUrl` selects OpenRouter's headless (paste-the-code) mode.
 StrView OpenRouterOAuth_AuthorizeUrl(Arena* arena, const OAuthPkce* pkce,
                                      StrView callbackUrl);
 

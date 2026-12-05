@@ -65,10 +65,12 @@ static bool RunTool(const Tool& t, Arena* a, StrView argsJson, ToolResult* out,
   return t.Execute(t.Ctx, a, SV("id"), &args, abort, updates, out, err);
 }
 
+#if !defined(_WIN32)
 static bool CaptureChunk(void* user, StrView chunk) {
   StrBuf_Append((StrBuf*)user, chunk);
   return true;
 }
+#endif
 
 static bool DescribeToolPermission(Arena* a, const Tool& tool,
                                    StrView argsJson, StrView workingDirectory,
@@ -537,7 +539,6 @@ static void TestShellOverflow(Arena* a) {
     FILE* f = fopen(source, "wb");
     CHECK(f != nullptr);
     if (!f) return;
-    // Comfortably past both the 2000-line and 50KB limits.
     for (u32 i = 0; i < 3000; i++) fprintf(f, "line %u padding padding\n", i);
     fclose(f);
   }
@@ -695,17 +696,6 @@ static void TestShell(Arena* a) {
   }
 #endif
 
-  StrBuf directOutput = StrBuf_Make(a, 64);
-  StrView directArgs[] = {SVL("--echo-arg"), SVL("spaces \" & | stay literal")};
-  StrView testExecutable = Fs_RealPath(a, SV(g_test_executable));
-  ExecArgvSink directSink = {};
-  directSink.User = &directOutput;
-  directSink.OnStdout = CaptureChunk;
-  ExecArgvResult direct =
-      Exec_RunArgv(a, testExecutable, directArgs, 2, 10000, nullptr, directSink);
-  CHECK_ALL(direct.Spawned, direct.ExitCode == 0,
-            StrView_EqCStr(StrBuf_View(&directOutput), "spaces \" & | stay literal"));
-
   StrView spawnDir = Fs_Join(a, SVL("out"), SVL("clippi-spawn-\xc3\xa9\xe4\xb8\xad"));
   Fs_RemoveTree(a, spawnDir);
   CHECK(Fs_MkdirP(a, spawnDir));
@@ -726,7 +716,6 @@ static void TestShell(Arena* a) {
     File_ReadAll(a, marker, &spawned);
   }
   CHECK(StrView_Contains(spawned, "spawned"));
-  // The detached child may still hold the file it just wrote.
   bool spawnRemoved = false;
   for (u32 i = 0; i < 80 && !spawnRemoved; i++) {
     spawnRemoved = Fs_RemoveTree(a, spawnDir);
@@ -936,11 +925,7 @@ static void TestExecSandbox(Arena* arena) {
 #else
   StrView probeCmd = SVL("{\"command\":\"echo sb=$CLIPPI_SANDBOX\"}");
 #endif
-  bool probeOk = RunTool(shell, arena, probeCmd, &out, &err);
-  if (!probeOk) {
-    fprintf(stderr, "sandbox probe failed: %.*s\n", (int)err.Length, err.Data);
-  }
-  CHECK(probeOk);
+  CHECK(RunTool(shell, arena, probeCmd, &out, &err));
   CHECK(out.Content.Count == 1 &&
         StrView_Contains(out.Content.Data[0].Text, "sb=1"));
 
@@ -1060,7 +1045,6 @@ static void TestPersistentShell(Arena* a) {
     CHECK(StrView_Contains(out.Content.Data[0].Text, "(no active sessions)"));
   }
 
-  // Stateful interactive shell retains variables across writes.
   {
     ToolResult started = {};
     StrBuf err = StrBuf_Make(a, 128);
@@ -1112,7 +1096,6 @@ static void TestPersistentShell(Arena* a) {
     CHECK(StrView_Contains(killOut.Content.Data[0].Text, "status: killed"));
   }
 
-  // Background command: returns running, lists active, read collects exit + auto-reaps.
   {
     ToolResult bg = {};
     StrBuf bgErr = StrBuf_Make(a, 128);
@@ -1155,8 +1138,6 @@ static void TestPersistentShell(Arena* a) {
     CHECK(StrView_Contains(after.Content.Data[0].Text, "(no active sessions)"));
   }
 
-  // read honors wait_ms even when earlier output is already buffered, rather
-  // than returning early on the first line; wait_ms=0 polls immediately.
   {
     ToolResult st = {};
     StrBuf stErr = StrBuf_Make(a, 128);
@@ -1174,7 +1155,6 @@ static void TestPersistentShell(Arena* a) {
     StrView sid = ExtractSessionId(st.Content.Data[0].Text);
     CHECK(sid.Length > 0);
 
-    // Give chunk1 time to land in the ring buffer before calling read.
     Sleep_Ms(120);
 
     StrBuf readArgs = StrBuf_Make(a, 96);
@@ -1190,7 +1170,6 @@ static void TestPersistentShell(Arena* a) {
               StrView_Contains(rd.Content.Data[0].Text, "status: exited (code 0)"));
   }
 
-  // close_stdin sends EOF to a command reading stdin.
   {
     ToolResult st = {};
     StrBuf stErr = StrBuf_Make(a, 128);
@@ -1219,7 +1198,6 @@ static void TestPersistentShell(Arena* a) {
     CHECK(StrView_Contains(wr.Content.Data[0].Text, "got:hello_eof"));
   }
 
-  // Validation and KillAll cleanup.
   {
     ToolResult out = {};
     StrBuf err = StrBuf_Make(a, 128);

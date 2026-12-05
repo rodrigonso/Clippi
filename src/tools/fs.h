@@ -17,12 +17,10 @@ bool Fs_IsDir(StrView path);
 bool Fs_MkdirP(Arena* arena, StrView path);
 StrView Fs_RealPath(Arena* arena, StrView path);
 bool Fs_Remove(Arena* arena, StrView path);
-// Links and junctions inside are removed, never followed.
 bool Fs_RemoveTree(Arena* arena, StrView path);
 
 StrView Fs_PermissionPath(Arena* arena, StrView workingDirectory, StrView path);
 
-// Inputs must already be canonical.
 bool Fs_PathContained(StrView root, StrView path);
 
 bool Fs_IsSep(char c);
@@ -33,7 +31,6 @@ StrView Fs_Base(StrView path);
 StrView Fs_Ext(StrView path);
 StrView Fs_Join(Arena* arena, StrView a, StrView b);
 StrView Fs_ToPosix(Arena* arena, StrView path);
-StrView Fs_Relativize(Arena* arena, StrView root, StrView path);
 
 struct FsEntry {
   StrView Name;
@@ -44,11 +41,6 @@ struct FsEntry {
 };
 
 Array<FsEntry> Fs_ListDir(Arena* arena, StrView dir, bool* ok);
-
-// Names borrowed until `visit` returns; buffers taken from `scratch` stay there.
-typedef bool (*FsEntryVisitor)(void* user, const FsEntry& entry);
-bool Fs_ForEachEntry(Arena* scratch, StrView dir, volatile i32* abort, StrBuf* err,
-                     FsEntryVisitor visit, void* user);
 
 struct FsIgnorePattern {
   StrView BaseRel;

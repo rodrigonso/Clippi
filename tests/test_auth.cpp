@@ -588,7 +588,6 @@ static void WriteWhileLocked(void* user) {
 }
 #endif
 
-// Windows only: POSIX record locks belong to the process, so same-process reacquire succeeds.
 static void TestStoreLock() {
 #if defined(_WIN32)
   Arena a = ArenaCreate();

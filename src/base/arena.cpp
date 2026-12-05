@@ -64,7 +64,6 @@ Arena ArenaCreate(usize reserveBytes) {
 void* ArenaAlloc(Arena* a, usize size, usize align) {
   usize mask = align - 1;
   usize pos = (a->Used + mask) & ~mask;
-  // Checked as a remainder: `pos + size` can wrap for a huge size.
   FFI(pos > a->Reserved || size > a->Reserved - pos);
   usize newUsed = pos + size;
   if (newUsed > a->Committed) ArenaCommitTo(a, newUsed);
@@ -86,16 +85,13 @@ void ArenaResetSecure(Arena* a) {
 
 void ArenaTrim(Arena* a, usize keepBytes) {
   if (!a->Base) return;
-  // Only safe once the contents are dead: the pages go back to the OS.
   FFI(a->Used > keepBytes);
-  // Compared before rounding: RoundUp overflows to 0 near SIZE_MAX.
   if (keepBytes >= a->Committed) return;
   usize keep = RoundUp(keepBytes, ARENA_COMMIT_CHUNK);
   if (keep >= a->Committed) return;
 #if defined(_WIN32)
   if (!VirtualFree(a->Base + keep, a->Committed - keep, MEM_DECOMMIT)) CLIPPI_TRAP();
 #else
-  // MADV_FREE reclaims physical pages on macOS (MADV_DONTNEED does not); run before PROT_NONE.
   madvise(a->Base + keep, a->Committed - keep, MADV_FREE);
   if (mprotect(a->Base + keep, a->Committed - keep, PROT_NONE) != 0) CLIPPI_TRAP();
 #endif
@@ -110,7 +106,6 @@ void ArenaRestore(Arena* a, usize pos) {
 
 void ArenaRelease(Arena* a) {
   if (!a->Base) return;
-  // Unpoison before returning address space to the OS so future mappings see clean shadow memory.
   if (a->Committed) CLIPPI_ASAN_UNPOISON(a->Base, a->Committed);
 #if defined(_WIN32)
   VirtualFree(a->Base, 0, MEM_RELEASE);

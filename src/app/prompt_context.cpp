@@ -309,7 +309,6 @@ bool HasTool(const PromptContextOptions* options, StrView name) {
   return false;
 }
 
-// Read only at build time so the system prompt stays stable within a session.
 void DiscoverMemory(PromptContext* context, const PromptContextOptions* options) {
   if (!options->MemoryStore.Length) return;
   WikiLocation location = {};

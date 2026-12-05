@@ -8,7 +8,6 @@ const u32 kTabStop = 8;
 
 bool InRange(unsigned char c, unsigned char lo, unsigned char hi) { return c >= lo && c <= hi; }
 
-// Only CSI and OSC are full sequences; any other ESC-led byte drops just the ESC, matching pi's stripAnsi.
 u32 ConsumeEscape(StrView in, u32 i) {
   u32 n = in.Length;
   u32 j = i + 1;
@@ -67,14 +66,13 @@ void Sanitize_Display(StrBuf* out, StrView in) {
       i = j;
       continue;
     }
-    // Carriage return, other C0, DEL, and C1 (U+009B is a one-character CSI): drop.
     if (Utf8IsControl(cp)) {
       i = j;
       continue;
     }
 
     if (cp == 0xFFFD)
-      StrBuf_AppendUtf8(out, cp);  // malformed bytes never reach the terminal raw
+      StrBuf_AppendUtf8(out, cp);
     else
       StrBuf_Append(out, StrView{in.Data + i, j - i});
     col += CharWidth(cp);

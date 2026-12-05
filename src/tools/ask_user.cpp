@@ -6,7 +6,6 @@
 
 static constexpr u32 ASK_USER_MAX_CHOICES = 16;
 
-// Explicit nulls mean "not supplied"; exclusivity is enforced below.
 static const JsonValue* AskUserArg(const ToolArgs* args, const char* key) {
   const JsonValue* value = ToolArgs_Get(args, key);
   return value && value->Kind != JsonKind::Null ? value : nullptr;
@@ -82,7 +81,6 @@ static bool AskUserExec(void* ctx, Arena* arena, StrView id, const ToolArgs* arg
     }
   }
 
-  // Asking would block indefinitely on a run that is already being torn down.
   if (abort && Atomic_LoadI32(abort)) {
     StrBuf_AppendCStr(err, "cancelled before the question could be asked");
     return false;
@@ -97,7 +95,6 @@ static bool AskUserExec(void* ctx, Arena* arena, StrView id, const ToolArgs* arg
       AgentAskUser_Invoke(context ? &context->Ask : nullptr, arena, &request);
 
   if (response.Status == AgentAskStatus::Unavailable) {
-    // Error, not fastfail: a headless run continues once the model knows why.
     StrBuf_AppendCStr(err,
                       "no user is available to answer questions in this "
                       "session; proceed without asking");
@@ -134,7 +131,6 @@ Tool AskUserTool(AskUserToolContext* context) {
       "\"permission_request_id\":{\"type\":[\"string\",\"null\"],\"description\":"
       "\"Permission request ID returned by a denied tool call; send it on its "
       "own, with no question or choices\"}},\"additionalProperties\":false}");
-  // One user, one modal: concurrent questions would race for it.
   t.ExecMode = ToolExecMode::Sequential;
   t.PermissionEffect = ToolPermissionEffect::UserInteraction;
   t.Ctx = context;

@@ -8,8 +8,6 @@ struct Span {
   StrView Text;
   Style St;
   bool KeepLeading = false;
-  // One-cell placeholder painted as DisplayRowLayout::LiveGlyph; selection and copy
-  // keep the placeholder, so animation never invalidates them.
   bool Live = false;
 };
 
@@ -25,10 +23,9 @@ struct SpanLine {
   bool IsEntryStart;
 };
 
-// Each decoded scalar occupies at least one cell, matching Screen_PutText.
 struct DisplayRowLayout {
   const SpanLine* Line;
-  StrView LiveGlyph;  // set by paint only; must occupy exactly one cell
+  StrView LiveGlyph;
   u16 Columns;
   u16 LeftLimit;
   u16 HiddenColumn;
@@ -43,7 +40,6 @@ struct DisplayRowRun {
   u16 CellWidth;
 };
 
-// Zero-initialize before the first LineModel_NextDisplayRowRun call.
 struct DisplayRowIterator {
   u32 SpanIndex;
   u16 Column;
@@ -54,7 +50,6 @@ struct DisplayRowRange {
   u16 End;
 };
 
-// Thinking is transient: at most one, always last.
 enum class EntryKind : u8 { User, Assistant, Tool, Info, Error, Thinking, Footer };
 
 struct TextEntry {
@@ -77,9 +72,7 @@ struct ToolEntry {
   StrView Id;
   ToolView View;
   StrBuf Preview;
-  // Bounded separately so diagnostics beyond the retained preview remain visible.
   StrView ErrorExcerpt;
-  // Monotonic milliseconds; zero for calls replayed from a session log.
   u64 StartMs;
   u64 EndMs;
   u32 ElapsedSeconds;
@@ -109,23 +102,21 @@ struct Entry {
   };
 };
 
-// All access, including const queries (which may update the derived layout),
-// requires the controller's lock.
 struct LineModel {
   Arena* Mem;
   Arena RowsMem;
   Arena LayoutMem;
   Arena StreamMem;
   Array<Entry> Entries;
-  Array<SpanLine> Lines;  // visible rows, in a ring starting at LinesHead
+  Array<SpanLine> Lines;
   Array<SpanLine> StreamFrozen;
   u32 StreamFrozenBytes;
   usize StreamTailMark;
   u32 LinesHead;
-  u32 FirstDirtyEntry;  // UINT32_MAX when clean
+  u32 FirstDirtyEntry;
   u32 LayoutEntries;
   u32 LastVisibleEntry;
-  u64 RowsBegin;  // uncropped coordinates are not renumbered during eviction
+  u64 RowsBegin;
   u64 RowsEnd;
   u64 RowOffset;
   u64 ExpandedEntryId;
@@ -158,7 +149,6 @@ bool LineModel_FitsAtWidth(LineModel* m, u16 width, u32 maxRows);
 const SpanLine* LineModel_At(const LineModel* m, u32 i);
 u64 LineModel_RowEntryId(const LineModel* m, u32 row);
 u64 LineModel_DisplayRevision(const LineModel* m);
-// True once anything but notices (Info/Error) has been added.
 bool LineModel_HasConversation(const LineModel* m);
 bool LineModel_FindEntryRows(const LineModel* m, u64 entryId, u32* firstRow, u32* rowCount);
 bool LineModel_IsEntryCollapsed(const LineModel* m, u64 entryId);

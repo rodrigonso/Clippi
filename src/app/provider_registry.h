@@ -8,7 +8,6 @@
 
 struct ProviderSpec;
 
-// Results and their strings are owned by `arena`.
 typedef Provider (*ProviderFactoryFn)(Arena* arena, const ProviderSpec* spec);
 typedef Model (*ProviderModelFactoryFn)(Arena* arena, const ProviderSpec* spec,
                                         StrView modelId);
@@ -23,16 +22,13 @@ struct ProviderSpec {
   StrView Id;
   StrView Name;
   StrView DefaultModel;
-  const char* ApiKeyEnvVar;  // null when the provider takes no API key
+  const char* ApiKeyEnvVar;
   ProviderSignIn SignIn;
   const ResponsesEndpoint* Endpoint;
   ProviderFactoryFn CreateProvider;
   ProviderModelFactoryFn CreateModel;
   ProviderListModelsFn ListModels;
-  // Idle time after which the vendor has surely evicted the prompt cache; an
-  // upper bound, since cold-cache work is wasted if the cache is still warm.
   u32 PromptCacheIdleMinutes;
-  // A fast, cheap model in this provider's catalog for permission review.
   StrView DefaultReviewerModel;
 };
 

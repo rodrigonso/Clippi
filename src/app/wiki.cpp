@@ -25,7 +25,6 @@ bool Wiki_Locate(Arena* arena, StrView store, StrView workingDirectory,
   if (!arena || !store.Length || !workingDirectory.Length) return false;
   StrView workTree = {};
   StrView common = Sys_GitCommonDir(arena, workingDirectory, &workTree);
-  // Keyed by the git common directory, which every linked worktree shares.
   StrView identity = {};
   if (common.Length) {
     identity = Fs_RealPath(arena, common);
@@ -165,7 +164,6 @@ void WikiJournal_Read(Arena* arena, StrView journalPath, u64 offset,
     return;
   }
   u64 fileSize = (u64)rawSize;
-  // A journal shorter than the offset was replaced; start over.
   u64 startPos = offset <= fileSize ? offset : 0;
   if (startPos == fileSize) {
     *outEnd = startPos;

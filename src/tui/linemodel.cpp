@@ -237,8 +237,6 @@ void BuildAssistantSlice(LineModel* m, StrView text, bool isFirstChunk,
     }
     for (u32 j = 0; j < logical.Data[i].Spans.Count; j++)
       Array_Push(&prefixed.Spans, logical.Data[i].Spans.Data[j]);
-    // Prepend the icon indent to markdown's continuation, never replace it. One Span
-    // suffices because the markdown palette sets no background.
     prefixed.Continuation = Span{indent, StyleDefault(), true};
     const SpanLine& row = logical.Data[i];
     if (row.HasContinuation && row.Continuation.Text.Length) {
@@ -655,7 +653,6 @@ SpanLine CopyRow(Arena* mem, const SpanLine& source) {
 Array<SpanLine> CopyRows(Arena* mem, const Array<SpanLine>& source) {
   Array<SpanLine> rows = Array_Make<SpanLine>(mem, source.Count ? source.Count : 1);
   for (u32 i = 0; i < source.Count; i++) Array_Push(&rows, CopyRow(mem, source.Data[i]));
-  // Keep cache extents independently aligned when replacing the tail.
   ArenaAlloc(mem, 0, alignof(SpanLine));
   return rows;
 }
@@ -766,8 +763,6 @@ void CacheEntry(LineModel* m, Entry* entry, bool showPreview) {
   if (entry->RowsBytes && entry->RowsMark + entry->RowsBytes == m->RowsMem.Used)
     ArenaRestore(&m->RowsMem, entry->RowsMark);
   entry->RowsMark = m->RowsMem.Used;
-  // Own the rendered bytes as well as the spans: markdown scratch and mutable
-  // tool/editor buffers must never be referenced by a retained display row.
   entry->Rows = CopyRows(&m->RowsMem, painter.Lines);
   entry->RowsBytes = m->RowsMem.Used - entry->RowsMark;
   m->LiveRowsBytes += entry->RowsBytes;
@@ -892,7 +887,6 @@ bool TrimNewEntries(LineModel* m) {
     return false;
   u32 total = 0;
   const Entry* next = nullptr;
-  // Sized backwards so a capped hydration never formats its discarded prefix.
   for (u32 i = m->Entries.Count; i > m->LayoutEntries; i--) {
     Entry* entry = &m->Entries.Data[i - 1];
     u32 removed = 0;
@@ -1706,7 +1700,6 @@ bool LineModel_SetThinking(LineModel* m, u64 startMs, u64 nowMs) {
   return true;
 }
 
-// Thinking is always last, so rewinding RowsEnd to where it began is the whole relayout.
 bool LineModel_EndThinking(LineModel* m) {
   if (!m->Entries.Count) return false;
   u32 index = m->Entries.Count - 1;

@@ -102,7 +102,6 @@ FileIoResult File_ReadAll(Arena* arena, StrView path, StrView* out, u64 maxBytes
   FileIoResult result = FileIoResult::Success;
   for (;;) {
     if (length == capacity) {
-      // A full buffer is the common end of a regular file; probe one byte for growth or unsized sources.
       int next = fgetc(file);
       if (next == EOF) break;
       if (capacity >= maxBytes) {
@@ -113,7 +112,6 @@ FileIoResult File_ReadAll(Arena* arena, StrView path, StrView* out, u64 maxBytes
                                   ? capacity
                                   : FILE_READ_GROWTH_FLOOR);
       if (grown > maxBytes) grown = maxBytes;
-      // Extends in place: nothing else allocates from `arena` meanwhile, so these bytes follow the buffer.
       char* extension = (char*)ArenaAlloc(arena, (usize)(grown - capacity), 1);
       FFI(extension != data + capacity + 1);
       capacity = grown;
@@ -149,7 +147,6 @@ FileIoResult File_WriteAll(Arena* arena, StrView path, StrView content) {
 static volatile i32 g_fileTempCounter;
 
 FileIoResult File_WriteAtomic(Arena* arena, StrView path, StrView content) {
-  // Preserve symlinks / reparse points by writing through them in place.
 #if defined(_WIN32)
   wchar_t native[4096];
   if (Win32_Path(path, native, 4096)) {
@@ -266,7 +263,6 @@ FileIoResult File_Append(Arena* arena, StrView path, StrView content) {
   (void)arena;
   wchar_t native[4096];
   if (!Win32_Path(path, native, 4096)) return FileIoResult::OpenFailed;
-  // FILE_APPEND_DATA appends atomically across processes; CRT append mode seeks then writes and can lose records.
   HANDLE file = CreateFileW(native, FILE_APPEND_DATA,
                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -283,7 +279,6 @@ FileIoResult File_Append(Arena* arena, StrView path, StrView content) {
   FILE* file = nullptr;
   FileIoResult opened = File_Open(arena, path, "ab", &file);
   if (opened != FileIoResult::Success) return opened;
-  // Unbuffered, so the record reaches O_APPEND as a single write.
   setvbuf(file, nullptr, _IONBF, 0);
   bool ok = !content.Length ||
             fwrite(content.Data, 1, content.Length, file) == content.Length;

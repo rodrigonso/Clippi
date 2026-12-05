@@ -34,7 +34,6 @@
 
 namespace {
 
-// False when the platform cannot (POSIX as root reads through any mode).
 bool DenyReads(Arena* arena, StrView path, int* handle) {
 #if defined(_WIN32)
   (void)arena;
@@ -58,7 +57,6 @@ void RestoreReads(Arena* arena, StrView path, int handle) {
 #endif
 }
 
-// Fixtures live under the OS temp dir: relative paths would resolve into the Clippi checkout.
 StrView TempRoot(Arena* arena) {
   const char* base = getenv("TEMP");
   if (!base || !*base) base = getenv("TMPDIR");
@@ -418,7 +416,6 @@ void TestDreamExecute(Arena* a, StrView root) {
   u32 restored = 99;
   StrView snapshot = {};
 #if defined(_WIN32)
-  // POSIX record locks belong to the process, so only Windows can show this from one process.
   StrView lockPath = Fs_Join(a, location.DreamDir, SVL("lock"));
   ProcessFileLock lock = {};
   CHECK(ProcessFileLock_TryAcquire(a, lockPath, &lock) == ProcessFileLockStatus::Acquired);
@@ -435,7 +432,6 @@ void TestDreamExecute(Arena* a, StrView root) {
   CHECK_ALL(restored == 0, snapshot.Length > 0,
             !Fs_Exists(Fs_Join(a, location.Pages, SVL("INDEX.md"))));
 
-  // Create another new session message so Dream_Execute attempts a snapshot and hits the read lock.
   SessionOpenOptions reopen = {};
   reopen.SessionId = info.SessionId;
   reopen.ProjectKey = create.ProjectKey;

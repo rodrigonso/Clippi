@@ -18,7 +18,6 @@ struct ToolView {
   u32 CountHint;
 };
 
-// An empty label falls back to the tool name.
 void ToolView_Init(Arena* arena, ToolView* view, StrView name, StrView argsJson,
                    StrView label = {});
 StrView ToolLabel_Find(const ToolLabel* labels, u32 count, StrView name);

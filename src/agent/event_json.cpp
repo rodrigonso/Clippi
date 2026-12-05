@@ -43,7 +43,6 @@ void WritePermissionReview(JsonWriter* w, const AgentHarnessEvent* event) {
   }
 }
 
-// Image blocks are deliberately skipped, not base64-inlined.
 void WriteToolContent(JsonWriter* w, const ToolResult* result) {
   StrBuf text = StrBuf_Make(w->Out->Backing, 128);
   if (result) {
@@ -102,7 +101,6 @@ const char* StreamDeltaType(StreamEventKind kind) {
 SessionResult AgentEventJson_Write(StrBuf* out, const AgentHarnessEvent* event) {
   if (!out || !event) return SessionResult_Invalid("event JSON arguments are invalid");
 
-  // A rejected event must leave `out` byte-for-byte unchanged.
   u32 mark = out->Length;
   auto restore = [out, mark](SessionResult result) {
     out->Length = mark;

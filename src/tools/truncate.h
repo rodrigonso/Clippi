@@ -6,7 +6,7 @@ static const u32 TRUNC_MAX_LINES = 2000;
 static const u32 TRUNC_MAX_BYTES = 50u * 1024u;
 
 struct TruncResult {
-  StrView Content;     // arena-owned if changed, else a slice of the input
+  StrView Content;
   bool Truncated;
   bool ByBytes;
   u32 TotalLines;
@@ -31,5 +31,4 @@ inline void Trunc_AppendKb(StrBuf* b, u64 bytes) {
   StrBuf_AppendCStr(b, "KB");
 }
 
-TruncResult Trunc_Head(Arena* arena, StrView content, u32 maxLines, u32 maxBytes);
 TruncResult Trunc_Tail(Arena* arena, StrView content, u32 maxLines, u32 maxBytes);

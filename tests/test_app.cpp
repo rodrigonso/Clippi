@@ -197,7 +197,6 @@ bool NoRuntimeAuth(void*, Arena*, StrView, volatile i32*, ProviderAuth*) {
 
 }
 
-// A runtime that skips InteractiveRuntime_Init has no CommandMem and traps in ArenaAlloc.
 void TestRuntimeCommandArena() {
   Arena arena = ArenaCreate();
   InteractiveRuntime rt = {};
@@ -977,7 +976,6 @@ void TestEventPumpTranscriptLifecycle() {
   }
 
   if (pump.Started) {
-    // Inject a lag marker deterministically instead of racing a producer against queue capacity.
     Tui_CommandNotice(&tui, SVL("stale display"));
     Mutex_Lock(&pump.WatchGuard);
     Mutex_Lock(&pump.Watch.Lock);

@@ -8,7 +8,6 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-// psapi.h must follow windows.h
 #include <psapi.h>
 #include "base/win32_utf8.h"
 #else
@@ -56,10 +55,9 @@ u64 PeakRssBytes() {
   struct rusage r;
   if (getrusage(RUSAGE_SELF, &r) != 0) return 0;
 #if defined(__APPLE__)
-  return (u64)r.ru_maxrss;  // bytes on macOS
+  return (u64)r.ru_maxrss;
 #else
-  u64 peak = (u64)r.ru_maxrss * 1024ull;  // kilobytes on Linux
-  // Linux hiwater_rss lags behind /proc/self/statm due to per-CPU split_rss_count caching.
+  u64 peak = (u64)r.ru_maxrss * 1024ull;
   u64 cur = CurrentRssBytes();
   return cur > peak ? cur : peak;
 #endif
@@ -195,7 +193,6 @@ StrView Sys_CurrentDir(Arena* a) {
   StrView utf8 = {};
   if (!Win32_Utf8(a, buf, length, &utf8)) return StrView{nullptr, 0};
   StrView trimmed = StripTrailingSep(utf8);
-  // Win32_Utf8 allocated the buffer, so terminating the trimmed view in place is safe.
   ((char*)trimmed.Data)[trimmed.Length] = 0;
   return trimmed;
 #else
@@ -337,7 +334,6 @@ StrView Git_CommonDirFromFile(StrView c) {
 
 namespace {
 
-// Stops at the first `.git`, so an unreadable `.git` file yields empty rather than an outer repository.
 StrView FindGitDir(Arena* a, StrView dir, StrView* workTree = nullptr) {
   StrView cur = StripTrailingSep(dir);
   for (u32 guard = 0; guard < 260 && cur.Length > 0; guard++) {

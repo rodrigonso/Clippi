@@ -71,7 +71,6 @@ ProjectTrustReloadResolution ProjectTrust_ResolveReload(
     bool hasGatedResourcesNow, bool trustCoversProjectResources,
     ProjectTrustOverride overrideValue, bool currentTrusted);
 
-// Holds a cross-process lock while reloading and updating the store.
 bool ProjectTrustStore_Update(Arena* scratch, StrView storePath,
                               StrView decisionPath, bool trusted,
                               StrView removePath, StrBuf* error);

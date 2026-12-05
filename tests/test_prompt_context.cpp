@@ -31,7 +31,6 @@ void RemoveDir(const char* path) {
 #endif
 }
 
-// Discovery walks every ancestor of cwd, so assertions count only files the test created.
 u32 CountContextFilesUnder(const PromptContext* context, const char* marker) {
   u32 count = 0;
   for (u32 i = 0; i < context->ContextFiles.Count; i++)

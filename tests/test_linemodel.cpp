@@ -454,7 +454,6 @@ bool FuzzOne(u64 seed, u32 steps) {
 
 }
 
-// Seeds are deterministic; set CLIPPI_LINEMODEL_FUZZ_SEEDS for a longer run.
 void TestLineModelFuzz() {
   u32 seeds = 60;
   if (const char* env = getenv("CLIPPI_LINEMODEL_FUZZ_SEEDS")) seeds = (u32)atoi(env);
@@ -690,7 +689,6 @@ void TestLineModel() {
     const SpanLine* first = LineModel_At(&wrapped, 0);
     const SpanLine* cont = FindRow(&a, &wrapped, "delta");
     CHECK(cont != nullptr && cont != first);
-    // 4 columns of icon indent, then the 2-column list marker width.
     CHECK_ALL(AllRowsFit(&wrapped, 20), RowStartsWith(&a, first, " \xe2\x97\x8f  - "),
               RowStartsWith(&a, cont, "      "));
     LineModel_Release(&wrapped);
@@ -786,7 +784,6 @@ void TestLineModel() {
   }
 
   {
-    // Incremental streaming freezes completed top-level blocks and matches a fresh render.
     LineModel inc, batch;
     LineModel_Init(&inc, &a, 60, 5000);
     LineModel_Init(&batch, &a, 60, 5000);
@@ -1229,7 +1226,6 @@ void TestLineModel() {
                 TextEq(ExtractRow(&a, slowRow, 60, 0, 14), SVL(" \xe2\x97\x8b  Shell make")));
     }
 
-    // CHECK_ALL leaves argument order unspecified, so ordered ticks stay apart.
     bool subSecondTick = LineModel_TickTools(&timed, 1900);
     bool secondTick = LineModel_TickTools(&timed, 3500);
     CHECK_ALL(!subSecondTick, secondTick);

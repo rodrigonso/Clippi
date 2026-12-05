@@ -80,7 +80,7 @@ u32 OffsetForColumn(StrView t, u32 start, u32 end, u32 col, bool nearest) {
 
 bool IsWordByte(char c) { return c != ' ' && c != '\t' && c != '\n'; }
 
-}  // namespace
+}
 
 void LineEdit_Init(LineEdit* e, Arena* mem) {
   e->Mem = mem;

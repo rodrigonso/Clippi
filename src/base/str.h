@@ -107,15 +107,15 @@ inline u32 StrView_Utf8SequenceLength(StrView s, u32 i) {
   } else if (lead >= 0xE0 && lead <= 0xEF) {
     length = 3;
     if (lead == 0xE0)
-      minNext = 0xA0;  // reject overlong 3-byte forms
+      minNext = 0xA0;
     else if (lead == 0xED)
-      maxNext = 0x9F;  // reject U+D800..U+DFFF encoded as CESU-8
+      maxNext = 0x9F;
   } else if (lead >= 0xF0 && lead <= 0xF4) {
     length = 4;
     if (lead == 0xF0)
-      minNext = 0x90;  // reject overlong 4-byte forms
+      minNext = 0x90;
     else if (lead == 0xF4)
-      maxNext = 0x8F;  // reject above U+10FFFF
+      maxNext = 0x8F;
   } else {
     return 0;
   }
@@ -139,12 +139,11 @@ inline bool StrView_EndsWithInsensitiveAscii(StrView value, StrView suffix) {
   return true;
 }
 
-// Growth may move Data, so take a StrView only after building is complete.
 struct StrBuf {
   Arena* Backing;
   char* Data;
   u32 Length;
-  u32 Capacity;  // total allocated bytes, including the null slot
+  u32 Capacity;
 };
 
 inline StrBuf StrBuf_Make(Arena* arena, u32 capacity = 64) {
@@ -161,7 +160,6 @@ inline StrBuf StrBuf_Make(Arena* arena, u32 capacity = 64) {
 inline void StrBuf_Ensure(StrBuf* b, u32 additional) {
   u64 need = (u64)b->Length + additional + 1;
   if (need <= b->Capacity) return;
-  // Sized in u64: in u32 the sum and the doubling wrap past the check above.
   FFI(need > 0xFFFFFFFFu);
   u64 newCap = b->Capacity ? (u64)b->Capacity * 2 : 8;
   while (newCap < need) newCap *= 2;
@@ -207,13 +205,12 @@ inline void StrBuf_AppendU64(StrBuf* b, u64 v) {
 inline void StrBuf_AppendI64(StrBuf* b, i64 v) {
   if (v < 0) {
     StrBuf_AppendChar(b, '-');
-    StrBuf_AppendU64(b, (u64)(~(u64)v + 1));  // negate without UB at INT64_MIN
+    StrBuf_AppendU64(b, (u64)(~(u64)v + 1));
   } else {
     StrBuf_AppendU64(b, (u64)v);
   }
 }
 
-// Surrogates and out-of-range values become U+FFFD; encoding them yields CESU-8 that JSON consumers reject.
 inline void StrBuf_AppendUtf8(StrBuf* b, u32 cp) {
   if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) cp = 0xFFFD;
   if (cp < 0x80) {
@@ -254,7 +251,6 @@ inline void StrBuf_Clear(StrBuf* b) {
   b->Data[0] = '\0';
 }
 
-// Returns false, leaving the buffer untouched, as soon as `onLine` asks to stop.
 inline bool StrBuf_DrainLines(StrBuf* b, void* user, bool (*onLine)(void*, StrView)) {
   u32 start = 0;
   for (u32 i = 0; i < b->Length; i++) {
@@ -287,7 +283,6 @@ inline const char* StrView_DupCStr(Arena* arena, StrView s) {
   return dst;
 }
 
-// Already-normalized input is borrowed unchanged.
 inline StrView StrView_NormalizeLf(Arena* arena, StrView s) {
   if (!s.Length || !memchr(s.Data, '\r', s.Length)) return s;
   char* dst = (char*)ArenaAlloc(arena, s.Length + 1, 1);

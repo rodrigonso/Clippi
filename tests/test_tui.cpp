@@ -224,7 +224,6 @@ bool ScreenRowContains(const Tui* t, u16 row, const char* needle) {
 
 u16 ScrollbarColumn(const Tui* t) { return (u16)(t->Scr.Cols - 1); }
 
-// Context bar, one char per cell: '=' full, '>' half, '-' empty track.
 constexpr u16 kBarCells = 8;
 
 struct ContextBarCells {
@@ -857,7 +856,6 @@ void TestTranscriptAppend(Arena* outer) {
   }
   CHECK(hashes[0] == hashes[1]);
 
-  // TestTui's frame is near the stack limit, so further fixtures live in the arena.
   Tui* whole = ArenaPushStruct(&input, Tui);
   InitHeadlessTui(whole, outer, true);
   Tui_ReplaceTranscript(whole, messages.Data, messages.Count);
@@ -1229,7 +1227,6 @@ void TestTui() {
   Tui t;
   Tui_InitModel(&t, &a, o);
 
-  // Golden frame hashes: re-capture from FrameHash() only for an intentional visual change.
   {
     Arena af = ArenaCreate();
     TuiCommandSpec commands[] = {
@@ -1368,12 +1365,12 @@ void TestTui() {
     CHECK(FrameHash(&ot) == 10216703255224257733ull);
 
     CHECK_ALL(ScreenContains(&ot, "debug"),
-              ScreenContains(&ot, "58.8"),     // 1e7 / 17000us, in tenths
+              ScreenContains(&ot, "58.8"),
               ScreenContains(&ot, "17.0ms"),
               ScreenContains(&ot, "18.0ms"),
               ScreenContains(&ot, "5.0GiB"),
               ScreenContains(&ot, "612.0ms"),
-              ScreenContains(&ot, "43.0"),     // 362 output tokens over 8.4s
+              ScreenContains(&ot, "43.0"),
               ScreenContains(&ot, "grep"),
               ScreenContains(&ot, "214.0ms"));
 
@@ -1533,7 +1530,6 @@ void TestTui() {
   ev.Tool.CallId = SVL("shell-1");
   ev.Tool.Result = tr;
   TuiBridge_HarnessEvent(&t, &ev);
-  // The tool result is not billed yet: 16 bytes at 4/token plus 4.
   CHECK(t.ContextTokens == 19 + 8);
 
   ev = {};
@@ -3296,7 +3292,6 @@ void TestTui() {
     Tui tb;
     Tui_InitModel(&tb, &ab, ob);
     const u16 statusY = 11;
-    // Composes first: CHECK_ALL's arguments are evaluated in no fixed order.
     auto barAt = [&](u16 cols) {
       Tui_ComposeFrame(&tb, cols, 12);
       ContextBarCells cells = {};
@@ -3329,7 +3324,6 @@ void TestTui() {
     bar = barAt(80);
     CHECK_ALL(strcmp(bar.Shape, "========") == 0, bar.FillFg == 196);
 
-    // "auto · m" is 8 cells, the bar segment 14, usage 17, and effort 8.
     tb.Use.Input = 2048;
     tb.Use.Output = 1024;
     Tui_ComposeFrame(&tb, 80, 12);

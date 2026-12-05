@@ -161,7 +161,6 @@ RuntimeInputResult RuntimeReadText(InteractiveRuntime* rt, Arena* arena,
 
   char buffer[8194] = {};
   StrView value = {};
-  // Plain_ReadText prints only the prompt, so the title is surfaced here.
   if (title.Length && !StrView_Eq(title, prompt))
     printf("%.*s\n", (int)title.Length, title.Data);
   bool failed = false;
@@ -195,7 +194,6 @@ static bool RuntimeAskUserImpl(void* user, Arena* arena,
                                const AgentAskRequest* request,
                                AgentAskResponse* out) {
   InteractiveRuntime* rt = (InteractiveRuntime*)user;
-  // `false`, not Declined: nobody saw the question.
   if (!rt || !rt->Interactive || request->Question.Length == 0) return false;
   StrView category =
       request->Category.Length ? request->Category : SVL("Question");
@@ -367,7 +365,6 @@ bool RuntimeRefreshPermissionReviewer(InteractiveRuntime* rt) {
 AppCommandDispatchResult RuntimeDispatchCommand(InteractiveRuntime* rt, StrView input,
                                                 const AppCommandHandlers* handlers,
                                                 const AppCommandUx* ux) {
-  // The previous command's message is rendered by now, so reuse is safe.
   ArenaReset(&rt->CommandMem);
   ArenaTrim(&rt->CommandMem, (usize)256 << 10);
   rt->PendingPrompt = StrView{};

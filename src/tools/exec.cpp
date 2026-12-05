@@ -86,8 +86,6 @@ StrView Exec_BuildMacOSSandboxProfile(Arena* arena, const ExecSandbox* sandbox) 
 #include <windows.h>
 #include "base/win32_utf8.h"
 
-// Held from CreatePipe until the child's ends are closed, so a concurrent spawn
-// cannot inherit another call's pipe ends (its reader would miss EOF).
 static SRWLOCK g_execSpawnLock = SRWLOCK_INIT;
 
 struct ExecSpawnGuard {
@@ -119,7 +117,6 @@ static wchar_t* Exec_Wide(Arena* arena, StrView text) {
   return wide;
 }
 
-// Security: without an application name CreateProcess searches the cwd first.
 static bool Exec_SystemCmdPath(wchar_t* out, u32 capacity) {
   static const wchar_t kSuffix[] = L"\\cmd.exe";
   const u32 suffixLength = (u32)(sizeof(kSuffix) / sizeof(kSuffix[0])) - 1;
@@ -129,8 +126,6 @@ static bool Exec_SystemCmdPath(wchar_t* out, u32 capacity) {
   return true;
 }
 
-// Security: stops cmd.exe resolving bare names from the cwd (an agent-written
-// git.bat). CreateProcess requires the block sorted by name.
 static wchar_t* Exec_ShellEnvironment(Arena* arena, bool sandboxed = false) {
   static const wchar_t kEntry[] = L"NoDefaultCurrentDirectoryInExePath=1";
   static const wchar_t kSandboxEntry[] = L"CLIPPI_SANDBOX=1";
@@ -149,7 +144,6 @@ static wchar_t* Exec_ShellEnvironment(Arena* arena, bool sandboxed = false) {
   bool insertedSandbox = !sandboxed;
   for (const wchar_t* entry = parent; *entry;) {
     usize length = wcslen(entry) + 1;
-    // Entries such as "=C:=C:\dir" begin with '=' and always sort first.
     const wchar_t* equals = entry[0] == L'=' ? nullptr : wcschr(entry, L'=');
     int order = CSTR_LESS_THAN;
     int sandboxOrder = CSTR_LESS_THAN;
@@ -202,7 +196,6 @@ static bool Exec_IsExistingFileW(const wchar_t* path) {
   return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-// Security: searches PATH entries only (never the cwd) for pwsh.exe.
 static wchar_t* Exec_ResolvePowerShell(Arena* arena) {
   static const wchar_t kExe[] = L"\\pwsh.exe";
   const u32 exeLen = (u32)(sizeof(kExe) / sizeof(kExe[0])) - 1;
@@ -225,7 +218,6 @@ static wchar_t* Exec_ResolvePowerShell(Arena* arena) {
                        start[len - 1] == L'\\' || start[len - 1] == L'/'))
           len--;
         if (!len) continue;
-        // Skip relative PATH entries (e.g. ".") so cwd binaries are never run.
         bool absolute =
             (len >= 2 && start[1] == L':') ||
             (len >= 2 && start[0] == L'\\' && start[1] == L'\\');
@@ -352,9 +344,6 @@ static HANDLE Exec_CreateRestrictedToken(Arena* scratch) {
                         &selfToken))
     return nullptr;
   HANDLE restricted = nullptr;
-  // Use DISABLE_MAX_PRIVILEGE without LUA_TOKEN: on elevated sessions without
-  // UAC (e.g. Windows Server CI runners), LUA_TOKEN leaves TokenOwner/DefaultDacl
-  // pointing at Administrators while marking it deny-only, causing 0xC0000142.
   BOOL ok = CreateRestrictedToken(selfToken, DISABLE_MAX_PRIVILEGE, 0, nullptr,
                                   0, nullptr, 0, nullptr, &restricted);
   CloseHandle(selfToken);
@@ -409,14 +398,6 @@ static bool Exec_WindowsArgNeedsQuotes(StrView arg) {
     if (c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '"') return true;
   }
   return false;
-}
-
-static bool Exec_IsAbsoluteWindowsPath(StrView path) {
-  if (path.Length >= 3 && path.Data[1] == ':' &&
-      (path.Data[2] == '\\' || path.Data[2] == '/'))
-    return true;
-  return path.Length >= 2 && (path.Data[0] == '\\' || path.Data[0] == '/') &&
-         (path.Data[1] == '\\' || path.Data[1] == '/');
 }
 
 static void Exec_AppendWindowsArg(StrBuf* commandLine, StrView arg) {
@@ -482,20 +463,6 @@ static HANDLE Exec_CreateKillOnCloseJob(bool sandboxed = false) {
   return job;
 }
 
-static bool Exec_ReadWindowsPipe(HANDLE pipe, ExecChunkFn sink, void* user, bool* hadData) {
-  char buf[4096];
-  for (;;) {
-    DWORD available = 0;
-    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr) || available == 0) return true;
-    DWORD toRead = available > sizeof(buf) ? (DWORD)sizeof(buf) : available;
-    DWORD read = 0;
-    if (!ReadFile(pipe, buf, toRead, &read, nullptr) || read == 0) return true;
-    *hadData = true;
-    if (sink && !sink(user, StrView{buf, (u32)read})) return false;
-  }
-}
-
-// Drains past `limit` so a child cannot wedge; `budget` bounds one pass (0 = none).
 static void Exec_DrainWindowsPipeToBuf(HANDLE pipe, StrBuf* out, u32 limit, u32 budget) {
   char buf[4096];
   for (u32 consumed = 0; !budget || consumed < budget;) {
@@ -511,113 +478,6 @@ static void Exec_DrainWindowsPipeToBuf(HANDLE pipe, StrBuf* out, u32 limit, u32 
       StrBuf_Append(out, StrView{buf, keep});
     }
   }
-}
-
-ExecArgvResult Exec_RunArgv(Arena* arena, StrView program, const StrView* args, u32 argCount,
-                            u32 timeoutMs, volatile i32* abort, ExecArgvSink sink) {
-  ExecArgvResult res = {};
-  res.ExitCode = -1;
-  if (!Exec_IsAbsoluteWindowsPath(program)) return res;
-
-  SECURITY_ATTRIBUTES sa = {};
-  sa.nLength = sizeof(sa);
-  sa.bInheritHandle = TRUE;
-  HANDLE outRead = nullptr, outWrite = nullptr;
-  HANDLE errRead = nullptr, errWrite = nullptr;
-  ExecSpawnGuard spawning;
-  if (!CreatePipe(&outRead, &outWrite, &sa, 0) || !CreatePipe(&errRead, &errWrite, &sa, 0)) {
-    if (outRead) CloseHandle(outRead);
-    if (outWrite) CloseHandle(outWrite);
-    if (errRead) CloseHandle(errRead);
-    if (errWrite) CloseHandle(errWrite);
-    return res;
-  }
-  SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
-  SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
-
-  StrBuf commandLine = StrBuf_Make(arena, program.Length + argCount * 16u + 16u);
-  Exec_AppendWindowsArg(&commandLine, program);
-  for (u32 i = 0; i < argCount; i++) {
-    StrBuf_AppendChar(&commandLine, ' ');
-    Exec_AppendWindowsArg(&commandLine, args[i]);
-  }
-
-  HANDLE job = Exec_CreateKillOnCloseJob();
-  if (!job) {
-    CloseHandle(outRead);
-    CloseHandle(outWrite);
-    CloseHandle(errRead);
-    CloseHandle(errWrite);
-    return res;
-  }
-
-  STARTUPINFOW si = {};
-  si.cb = sizeof(si);
-  si.dwFlags = STARTF_USESTDHANDLES;
-  si.hStdOutput = outWrite;
-  si.hStdError = errWrite;
-  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-
-  PROCESS_INFORMATION process = {};
-  bool ok = Exec_StartProcess(program, StrBuf_View(&commandLine), &si, &process);
-  CloseHandle(outWrite);
-  CloseHandle(errWrite);
-  spawning.Release();
-  if (!ok) {
-    CloseHandle(job);
-    CloseHandle(outRead);
-    CloseHandle(errRead);
-    return res;
-  }
-  if (!AssignProcessToJobObject(job, process.hProcess) ||
-      ResumeThread(process.hThread) == (DWORD)-1) {
-    TerminateProcess(process.hProcess, 1);
-    CloseHandle(process.hProcess);
-    CloseHandle(process.hThread);
-    CloseHandle(job);
-    CloseHandle(outRead);
-    CloseHandle(errRead);
-    return res;
-  }
-  res.Spawned = true;
-
-  DWORD start = GetTickCount();
-  bool terminated = false;
-  for (;;) {
-    bool hadData = false;
-    if (!Exec_ReadWindowsPipe(outRead, sink.OnStdout, sink.User, &hadData) ||
-        !Exec_ReadWindowsPipe(errRead, sink.OnStderr, sink.User, &hadData)) {
-      TerminateJobObject(job, 1);
-      terminated = true;
-    }
-
-    if (!terminated && abort && Atomic_LoadI32(abort)) {
-      TerminateJobObject(job, 1);
-      terminated = true;
-    } else if (!terminated && timeoutMs && GetTickCount() - start > timeoutMs) {
-      res.TimedOut = true;
-      TerminateJobObject(job, 1);
-      terminated = true;
-    }
-
-    if (WaitForSingleObject(process.hProcess, 0) == WAIT_OBJECT_0) {
-      bool ignored = false;
-      Exec_ReadWindowsPipe(outRead, sink.OnStdout, sink.User, &ignored);
-      Exec_ReadWindowsPipe(errRead, sink.OnStderr, sink.User, &ignored);
-      break;
-    }
-    if (!hadData) Sleep(10);
-  }
-
-  DWORD code = 0;
-  GetExitCodeProcess(process.hProcess, &code);
-  res.ExitCode = (i32)code;
-  CloseHandle(outRead);
-  CloseHandle(errRead);
-  CloseHandle(process.hProcess);
-  CloseHandle(process.hThread);
-  CloseHandle(job);
-  return res;
 }
 
 ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
@@ -828,8 +688,6 @@ ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
   }
   if (outRead) SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
 
-  // `cmd /c` strips the first and last quote; the extra pair keeps a command
-  // starting with a quoted path intact.
   StrBuf cmd = StrBuf_Make(arena, command.Length + 16);
   StrBuf_AppendCStr(&cmd, "cmd.exe /c \"");
   StrBuf_Append(&cmd, command);
@@ -857,7 +715,6 @@ ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
   bool ok = Exec_StartProcess(StrView{}, StrBuf_View(&cmd), &si, &pinfo);
   CloseHandle(inRead);
   CloseHandle(nul);
-  // Closed now so the read end sees EOF when the child exits.
   if (outWrite) CloseHandle(outWrite);
   spawning.Release();
   if (!ok) {
@@ -943,7 +800,6 @@ bool Exec_SpawnDetached(Arena* arena, StrView program, const StrView* args,
   si.hStdInput = nul;
   si.hStdOutput = nul;
   si.hStdError = nul;
-  // Not Win32_Path: CreateProcess rejects a \\?\ current directory.
   wchar_t* command = Exec_Wide(arena, StrBuf_View(&cmd));
   wchar_t* cwd = workingDirectory.Length ? Exec_Wide(arena, workingDirectory) : nullptr;
   if (!command || (workingDirectory.Length && !cwd)) {
@@ -952,7 +808,6 @@ bool Exec_SpawnDetached(Arena* arena, StrView program, const StrView* args,
   }
   PROCESS_INFORMATION pinfo = {};
   DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-  // Breakaway survives a kill-on-close parent job; retried without it if refused.
   BOOL ok = CreateProcessW(nullptr, command, nullptr, nullptr, TRUE,
                            flags | CREATE_BREAKAWAY_FROM_JOB, nullptr, cwd, &si, &pinfo);
   if (!ok)
@@ -1182,8 +1037,6 @@ void Exec_ProcessDestroy(ExecProcess* proc) {
 #include <time.h>
 #include <unistd.h>
 
-// Pipe creation, fork, and closing the child's ends happen under this lock, and
-// every end is CLOEXEC, so no child inherits another call's write end.
 static pthread_mutex_t g_execSpawnLock = PTHREAD_MUTEX_INITIALIZER;
 
 struct ExecSpawnGuard {
@@ -1205,8 +1058,6 @@ static int Exec_Pipe(int fds[2]) {
   return 0;
 }
 
-// Set once, never restored: toggling the process-wide disposition per write
-// would let another thread's write to a closed pipe/socket kill the process.
 static pthread_once_t g_execSigPipeOnce = PTHREAD_ONCE_INIT;
 
 static void Exec_SetSigPipeIgnored() { signal(SIGPIPE, SIG_IGN); }
@@ -1215,7 +1066,6 @@ static void Exec_IgnoreSigPipeOnce() {
   pthread_once(&g_execSigPipeOnce, Exec_SetSigPipeIgnored);
 }
 
-// Signed on purpose: unsigned tv_nsec subtraction underflows across a second.
 static u64 Exec_ElapsedMillis(const struct timespec* from, const struct timespec* to) {
   i64 ns = (i64)(to->tv_sec - from->tv_sec) * 1000000000ll +
            ((i64)to->tv_nsec - (i64)from->tv_nsec);
@@ -1247,165 +1097,6 @@ static void Exec_DrainPosixPipeToBuf(int fd, StrBuf* out, u32 limit, u32 budget)
   }
 }
 
-static bool Exec_ReadPosixPipe(int fd, ExecChunkFn sink, void* user, bool* open) {
-  char buf[4096];
-  for (;;) {
-    ssize_t n = read(fd, buf, sizeof(buf));
-    if (n > 0) {
-      if (sink && !sink(user, StrView{buf, (u32)n})) return false;
-      continue;
-    }
-    if (n == 0) {
-      close(fd);
-      *open = false;
-    }
-    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
-      close(fd);
-      *open = false;
-    }
-    return true;
-  }
-}
-
-ExecArgvResult Exec_RunArgv(Arena* arena, StrView program, const StrView* args, u32 argCount,
-                            u32 timeoutMs, volatile i32* abort, ExecArgvSink sink) {
-  ExecArgvResult res = {};
-  res.ExitCode = -1;
-
-  int outPipe[2];
-  int errPipe[2];
-  int execPipe[2];
-  ExecSpawnGuard spawning;
-  if (Exec_Pipe(outPipe) != 0) return res;
-  if (Exec_Pipe(errPipe) != 0) {
-    close(outPipe[0]);
-    close(outPipe[1]);
-    return res;
-  }
-  if (Exec_Pipe(execPipe) != 0) {
-    close(outPipe[0]);
-    close(outPipe[1]);
-    close(errPipe[0]);
-    close(errPipe[1]);
-    return res;
-  }
-
-  char** argv = ArenaPushArray(arena, char*, argCount + 2u);
-  argv[0] = Exec_DupPosixArg(arena, program);
-  for (u32 i = 0; i < argCount; i++) argv[i + 1u] = Exec_DupPosixArg(arena, args[i]);
-  argv[argCount + 1u] = nullptr;
-
-  pid_t pid = fork();
-  if (pid < 0) {
-    close(outPipe[0]);
-    close(outPipe[1]);
-    close(errPipe[0]);
-    close(errPipe[1]);
-    close(execPipe[0]);
-    close(execPipe[1]);
-    return res;
-  }
-  if (pid == 0) {
-    close(outPipe[0]);
-    close(errPipe[0]);
-    close(execPipe[0]);
-    setpgid(0, 0);
-    dup2(outPipe[1], STDOUT_FILENO);
-    dup2(errPipe[1], STDERR_FILENO);
-    int nullFd = open("/dev/null", O_RDONLY);
-    if (nullFd >= 0) {
-      dup2(nullFd, STDIN_FILENO);
-      close(nullFd);
-    }
-    close(outPipe[1]);
-    close(errPipe[1]);
-    execvp(argv[0], argv);
-    int execErr = errno;
-    if (write(execPipe[1], &execErr, sizeof(execErr)) < 0) {}
-    close(execPipe[1]);
-    _exit(127);
-  }
-
-  close(outPipe[1]);
-  close(errPipe[1]);
-  close(execPipe[1]);
-  spawning.Release();
-  setpgid(pid, pid);
-
-  int execErr = 0;
-  ssize_t execRead = read(execPipe[0], &execErr, sizeof(execErr));
-  close(execPipe[0]);
-  if (execRead > 0) {
-    close(outPipe[0]);
-    close(errPipe[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    return res;
-  }
-  res.Spawned = true;
-
-  fcntl(outPipe[0], F_SETFL, fcntl(outPipe[0], F_GETFL, 0) | O_NONBLOCK);
-  fcntl(errPipe[0], F_SETFL, fcntl(errPipe[0], F_GETFL, 0) | O_NONBLOCK);
-  bool outOpen = true;
-  bool errOpen = true;
-  bool childDone = false;
-  bool terminated = false;
-  int status = 0;
-  u64 start = 0;
-  struct timespec t0 = {};
-  clock_gettime(CLOCK_MONOTONIC, &t0);
-  start = (u64)t0.tv_sec * 1000u + (u64)t0.tv_nsec / 1000000u;
-
-  while (outOpen || errOpen || !childDone) {
-    struct pollfd fds[2] = {};
-    nfds_t count = 0;
-    i32 outIndex = -1;
-    i32 errIndex = -1;
-    if (outOpen) {
-      outIndex = (i32)count;
-      fds[count++] = pollfd{outPipe[0], POLLIN | POLLHUP, 0};
-    }
-    if (errOpen) {
-      errIndex = (i32)count;
-      fds[count++] = pollfd{errPipe[0], POLLIN | POLLHUP, 0};
-    }
-    if (count) poll(fds, count, 50);
-
-    bool keepGoing = true;
-    if (outIndex >= 0 && fds[outIndex].revents)
-      keepGoing = Exec_ReadPosixPipe(outPipe[0], sink.OnStdout, sink.User, &outOpen);
-    if (keepGoing && errIndex >= 0 && fds[errIndex].revents)
-      keepGoing = Exec_ReadPosixPipe(errPipe[0], sink.OnStderr, sink.User, &errOpen);
-    if (!keepGoing && !terminated) {
-      kill(-pid, SIGKILL);
-      terminated = true;
-    }
-
-    if (!terminated && abort && Atomic_LoadI32(abort)) {
-      kill(-pid, SIGKILL);
-      terminated = true;
-    } else if (!terminated && timeoutMs) {
-      struct timespec now = {};
-      clock_gettime(CLOCK_MONOTONIC, &now);
-      u64 current = (u64)now.tv_sec * 1000u + (u64)now.tv_nsec / 1000000u;
-      if (current - start > timeoutMs) {
-        res.TimedOut = true;
-        kill(-pid, SIGKILL);
-        terminated = true;
-      }
-    }
-
-    if (!childDone) {
-      pid_t waited = waitpid(pid, &status, WNOHANG);
-      childDone = waited == pid;
-    }
-  }
-
-  if (!childDone) waitpid(pid, &status, 0);
-  res.ExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-  return res;
-}
-
 #if defined(__linux__) && defined(__NR_landlock_create_ruleset) && \
     defined(__NR_landlock_add_rule) && defined(__NR_landlock_restrict_self)
 struct ClippiLandlockRulesetAttr {
@@ -1428,13 +1119,12 @@ static void Exec_AddLandlockPath(int rulesetFd, const char* path, u64 dirAccess,
     ClippiLandlockPathBeneathAttr rule = {};
     rule.AllowedAccess = S_ISDIR(st.st_mode) ? dirAccess : fileAccess;
     rule.ParentFd = fd;
-    (void)syscall(__NR_landlock_add_rule, rulesetFd, 1 /* PATH_BENEATH */,
+    (void)syscall(__NR_landlock_add_rule, rulesetFd, 1 ,
                   &rule, 0);
   }
   close(fd);
 }
 
-// Async-signal-safe: runs in the forked child before exec without allocating.
 static void Exec_ApplyLinuxLandlock(const char* const* writableRoots,
                                     u32 writableRootCount, bool allowNetwork) {
   long abi = syscall(__NR_landlock_create_ruleset, nullptr, 0, 1u);
@@ -1602,7 +1292,6 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   }
   close(fds[0]);
   int status = 0;
-  // EOF need not mean exit; keep enforcing abort and the deadline.
   for (;;) {
     pid_t waited = waitpid(pid, &status, WNOHANG);
     if (waited == pid) break;
@@ -1670,7 +1359,6 @@ ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
     close(fds[1]);
     if (outFds[0] >= 0) close(outFds[0]);
     int nul = open("/dev/null", O_WRONLY);
-    // Redirecting stdout must not depend on the /dev/null open succeeding.
     if (outFds[1] >= 0) {
       dup2(outFds[1], STDOUT_FILENO);
     } else if (nul >= 0) {
@@ -1685,13 +1373,11 @@ ExecResult Exec_RunShellInput(Arena* arena, StrView command, StrView input,
     _exit(127);
   }
   close(fds[0]);
-  // Closed now so the read end sees EOF when the child exits.
   if (outFds[1] >= 0) close(outFds[1]);
   spawning.Release();
   setpgid(pid, pid);
   res.Spawned = true;
 
-  // A hook that never reads stdin would otherwise kill us with SIGPIPE.
   Exec_IgnoreSigPipeOnce();
   for (u32 written = 0; written < input.Length;) {
     ssize_t n = write(fds[1], input.Data + written, input.Length - written);
@@ -1751,7 +1437,6 @@ bool Exec_SpawnDetached(Arena* arena, StrView program, const StrView* args,
                         : nullptr;
   ExecSpawnGuard spawning;
   pid_t pid = fork();
-  // The child must not touch the lock (async-signal-safe calls only).
   if (pid != 0) spawning.Release();
   if (pid < 0) return false;
   if (pid == 0) {

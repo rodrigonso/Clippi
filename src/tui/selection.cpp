@@ -1,8 +1,5 @@
 #include "tui/internal.h"
 
-// Selection is keyed to a LineModel revision; readers must cope with the model
-// having been rebuilt underneath.
-
 namespace TuiInternal {
 
 void ClearTranscriptSelection(Tui* t) {
@@ -159,7 +156,6 @@ bool AdvanceSelectionTick(Tui* t, u64 nowMs) {
   RefreshTranscriptSelectionHash(t);
   return true;
 }
-
 
 void QueueClipboard(Tui* t, StrView text) {
   StrBuf_Clear(&t->ClipboardRaw);

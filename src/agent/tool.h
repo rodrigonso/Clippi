@@ -26,7 +26,6 @@ inline i64 ToolArgs_GetInt(const ToolArgs* args, const char* key, i64 fallback) 
   return args ? Json_GetInt(args->Root, key, fallback) : fallback;
 }
 
-
 struct ToolUpdateSink {
   void* User;
   bool* Accepting;
@@ -39,18 +38,14 @@ inline void ToolUpdateSink_Emit(const ToolUpdateSink* sink,
     sink->OnUpdate(sink->User, partial);
 }
 
-// A `Sequential` tool forces the whole batch to run serially (as in pi).
 enum class ToolExecMode : u8 { Default, Sequential };
 
-// Zero-initialized must stay Sensitive so unknown tools require review.
 enum class ToolPermissionEffect : u8 {
   Sensitive,
   Inspection,
   UserInteraction,
 };
 
-// `Action` must be the complete projection of the call; one too long to show
-// in full is never sent to the automatic reviewer.
 struct ToolPermissionInfo {
   StrView Action;
   StrView GrantKey;
@@ -58,7 +53,6 @@ struct ToolPermissionInfo {
   bool ReviewIncomplete;
 };
 
-// Targets inside these roots are allowed by Auto mode without review.
 struct ToolPermissionScope {
   StrView WorkingDirectory;
   const StrView* WritableRoots;

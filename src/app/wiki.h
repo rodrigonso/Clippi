@@ -4,8 +4,6 @@
 #include "base/array.h"
 #include "base/str.h"
 
-// journal.jsonl is written by Clippi, never the model.
-
 constexpr u32 MEMORY_INDEX_MAX_BYTES = 4 * 1024;
 
 struct WikiLocation {
@@ -48,6 +46,5 @@ struct WikiJournalEntry {
 bool WikiJournal_Append(Arena* scratch, StrView journalPath,
                         const WikiJournalEntry* entry);
 
-// `*outEnd` follows the last complete line; a partial line is read next time.
 void WikiJournal_Read(Arena* arena, StrView journalPath, u64 offset,
                       Array<WikiJournalEntry>* out, u64* outEnd);

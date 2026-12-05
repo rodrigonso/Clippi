@@ -2,8 +2,6 @@
 #include "base/arena.h"
 #include "base/str.h"
 
-// Close consumes the handle even on failure. A failed write/close leaves the
-// artifact in place; callers must report its path as incomplete.
 struct ShellCaptureIo {
   void* User;
   void* (*Open)(void* user, Arena* arena, StrView directory, StrView* path);

@@ -7,7 +7,6 @@ struct ShellCaptureIo;
 struct AgentPermissionEngine;
 struct PersistentShellManager;
 
-// Re-read every call; mutate only while no tool runs (workers read it).
 struct ShellToolContext {
   StrView Directory;
   const ShellCaptureIo* OutputIo;

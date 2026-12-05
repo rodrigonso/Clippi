@@ -430,7 +430,6 @@ void TestStreamEdgeCases() {
         &state,
         SVL("data: {\"type\":\"response.completed\",\"response\":{}}\n\n"));
     ResponsesParse_Finish(&state);
-    // 500 JSON event trees in `arena` would exceed 200 KiB; EventMem keeps `arena` bounded.
     CHECK_ALL(ResponsesParse_SawTerminal(&state), after - before < 32768,
               message.Content.Count == 1,
               message.Content.Data[0].Text.Length == 500);

@@ -5,7 +5,6 @@
 #include "base/str.h"
 
 struct ToolSelection {
-  // Empty means every tool.
   const StrView* Allow;
   u32 AllowCount;
   const StrView* Exclude;

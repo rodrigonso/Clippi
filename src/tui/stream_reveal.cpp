@@ -10,14 +10,10 @@ const u32 BASE_SCALARS_PER_SECOND = 180;
 const u32 BACKLOG_GAIN_PER_BYTE = 3;
 const u32 MAX_SCALARS_PER_SECOND = 960;
 
-// Clamp time, not scalars: a per-frame scalar cap becomes a hard ceiling of
-// cap x frame rate that no backlog can overcome.
 const u64 MAX_STEP_MS = 50;
 
 const u32 ONE_SCALAR = 1000;
 
-// 0 means an incomplete trailing scalar. Invalid input consumes one byte so arbitrary
-// provider output always makes progress.
 u32 Utf8ScalarBytes(const char* data, u32 length) {
   if (length == 0) return 0;
   u8 lead = (u8)data[0];
@@ -84,8 +80,6 @@ void StreamReveal_Push(StreamReveal* r, StrView text) {
   bool wasEmpty = !StreamReveal_HasPending(r);
   ReclaimConsumed(r);
   StrBuf_Append(&r->Pending, text);
-  // Only a transition out of empty reseeds the clock; text arriving behind an armed
-  // deadline joins the existing tail.
   if (wasEmpty) ResetPacing(r);
 }
 
@@ -107,7 +101,6 @@ StrView StreamReveal_NextFrame(StreamReveal* r, u64 nowMs, bool blocked) {
   }
 
   if (r->LastTickMs == 0) r->LastTickMs = nowMs;
-  // A clock that moved backwards credits nothing rather than wrapping.
   u64 elapsed = nowMs > r->LastTickMs ? nowMs - r->LastTickMs : 0;
   if (elapsed > MAX_STEP_MS) elapsed = MAX_STEP_MS;
   r->LastTickMs = nowMs;
@@ -117,10 +110,8 @@ StrView StreamReveal_NextFrame(StreamReveal* r, u64 nowMs, bool blocked) {
   if (r->DeadlineMs != 0 && nowMs >= r->DeadlineMs) {
     budget = backlog;
   } else {
-    // Counts bytes, not scalars, to stay O(1); multibyte text only reveals faster.
     u64 rate = (u64)BASE_SCALARS_PER_SECOND + (u64)backlog * BACKLOG_GAIN_PER_BYTE;
     if (rate > MAX_SCALARS_PER_SECOND) rate = MAX_SCALARS_PER_SECOND;
-    // Capping at one full step keeps idle time from banking credit that later bursts.
     u64 credit = (u64)r->CreditMilliScalars + elapsed * rate;
     r->CreditMilliScalars = (u32)ClippiMin(credit, MAX_STEP_MS * rate);
     budget = r->CreditMilliScalars / ONE_SCALAR;

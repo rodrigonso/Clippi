@@ -6,8 +6,6 @@
 #include "session/id.h"
 #include "session/result.h"
 
-// v2 is deliberately incompatible and pi-style: only the tree and model-visible
-// state persist; active turns and queues are memory-only, as in pi.
 constexpr u32 SESSION_SCHEMA_VERSION = 2;
 
 enum class SessionRecordKind : u8 {
@@ -59,7 +57,6 @@ struct SessionNameEntryData {
   StrView Name;
 };
 
-// Only when the head moves where parent-chaining would not put it.
 struct LeafEntryData {
   DurableId LeafId;
 };
@@ -94,7 +91,6 @@ SessionResult SessionRecord_PrepareForkCopy(
 
 SessionResult SessionRecord_Encode(StrBuf* out, const SessionRecord* record);
 
-// Input must be NUL-terminated at text.Data[text.Length]; results owned by arena.
 SessionResult SessionRecord_Decode(Arena* arena, StrView text, SessionRecord* out);
 
 SessionResult SessionRecord_Clone(Arena* arena, const SessionRecord* source,

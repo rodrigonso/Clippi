@@ -32,7 +32,6 @@ void TestProjectTrust() {
   StrView system = Fs_Join(&scratch, config, SVL("SYSTEM.md"));
   StrView storePath = Fs_Join(&scratch, root, SVL("config/trust.json"));
   CHECK(Fs_MkdirP(&scratch, child));
-  // Stop ancestor skill discovery at the fixture, not the enclosing worktree.
   CHECK(Fs_MkdirP(&scratch, Fs_Join(&scratch, root, SVL(".git"))));
   CHECK(!ProjectTrust_HasGatedResources(&scratch, child));
   CHECK(ConfigFile_WriteAtomic(&scratch, system, SVL("project system")));

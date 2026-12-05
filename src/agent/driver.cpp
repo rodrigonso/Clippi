@@ -44,8 +44,6 @@ void OwnMutableMessage(Arena* arena, Message* message) {
   message->ToolName = MutableText(arena, message->ToolName);
 }
 
-// Hooks may swap owned fields for borrowed slices: recheck at each mutable
-// boundary, but keep already detached Work storage across retries.
 void OwnMutableMessages(Arena* arena, Array<Message>* messages) {
   OwnMutableArray(arena, messages);
   for (u32 i = 0; i < messages->Count; i++)
@@ -155,14 +153,10 @@ struct TurnRunResult {
   bool ProviderOk;
 };
 
-// Memory-only; overrides expire when the run returns. Only NewMessages uses
-// RunMem so override owners can be reclaimed without discarding it.
 struct AgentRunState {
   Array<Message> NewMessages;
   bool HasContext;
   Array<Message> Context;
-  // Stable arena addresses keep nested Array/StrBuf backing pointers valid.
-  // Stage into the other slot before releasing anything the update may borrow.
   Arena ContextMem[2];
   u32 ContextSlot;
   bool HasModel;
@@ -170,9 +164,7 @@ struct AgentRunState {
   Arena ModelMem;
   bool HasProfile;
   ModelRequestProfile Profile;
-  // Outside Work because ContinueRun resets Work every iteration.
   u32 AutonomousTurns;
-  // Turns covered by user grants, kept apart so AutonomousTurns stays the true count.
   u32 GrantedTurns;
 };
 
@@ -180,7 +172,6 @@ void AgentRunState_RecordMessages(AgentRunState* run, const Message* messages, u
   if (!run) return;
   for (u32 i = 0; i < count; i++) {
     Array_Push(&run->NewMessages, messages[i]);
-    // Must accumulate like pi's currentContext, or a frozen snapshot is re-sent forever.
     if (run->HasContext) Array_Push(&run->Context, messages[i]);
   }
 }
@@ -236,11 +227,8 @@ SessionResult AgentRunState_Apply(AgentRunState* run,
       Array_Push(&context, Message_Clone(mem, update->Context.Data[i]));
   }
 
-  // Both fields may borrow either old owner or Work. Finish all copies before
-  // releasing either owner, including when context and model borrow each other.
   if (update->HasModel) {
     ArenaRelease(&run->ModelMem);
-    // Model contains only views, not arena-backed builders.
     run->ModelMem = modelMem;
     run->HasModel = true;
     run->ModelInfo = model;
@@ -443,8 +431,6 @@ SessionResult RunAssistantTurn(AgentHarness* harness, AgentTurnKind turnKind, Du
   }
 }
 
-// Every prepared call gets exactly one result, even on cancellation, so no tool
-// call is left without a result before the next provider request.
 SessionResult RunToolBatch(AgentHarness* harness, DurableId* ioHead, const Message* assistant,
                           AgentRunState* run, bool* outAnyTool, bool* outAllTerminate,
                           Array<Message>* outToolResults) {
@@ -528,8 +514,6 @@ SessionResult RunToolBatch(AgentHarness* harness, DurableId* ioHead, const Messa
     head = message.EntryId;
   }
   SessionResult committed = AgentHarness_Append(harness, messages.Data, messages.Count);
-  // Committed records now point at the harness's own copies; a failed commit
-  // is returned without reading them.
   AgentToolBatch_ReleaseWorkers(&plan);
   if (SessionResult_IsOk(committed)) {
     *ioHead = head;
@@ -565,7 +549,6 @@ SessionResult BuildTurnContext(AgentHarness* harness, DurableId head, const Mess
   return SessionResult_Ok();
 }
 
-// Called with no harness lock held: this blocks until the user answers.
 bool AskToContinuePastTurnLimit(AgentHarness* harness, u32 turnsUsed) {
   StrBuf question = StrBuf_Make(&harness->Work, 160);
   StrBuf_AppendCStr(&question, "The agent has run ");
@@ -590,8 +573,6 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
     if (Atomic_LoadI32(&harness->AbortFlag))
       return SessionResult_Error(SessionStatus::Cancelled, SVL("run cancelled"));
 
-    // Nothing allocated from Work survives an iteration; anything spanning turns
-    // lives in RunMem or the run's override owners.
     ArenaReset(&harness->Work);
     ArenaTrim(&harness->Work, WORK_ARENA_KEEP_BYTES);
 
@@ -603,7 +584,6 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
         StrBuf_AppendCStr(&notice, "stopped after ");
         StrBuf_AppendU64(&notice, spent);
         StrBuf_AppendCStr(&notice, " turns without input");
-        // Graceful stop: Ok with a message, which CompleteAgentTurnLocked copies out of Work.
         return SessionResult{SessionStatus::Ok, StrBuf_View(&notice), 0};
       }
       run->GrantedTurns = spent;
@@ -622,7 +602,6 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
       return generated;
     }
 
-    // Every stop reason becomes exactly one durable assistant message.
     SessionRecord assistantRecord = NewMessageRecord(*ioHead, turn.Assistant);
     SessionResult committed = AgentHarness_Append(harness, &assistantRecord, 1);
     if (!SessionResult_IsOk(committed)) {
@@ -652,8 +631,6 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
                                  turn.Assistant.ErrorMessage);
     }
 
-    // The provider never closes a truncated tool-call block, so the batch would see
-    // no tools and end the run as though the model had finished.
     if (turn.Assistant.Stop == StopReason::Length) {
       StrView truncated =
           SVL("assistant response hit the output token limit before completing");
@@ -677,7 +654,6 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
     }
     AgentHarness_PublishTurnEnd(harness, AgentTurnKind::Run, AgentTurnOutcome::Succeeded, StrView{});
 
-    // pi's order: prepareNextTurn, then shouldStopAfterTurn, before steering is polled.
     if (harness->Config.Hooks.PrepareNextTurn || harness->Config.Hooks.ShouldStopAfterTurn) {
       AgentTurnContext turnContext = {};
       SessionResult built = BuildTurnContext(harness, *ioHead, &assistantRecord.MessageEntry.Value,
@@ -687,7 +663,6 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
       if (harness->Config.Hooks.PrepareNextTurn) {
         OwnMutableTurnContext(&harness->Work, &turnContext);
         AgentNextTurnUpdate update = {};
-        // Construction scratch only; Apply copies accepted fields before Work is recycled.
         SessionResult hooked = AgentHook_Failure(
             harness->Config.Hooks.PrepareNextTurn(harness->Config.Hooks.User, &harness->Work,
                                                   &turnContext, &update),
@@ -695,7 +670,6 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
         if (!SessionResult_IsOk(hooked)) return hooked;
         SessionResult applied = AgentRunState_Apply(run, &update);
         if (!SessionResult_IsOk(applied)) return applied;
-        // pi hands shouldStopAfterTurn the already-updated context.
         if (run && run->HasContext) turnContext.Context = run->Context;
       }
 
@@ -714,8 +688,6 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
     u32 steerCount = 0;
     SessionResult steered = FlushSteering(harness, ioHead, run, &steerCount);
     if (!SessionResult_IsOk(steered)) return steered;
-    // Only user-driven inputs refill the budget; resetting on any append would make
-    // the cap unreachable.
     if (steerCount && run) {
       run->AutonomousTurns = 0;
       run->GrantedTurns = 0;
@@ -798,7 +770,6 @@ SessionResult AgentDriver_Run(AgentHarness* harness, StrView prompt,
     }
   }
 
-  // pi polls steering once before the first turn.
   if (SessionResult_IsOk(result)) {
     u32 steerCount = 0;
     result = FlushSteering(harness, &head, &run, &steerCount);
@@ -826,8 +797,6 @@ SessionResult AgentDriver_Run(AgentHarness* harness, StrView prompt,
       error = result.Message;
     }
   }
-  // Any hook/provider error (or successful stop notice) can borrow an override.
-  // CompleteAgentTurnLocked copies from Work only after the driver returns.
   if (result.Message.Length && AgentRunState_OwnsText(&run, result.Message))
     result.Message = StrView_Dup(&harness->Work, result.Message);
   AgentRunState_DropContext(&run);

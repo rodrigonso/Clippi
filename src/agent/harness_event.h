@@ -18,7 +18,6 @@ enum class AgentPermissionReviewOutcome : u8 {
   Unavailable,
 };
 
-// Transient events are never persisted; only durable ones are authoritative.
 enum class AgentHarnessEventKind : u8 {
   DurableRecord,
   TransientAgentStart,
@@ -84,13 +83,10 @@ struct AgentHarnessPermissionReviewEvent {
   StrView Rationale;
 };
 
-// Only transient events are ever dropped; durable records never are.
 struct AgentHarnessDroppedEvent {
   u32 Count;
 };
 
-// Members must stay trivially copyable. `Record` is a pointer to keep events
-// small; it is owned by whichever arena cloned the event.
 struct AgentHarnessEvent {
   AgentHarnessEventKind Kind;
   u64 Cursor;
@@ -106,14 +102,11 @@ struct AgentHarnessEvent {
   };
 };
 
-// Payloads are borrowed and valid only during OnEvent. Called under
-// WatcherLock (sometimes StateLock): must not reenter or wait on the harness.
 struct AgentHarnessEventObserver {
   void* User;
   void (*OnEvent)(void* user, const AgentHarnessEvent* event);
 };
 
-// Messages are deep copies; a snapshot shares nothing with the harness.
 struct AgentTranscriptSnapshot {
   Array<Message> Transcript;
   DurableId HeadId;
@@ -124,10 +117,8 @@ struct AgentTranscriptSnapshot {
   bool HasEarlierMessages;
 };
 
-// One arena per watcher, not per slot: per-slot arenas would commit 16 MiB.
 struct AgentHarnessWatchSlot {
   AgentHarnessEvent Event;
-  // Lets coalesced deltas append in place; without it merging is O(length^2).
   u32 StreamCapacity;
 };
 

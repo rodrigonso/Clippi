@@ -124,7 +124,6 @@ AppCommandHandlerResult Status(InteractiveRuntime* rt, const WikiLocation* locat
   return Succeeded(StrBuf_View(&message));
 }
 
-// Empty on success, otherwise why it could not start.
 StrView StartDream(InteractiveRuntime* rt) {
   if (!rt->Memory || !rt->MemoryEnabled) return SVL("Memory is off; run /memory on first.");
   if (!Dream_SpawnBackground(&rt->CommandMem, rt->WorkingDirectory))
@@ -226,7 +225,6 @@ AppCommandHandlerResult Watch(InteractiveRuntime* rt, const AppCommandUx* ux,
     if (error.Length) return Failed(error);
   }
 
-  // A private reader, so polling leaves nothing behind in the live store.
   JsonlRepository reader = {};
   JsonlRepository_Init(&reader, rt->JsonlSessions->Root);
   Arena scratch = ArenaCreate();

@@ -75,7 +75,6 @@ u64 MonotonicMicros() {
   }
   LARGE_INTEGER ticks;
   FFI(!QueryPerformanceCounter(&ticks) || ticks.QuadPart < 0);
-  // Split the conversion so a large uptime cannot overflow the multiply.
   u64 whole = (u64)(ticks.QuadPart / frequency);
   u64 remainder = (u64)(ticks.QuadPart % frequency);
   return whole * 1000000ull + remainder * 1000000ull / (u64)frequency;
@@ -86,6 +85,5 @@ void Atomic_StoreI32(volatile i32* target, i32 value) {
 }
 
 i32 Atomic_LoadI32(const volatile i32* target) {
-  // No plain interlocked load exists; OR with zero reads without mutating.
   return (i32)InterlockedOr((volatile LONG*)target, 0);
 }

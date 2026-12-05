@@ -79,7 +79,6 @@ static void TestInstallPrefix() {
   remove(marker);
   CHECK(Install_PrefixFromExe(&a, SVL("clippi_update_test/bin/clippi.exe")).Length == 0);
 
-  // EnsureParentDir creates one level, so build the tree top-down.
   CHECK(ConfigFile_WriteAtomic(&a, SVL("clippi_update_test/x"), SVL("")));
   CHECK(ConfigFile_WriteAtomic(&a, SVL("clippi_update_test/share/x"), SVL("")));
   CHECK(ConfigFile_WriteAtomic(&a, SVL("clippi_update_test/share/clippi/x"), SVL("")));

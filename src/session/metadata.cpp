@@ -285,7 +285,6 @@ StrView SessionProjectKey(Arena* arena, StrView directory) {
   for (u32 i = 0; i < base.Length; i++) {
     char c = base.Data[i];
 #if defined(_WIN32)
-    // Must fold like the hash half, or one directory gets two session dirs.
     if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
 #endif
     bool valid = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||

@@ -9,8 +9,6 @@
 
 namespace TuiInternal {
 
-
-
 bool QPush(Tui* t, TuiSubmission submission) {
   if (t->QCount >= 64) return false;
   t->Queue[t->QTail] = submission;
@@ -126,7 +124,6 @@ bool HasQueuedDisplayEvents(const Tui* t) {
 }
 
 void ReleaseDisplayBatch(TuiDisplayBatch* batch) {
-  // The arena descriptor itself lives in the allocation being released.
   Arena mem = batch->Mem;
   ArenaRelease(&mem);
 }
@@ -196,7 +193,6 @@ void SetTransientText(TuiTransientText* field, StrView text) {
                    src < field->Mem.Base + field->Mem.Used;
     char* data = nullptr;
     if (aliases) {
-      // A caller can hand back a slice of the previous value; move before shrinking.
       if ((usize)text.Length + 1 > field->Mem.Used)
         ArenaAlloc(&field->Mem, (usize)text.Length + 1 - field->Mem.Used, 1);
       data = (char*)field->Mem.Base;
@@ -355,7 +351,6 @@ StrView TruncateTail(StrView s, u32 maxBytes) {
   return StrView{s.Data + start, s.Length - start};
 }
 
-
 u32 Utf8Count(StrView s) {
   u32 offset = 0;
   u32 count = 0;
@@ -372,7 +367,6 @@ void ClearCopyNotice(Tui* t) {
   t->CopyNoticeExpiryMs = 0;
 }
 
-// The deadline stays unset until a frame stamps it, so expiry runs on the compose clock.
 void ArmCopyNotice(Tui* t, StrView text) {
   t->CopyNoticeActive = true;
   t->CopyNoticeChars = Utf8Count(text);
@@ -387,7 +381,6 @@ void AdvanceCopyNotice(Tui* t, u64 nowMs) {
   }
   if (nowMs >= t->CopyNoticeExpiryMs) ClearCopyNotice(t);
 }
-
 
 u32 MaxTop(u32 count, u16 paneH) { return count > paneH ? count - paneH : 0; }
 
@@ -481,7 +474,6 @@ void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
         LineModel_AddNotice(&t->Model, EntryKind::Error, DisplayPayload(ev));
       else if (ev.Stop == StopReason::Aborted)
         LineModel_AddNotice(&t->Model, EntryKind::Info, SVL("Interrupted by user."));
-      // A steer can continue the run after a response that called no tools.
       if (t->AgentRunning && t->State == TuiState::Streaming) t->State = TuiState::Thinking;
       break;
     case TuiDisplayEventKind::ToolStart:
@@ -508,7 +500,6 @@ void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
           LineModel_AddNotice(&t->Model, EntryKind::Error,
                               SVL("tool result did not match a pending call"));
       }
-      // Parallel calls finish one at a time; the turn is still in its tools.
       if (t->Model.LiveTools) break;
       t->State = TuiState::Thinking;
       SetTransientText(&t->StateTool, {});
@@ -530,7 +521,6 @@ void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
       if (ev.Kind == TuiDisplayEventKind::AgentStart) {
         ResetRunStats(t, ev.Timestamp);
       } else {
-        // Overflowing watchers may drop tool ends; nothing still runs once the agent stopped.
         LineModel_SettleTools(&t->Model);
         if (t->RunResponses) {
           if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
@@ -560,8 +550,6 @@ bool PumpDisplay(Tui* t, u64 nowMs) {
         LineModel_BeginAssistant(&t->Model);
         t->State = TuiState::Streaming;
       }
-      // Events queued behind the reveal wait for it to drain, so bound that wait
-      // instead of letting it scale with the reply length.
       StrView next =
           StreamReveal_NextFrame(&t->Reveal, nowMs, HasQueuedDisplayEvents(t));
       if (next.Length) {
@@ -598,7 +586,6 @@ bool PumpDisplay(Tui* t, u64 nowMs) {
   RestoreViewportAnchor(t, anchor);
   return changed;
 }
-
 
 struct CommandPaletteComponentData {
   Tui* Controller;
@@ -682,7 +669,6 @@ void PaintCommandPaletteNode(UiContext*, const UiNode* node,
   }
 }
 
-
 struct TranscriptLayout {
   u16 Cols;
   u32 Count;
@@ -751,8 +737,6 @@ struct TranscriptComponentData {
   u8 MascotFrame;
 };
 
-// The Clippi mascot as 1-bit pixel rows, MSB leftmost; each cell row draws two
-// pixel rows with half blocks.
 enum : u8 { kMascotBase, kMascotBlink, kMascotBrows };
 constexpr u16 kMascotFrames[][26] = {
     {
@@ -797,7 +781,6 @@ constexpr MascotKey kMascotTimeline[] = {
 constexpr u32 kMascotPeriodMs = 7000;
 constexpr u32 kMascotKeys = sizeof(kMascotTimeline) / sizeof(kMascotTimeline[0]);
 
-// Returns the frame for `phaseMs` and how long until the next frame change.
 u8 MascotFrameAt(u32 phaseMs, u32* untilChangeMs) {
   u32 key = 0;
   while (key + 1 < kMascotKeys && kMascotTimeline[key + 1].StartMs <= phaseMs) key++;
@@ -1198,8 +1181,6 @@ TuiDisplayEvent* QueueUserDisplayLocked(Tui* t, StrView line) {
   return display;
 }
 
-// Splits `/name arguments` the way AppCommand_Parse does, so the inline
-// decision and the dispatcher's are never made from different readings.
 static StrView CommandToken(StrView line, StrView* outArguments) {
   *outArguments = StrView{};
   u32 i = 0;
@@ -1231,8 +1212,6 @@ static const TuiCommandSpec* FindCommand(const Tui* t, StrView name) {
   return nullptr;
 }
 
-// Argument forms the dispatcher would reject resolve to None, so the main loop
-// still reports the usage error.
 static TuiInlineCommand InlineCommandFor(const Tui* t, StrView line) {
   TuiInlineCommand result = {TuiCommandInline::None, false};
   StrView arguments = {};
@@ -1277,7 +1256,6 @@ static bool UserSubmissionPending(const Tui* t) {
   return false;
 }
 
-// Refused before the composer is consumed, so the text is still there to resend.
 static bool RefuseSubmission(Tui* t, StrView input) {
   if (!input.Length) return false;
   StrView refusal = {};
@@ -1299,7 +1277,6 @@ static bool RefuseSubmission(Tui* t, StrView input) {
     refusal = SVL("Clippi is busy; send it again when it finishes.");
   }
   if (!refusal.Length) return false;
-  // Only the command name is echoed: arguments may be private.
   TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Notice);
   display->Payload = StrBuf_Make(display->Mem, name.Length + refusal.Length + 2);
   if (name.Length) {
@@ -1349,13 +1326,10 @@ void DoSubmit(Tui* t) {
       return;
     }
     if (immediate.Action == TuiCommandInline::Stop) {
-      // Cancel first: the loop that would observe Quit is parked inside the agent run.
       if (t->AgentRunning) RequestCancelLocked(t);
       RequestStopLocked(t);
       return;
     }
-    // Only the cancellation happens here: `/clear` swaps the session log, which cannot
-    // happen under a running turn, so the main loop runs it once the turn unwinds.
     bool cancelling =
         immediate.Action == TuiCommandInline::CancelTurn && t->AgentRunning;
     if (cancelling) RequestCancelLocked(t);
@@ -1672,8 +1646,6 @@ bool DispatchPointerKey(Tui* t, const Key& key) {
 
 void HandleKey(Tui* t, const Key& k) {
   ValidateTranscriptSelection(t);
-  // Idle pointer motion does not retire the notice, so drag-select then Ctrl+C keeps it
-  // visible; a copying Ctrl+C re-arms below, after this clear.
   if (k.Kind != KeyKind::None && k.Kind != KeyKind::MouseMove)
     ClearCopyNotice(t);
   if (k.Kind == KeyKind::Escape) {
@@ -2018,7 +1990,6 @@ bool Tui_Start(Tui* t, Arena* mem, TuiOpts opts) {
   Screen_Resize(&t->Scr, cols, rows);
   LineModel_SetWidth(&t->Model, cols);
 
-  // Avoid scheduler latency on the startup-critical frame.
   Compose(t);
   Screen_Flush(&t->Scr);
 
@@ -2184,7 +2155,6 @@ bool Tui_ClearSession(Tui* t) {
   t->EscapeArmed = false;
   ClearCopyNotice(t);
   t->State = TuiState::Idle;
-  // This path releases SessionMem too, so clear the scoped strings as the rebuild does.
   ClearSessionScopedStringsLocked(t);
   t->Use = {};
   t->ContextTokens = 0;
@@ -2321,7 +2291,6 @@ TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs)
     }
     u64 now = MonotonicMillis();
     if (now >= deadlineMs) {
-      // A draft or open dialog means the user is back; idle work would make them wait.
       if (LineEdit_Empty(&t->Edit) && t->ModalKind == TuiModalKind::None &&
           !t->AgentRunning && !t->OperationActive) {
         Mutex_Unlock(&t->Lock);
@@ -2466,7 +2435,6 @@ volatile i32* Tui_OperationAbort(Tui* t) { return &t->OperationAbortFlag; }
 
 volatile i32* Tui_Abort(Tui* t) { return &t->AbortFlag; }
 
-
 void Tui_FeedInput(Tui* t, const char* data, u32 n) {
   Mutex_Lock(&t->Lock);
   if (n == 1 && data[0] == '\x1b' && t->Dec.Len == 0) {
@@ -2515,7 +2483,6 @@ void Tui_TurnStarted(Tui* t) {
 void Tui_AppendAssistantText(Tui* t, StrView text) {
   Mutex_Lock(&t->Lock);
   QueueText(t, text);
-  // Transcript reveal is rate-limited, so measure TTFT at arrival.
   TuiPerf_AssistantDelta(&t->Perf, MonotonicMicros());
   Wake(t);
   Mutex_Unlock(&t->Lock);
@@ -2552,7 +2519,6 @@ void Tui_ToolProgress(Tui* t, StrView callId, StrView preview) {
   if (slot) {
     StrBuf_Clear(&slot->Payload);
     Sanitize_Display(&slot->Payload, TruncateTail(preview, 1500));
-    // Queue once per slot, or a fast tool floods the display queue with identical previews.
     if (!slot->Queued) {
       TuiDisplayEvent* display =
           QueueDisplayEvent(t, TuiDisplayEventKind::ToolUpdate);

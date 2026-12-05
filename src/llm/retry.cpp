@@ -15,7 +15,6 @@ static bool ContainsAny(StrView hay, const char* const* needles, u32 count) {
   return false;
 }
 
-// Subscription/account/quota limits returned as 429s but NOT transient throttles.
 static const char* const NON_RETRYABLE[] = {
     "gousagelimiterror", "freeusagelimiterror", "monthly usage limit reached",
     "available balance",  "insufficient_quota", "out of budget",

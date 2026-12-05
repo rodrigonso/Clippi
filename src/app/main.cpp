@@ -136,7 +136,6 @@ static void MaybeReportMem() {
   }
 }
 
-// Owned by main so its refresh is joined before HTTP shuts down.
 static UpdateCheck g_updateCheck;
 
 static void StartUpdateCheck(InteractiveRuntime* rt, const AppCommandUx* ux) {
@@ -278,7 +277,6 @@ static void MaybeCompactTuiSession(InteractiveRuntime* rt, Tui* tui) {
   ArenaRelease(&snapshotMem);
 }
 
-// Kick off background dreaming while the session is idle.
 static void RunColdCacheWork(InteractiveRuntime* rt, const AppCommandUx* ux) {
   if (!rt->Memory || !rt->MemoryEnabled) return;
   Arena scratch = ArenaCreate((usize)1 << 20);
@@ -579,7 +577,6 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  // Empty under `--no-session`: the tool falls back to the OS temp directory.
   ShellToolContext shellContext = {};
   PersistentShellManager* persistentShell = PersistentShellManager_Create();
   PersistentShellManagerGuard persistentShellGuard = {persistentShell};
@@ -612,7 +609,6 @@ int main(int argc, char** argv) {
     fprintf(stderr, "\n");
     return 1;
   }
-  // Non-interactive print runs have no user to prompt; keep ask_user out of the schema.
   if (cli.OnePrompt) {
     if (!cli.ToolExclude.Capacity) cli.ToolExclude = Array_Make<StrView>(&arena, 4);
     Array_Push(&cli.ToolExclude, SVL("ask_user"));
@@ -847,7 +843,6 @@ int main(int argc, char** argv) {
   shellContext.Permissions = &harness.Permissions;
   harness.Config.AskUser = askContext.Ask;
 
-  // Read even under `--no-session`: hooks.json carries the PreToolUse gate.
   AppExtensions extensions = {};
   AppExtensionsGuard extensionsGuard = {&extensions};
   ShellDirectoryExtension shellDirectory = {};

@@ -286,15 +286,6 @@ void StoreLastSent(FreehandContextExtension* state, const Message* messages,
   state->LastSentMessages = CloneMessages(&state->SentMem, messages, count);
 }
 
-StrView PathExtension(StrView path) {
-  for (u32 i = path.Length; i > 0; i--) {
-    char c = path.Data[i - 1];
-    if (c == '/' || c == '\\') return {};
-    if (c == '.') return StrView{path.Data + (i - 1), path.Length - (i - 1)};
-  }
-  return {};
-}
-
 bool LoadImagePart(Arena* outArena, StrView workingDir, StrView path,
                    Content* outContent, StrBuf* error) {
   Arena scratch = ArenaCreate((usize)32 << 20);
@@ -315,7 +306,7 @@ bool LoadImagePart(Arena* outArena, StrView workingDir, StrView path,
     return false;
   }
   StrView mime = Img_SniffMime((const byte*)raw.Data, raw.Length);
-  if (!mime.Length) mime = Img_MimeForExt(PathExtension(resolved));
+  if (!mime.Length) mime = Img_MimeForExt(Fs_Ext(resolved));
   if (!mime.Length) {
     StrBuf_AppendCStr(error, "unsupported image format: ");
     StrBuf_Append(error, path);
@@ -490,8 +481,6 @@ bool ParseAndValidateContext(const FreehandContextExtension* state,
     Array_Push(&parsed, msg);
   }
 
-  // Append current turn's tool results for any trailing assistant tool_calls
-  // not already present in the edited array (context.json was written before tools ran).
   if (turnToolResults && turnToolResults->Count > 0) {
     u32 lastAssistant = parsed.Count;
     for (u32 i = parsed.Count; i > 0; i--) {

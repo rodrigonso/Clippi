@@ -21,7 +21,7 @@ void PaintNode(UiContext* ui, u32 index) {
 
 }
 
-}  // namespace
+}
 
 void UiCanvas_PutChar(UiCanvas* canvas, i32 x, i32 y, u32 cp, Style style) {
   if (!canvas || !canvas->Target) return;

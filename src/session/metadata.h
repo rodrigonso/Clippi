@@ -4,8 +4,6 @@
 
 constexpr u32 SESSION_DISPLAY_TITLE_MAX_BYTES = 96;
 
-// Keys name directories, so Windows compares case-insensitively; older
-// sessions predate key folding and must still match.
 inline bool SessionProjectKey_Eq(StrView a, StrView b) {
 #if defined(_WIN32)
   if (a.Length != b.Length) return false;
