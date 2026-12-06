@@ -18,6 +18,7 @@ void TestArena() {
   Arena a = ArenaCreate();
   void* p1 = ArenaAlloc(&a, 100, 16);
   CHECK(((usize)p1 % 16) == 0);
+  CHECK_ALL(a.Committed >= 4096, a.Committed <= 16 * 1024);
   usize mark = a.Used;
   void* p2 = ArenaAlloc(&a, 64, 16);
   CHECK((byte*)p2 >= (byte*)p1 + 100);
@@ -51,6 +52,14 @@ void TestArena() {
 
   ArenaTrim(&a, (usize)0 - 1);
   CHECK(a.Committed == before);
+
+  ArenaTrim(&a, 0);
+  CHECK_ALL(a.Used == 0, a.Committed == 0);
+  byte* postZero = (byte*)ArenaAlloc(&a, 128, 16);
+  postZero[0] = 7;
+  postZero[127] = 9;
+  CHECK_ALL(postZero[0] == 7, postZero[127] == 9, a.Committed >= 4096,
+            a.Committed <= 16 * 1024);
 
   ArenaRelease(&a);
 

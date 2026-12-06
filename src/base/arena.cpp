@@ -24,14 +24,35 @@
 #define CLIPPI_ASAN_UNPOISON(ptr, len) ((void)0)
 #endif
 
-static const usize ARENA_COMMIT_CHUNK = (usize)64 * 1024;
+static const usize ARENA_RESERVE_CHUNK = (usize)64 * 1024;
+
+static usize ArenaPageSize() {
+#if defined(_WIN32)
+  static volatile long cached = 0;
+  long v = InterlockedCompareExchange(&cached, 0, 0);
+  if (v) return (usize)v;
+  SYSTEM_INFO si = {};
+  GetSystemInfo(&si);
+  long page = si.dwPageSize ? (long)si.dwPageSize : 4096;
+  InterlockedExchange(&cached, page);
+  return (usize)page;
+#else
+  static usize cached = 0;
+  usize v = __atomic_load_n(&cached, __ATOMIC_RELAXED);
+  if (v) return v;
+  long ps = sysconf(_SC_PAGESIZE);
+  usize page = ps > 0 ? (usize)ps : 4096;
+  __atomic_store_n(&cached, page, __ATOMIC_RELAXED);
+  return page;
+#endif
+}
 
 static usize RoundUp(usize value, usize granularity) {
   return (value + (granularity - 1)) & ~(granularity - 1);
 }
 
 static void ArenaCommitTo(Arena* a, usize targetUsed) {
-  usize target = RoundUp(targetUsed, ARENA_COMMIT_CHUNK);
+  usize target = RoundUp(targetUsed, ArenaPageSize());
   if (target > a->Reserved) target = a->Reserved;
   if (target <= a->Committed) return;
 #if defined(_WIN32)
@@ -46,7 +67,7 @@ static void ArenaCommitTo(Arena* a, usize targetUsed) {
 
 Arena ArenaCreate(usize reserveBytes) {
   Arena a = {};
-  usize reserve = RoundUp(reserveBytes, ARENA_COMMIT_CHUNK);
+  usize reserve = RoundUp(reserveBytes, ARENA_RESERVE_CHUNK);
 #if defined(_WIN32)
   a.Base = (byte*)VirtualAlloc(nullptr, reserve, MEM_RESERVE, PAGE_READWRITE);
   if (!a.Base) CLIPPI_TRAP();
@@ -87,7 +108,7 @@ void ArenaTrim(Arena* a, usize keepBytes) {
   if (!a->Base) return;
   FFI(a->Used > keepBytes);
   if (keepBytes >= a->Committed) return;
-  usize keep = RoundUp(keepBytes, ARENA_COMMIT_CHUNK);
+  usize keep = RoundUp(keepBytes, ArenaPageSize());
   if (keep >= a->Committed) return;
 #if defined(_WIN32)
   if (!VirtualFree(a->Base + keep, a->Committed - keep, MEM_DECOMMIT)) CLIPPI_TRAP();

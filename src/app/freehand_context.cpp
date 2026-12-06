@@ -236,31 +236,16 @@ StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
 bool WriteSnapshot(FreehandContextExtension* state, const Message* messages,
                    u32 count) {
   if (!state->ContextPath.Length) return false;
-  ArenaReset(&state->SnapshotMem);
-  StrView json = SerializeMessages(state, &state->SnapshotMem, messages, count);
-  Arena scratch = ArenaCreate((usize)1 << 20);
+  Arena scratch = ArenaCreate((usize)MAX_CONTEXT_FILE_BYTES);
+  StrView json = SerializeMessages(state, &scratch, messages, count);
   bool ok = ConfigFile_EnsureParentDir(&scratch, state->ContextPath) &&
             File_WriteAtomic(&scratch, state->ContextPath, json) ==
                 FileIoResult::Success;
-  ArenaRelease(&scratch);
-  if (!ok) return false;
-  Sha256((const byte*)json.Data, json.Length, state->LastWrittenHash);
-  state->HasLastWrittenHash = true;
-  state->LastWrittenJson = json;
-  return true;
-}
-
-bool RestoreSnapshot(FreehandContextExtension* state) {
-  if (!state->ContextPath.Length || !state->LastWrittenJson.Length) return false;
-  Arena scratch = ArenaCreate((usize)1 << 20);
-  bool ok = File_WriteAtomic(&scratch, state->ContextPath,
-                             state->LastWrittenJson) == FileIoResult::Success;
-  ArenaRelease(&scratch);
   if (ok) {
-    Sha256((const byte*)state->LastWrittenJson.Data,
-           state->LastWrittenJson.Length, state->LastWrittenHash);
+    Sha256((const byte*)json.Data, json.Length, state->LastWrittenHash);
     state->HasLastWrittenHash = true;
   }
+  ArenaRelease(&scratch);
   return ok;
 }
 
@@ -270,20 +255,26 @@ void ClearOverride(FreehandContextExtension* state) {
   state->OverrideDurableCount = 0;
   state->ActiveOverride = {};
   ArenaReset(&state->OverrideMem);
+  ArenaTrim(&state->OverrideMem, 0);
 }
 
 void StoreOverride(FreehandContextExtension* state, const Message* messages,
                    u32 count, u32 durableCount) {
+  if (!state->OverrideMem.Base)
+    state->OverrideMem = ArenaCreate((usize)16 << 20);
   ArenaReset(&state->OverrideMem);
   state->ActiveOverride = CloneMessages(&state->OverrideMem, messages, count);
+  ArenaTrim(&state->OverrideMem, state->OverrideMem.Used);
   state->HasOverride = true;
   state->OverrideDurableCount = durableCount;
 }
 
 void StoreLastSent(FreehandContextExtension* state, const Message* messages,
                    u32 count) {
+  if (!state->SentMem.Base) state->SentMem = ArenaCreate((usize)16 << 20);
   ArenaReset(&state->SentMem);
   state->LastSentMessages = CloneMessages(&state->SentMem, messages, count);
+  ArenaTrim(&state->SentMem, state->SentMem.Used);
 }
 
 bool LoadImagePart(Arena* outArena, StrView workingDir, StrView path,
@@ -811,7 +802,7 @@ SessionResult HookPrepareNextTurn(void* user, Arena* arena,
   Array<Message> cur = buildCurrentWorking(arena);
   if (state->HasOverride)
     StoreOverride(state, cur.Data, cur.Count, context->Context.Count);
-  if (!WriteSnapshot(state, cur.Data, cur.Count)) RestoreSnapshot(state);
+  WriteSnapshot(state, cur.Data, cur.Count);
 
   StrBuf notice = StrBuf_Make(arena, error.Length + 48);
   StrBuf_AppendCStr(&notice, "[context.json error: ");
@@ -835,14 +826,14 @@ void ExtensionSessionChanged(void* user, const AppSessionContext* session) {
   FreehandContextExtension* state = (FreehandContextExtension*)user;
   CleanupOwnedTempPath(state);
   ClearOverride(state);
-  ArenaReset(&state->SnapshotMem);
   ArenaReset(&state->SentMem);
+  ArenaTrim(&state->SentMem, 0);
   ArenaReset(&state->SessionMem);
+  ArenaTrim(&state->SessionMem, 0);
 
   state->HasLastWrittenHash = false;
-  state->LastWrittenJson = {};
   state->LastSentMessages = {};
-  state->Signatures = Array_Make<FreehandSigEntry>(&state->SessionMem, 16);
+  state->Signatures = Array<FreehandSigEntry>{nullptr, 0, 0, &state->SessionMem};
   state->NextSigId = 0;
   state->TurnIndex = 0;
   state->ContextTokens = 0;
@@ -875,7 +866,6 @@ void ExtensionShutdown(void* user) {
   FreehandContextExtension* state = (FreehandContextExtension*)user;
   CleanupOwnedTempPath(state);
   ArenaRelease(&state->SentMem);
-  ArenaRelease(&state->SnapshotMem);
   ArenaRelease(&state->OverrideMem);
   ArenaRelease(&state->SessionMem);
 }
@@ -885,10 +875,7 @@ void ExtensionShutdown(void* user) {
 void FreehandContext_Init(FreehandContextExtension* state) {
   *state = {};
   state->SessionMem = ArenaCreate((usize)16 << 20);
-  state->OverrideMem = ArenaCreate((usize)16 << 20);
-  state->SnapshotMem = ArenaCreate((usize)16 << 20);
-  state->SentMem = ArenaCreate((usize)16 << 20);
-  state->Signatures = Array_Make<FreehandSigEntry>(&state->SessionMem, 16);
+  state->Signatures = Array<FreehandSigEntry>{nullptr, 0, 0, &state->SessionMem};
   state->StartedMs = NowMillis();
 }
 

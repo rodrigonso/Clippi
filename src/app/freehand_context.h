@@ -14,7 +14,6 @@ struct FreehandSigEntry {
 struct FreehandContextExtension {
   Arena SessionMem;
   Arena OverrideMem;
-  Arena SnapshotMem;
   Arena SentMem;
 
   StrView ContextPath;
@@ -23,7 +22,6 @@ struct FreehandContextExtension {
 
   bool HasLastWrittenHash;
   byte LastWrittenHash[SHA256_DIGEST_SIZE];
-  StrView LastWrittenJson;
 
   bool HasOverride;
   bool RunHasActiveContext;

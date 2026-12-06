@@ -179,6 +179,7 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   CHECK(SessionResult_IsOk(
       app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc1, &upd1)));
   CHECK(!upd1.HasContext);
+  CHECK(ext.OverrideMem.Base == nullptr);
 
   Array<Message> msgs2 = tc1.Context;
   CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
@@ -267,7 +268,10 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   DurableId navTarget = {};
   CHECK(SessionResult_IsOk(
       app.Hooks.BeforeNavigation(app.Hooks.User, arena, &navTarget)));
-  CHECK(!ext.HasOverride);
+  CHECK_ALL(!ext.HasOverride, ext.OverrideMem.Committed == 0);
+
+  app.SessionChanged(app.User, nullptr);
+  CHECK_ALL(ext.SentMem.Committed == 0, ext.SessionMem.Committed == 0);
 
   app.Shutdown(app.User);
 }

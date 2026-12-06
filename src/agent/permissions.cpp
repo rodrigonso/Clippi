@@ -286,8 +286,7 @@ void AgentPermissionEngine_Init(AgentPermissionEngine* engine,
   engine->WorkingDirectory =
       StrView_Dup(&engine->Session, workingDirectory);
   engine->Grants =
-      Array_Make<AgentPermissionGrant>(&engine->GrantMem,
-                                       AGENT_PERMISSION_MAX_GRANTS);
+      Array<AgentPermissionGrant>{nullptr, 0, 0, &engine->GrantMem};
   Atomic_StoreI32(&engine->Mode, (i32)mode);
   Atomic_StoreI32(&engine->Revision, 1);
   engine->Initialized = true;
@@ -308,11 +307,16 @@ void AgentPermissionEngine_SetWritableRoots(AgentPermissionEngine* engine,
   if (!engine || !engine->Initialized || (count && !roots)) return;
   ScopedLock lock(&engine->Lock);
   ArenaReset(&engine->RootMem);
-  ArenaTrim(&engine->RootMem, (usize)64 << 10);
-  engine->WritableRoots = Array_Make<StrView>(&engine->RootMem, count ? count : 1);
-  for (u32 i = 0; i < count; i++)
-    if (roots[i].Length)
-      Array_Push(&engine->WritableRoots, StrView_Dup(&engine->RootMem, roots[i]));
+  if (!count) {
+    engine->WritableRoots = {};
+    ArenaTrim(&engine->RootMem, 0);
+  } else {
+    ArenaTrim(&engine->RootMem, (usize)64 << 10);
+    engine->WritableRoots = Array_Make<StrView>(&engine->RootMem, count);
+    for (u32 i = 0; i < count; i++)
+      if (roots[i].Length)
+        Array_Push(&engine->WritableRoots, StrView_Dup(&engine->RootMem, roots[i]));
+  }
   Atomic_StoreI32(&engine->Revision, Atomic_LoadI32(&engine->Revision) + 1);
 }
 
@@ -321,13 +325,10 @@ void AgentPermissionEngine_BeginRun(AgentPermissionEngine* engine) {
   ScopedLock lock(&engine->Lock);
   ArenaReset(&engine->Run);
   engine->Requests =
-      Array_Make<AgentPermissionRequest>(&engine->Run,
-                                         AGENT_PERMISSION_MAX_REQUESTS);
+      Array<AgentPermissionRequest>{nullptr, 0, 0, &engine->Run};
   engine->Cache =
-      Array_Make<AgentPermissionCacheEntry>(&engine->Run,
-                                            AGENT_PERMISSION_MAX_CACHE);
-  engine->ReviewContext =
-      StrBuf_Make(&engine->Run, AGENT_PERMISSION_MAX_TRUSTED_TEXT_BYTES + 1);
+      Array<AgentPermissionCacheEntry>{nullptr, 0, 0, &engine->Run};
+  engine->ReviewContext = {};
   engine->ReviewContextIncomplete = false;
   engine->ContextRevision = 0;
   engine->RunActive = true;
@@ -341,7 +342,7 @@ void AgentPermissionEngine_EndRun(AgentPermissionEngine* engine) {
   engine->ReviewContext = {};
   engine->RunActive = false;
   ArenaReset(&engine->Run);
-  ArenaTrim(&engine->Run, (usize)64 << 10);
+  ArenaTrim(&engine->Run, 0);
 }
 
 AgentPermissionMode AgentPermissionEngine_GetMode(
@@ -388,9 +389,9 @@ AgentPermissionMode AgentPermissionEngine_Reset(AgentPermissionEngine* engine) {
   if (!engine || !engine->Initialized) return AgentPermissionMode::Ask;
   ScopedLock lock(&engine->Lock);
   ArenaReset(&engine->GrantMem);
+  ArenaTrim(&engine->GrantMem, 0);
   engine->Grants =
-      Array_Make<AgentPermissionGrant>(&engine->GrantMem,
-                                       AGENT_PERMISSION_MAX_GRANTS);
+      Array<AgentPermissionGrant>{nullptr, 0, 0, &engine->GrantMem};
   Atomic_StoreI32(&engine->Mode, (i32)AgentPermissionMode::Ask);
   Atomic_StoreI32(&engine->Revision,
                   Atomic_LoadI32(&engine->Revision) + 1);
@@ -514,7 +515,12 @@ void AgentPermission_Decide(Arena* arena, const AgentPermissionGate* gate,
       }
       if (!StrView_Eq(StrBuf_View(&engine->ReviewContext), request.TrustedUserText) ||
           engine->ReviewContextIncomplete != request.TrustedUserTextIncomplete) {
-        StrBuf_Clear(&engine->ReviewContext);
+        if (!engine->ReviewContext.Data) {
+          engine->ReviewContext = StrBuf_Make(
+              &engine->Run, AGENT_PERMISSION_MAX_TRUSTED_TEXT_BYTES + 1);
+        } else {
+          StrBuf_Clear(&engine->ReviewContext);
+        }
         StrBuf_Append(&engine->ReviewContext, request.TrustedUserText);
         engine->ReviewContextIncomplete = request.TrustedUserTextIncomplete;
         engine->ContextRevision++;

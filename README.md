@@ -13,7 +13,7 @@ Built around the thesis of [*Freehand: The Bitter Lesson Comes to Agent
 Harnesses*](https://arxiv.org/abs/2612.02442) — give a frontier model a shell,
 editable working context, and a usage meter, and let it decide everything else.
 Zero C++ standard library, zero JavaScript runtime; a live TLS + tool-calling
-session peaks at **16.7 MB RSS** (**4.4 MB** private memory).
+session peaks at **16.7 MB RSS** (**3.2 MB** private memory).
 
 > [!NOTE]
 > Public alpha: release builds are unsigned previews.
@@ -47,7 +47,7 @@ peaks):
 
 | CLI | Binary size | Main peak RSS | Main private | Tree peak RSS | Tree private | Max procs |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Clippi 0.5.0** | **1.56 MB** | **16.7 MB** | **4.4 MB** | **25.1 MB** | **5.8 MB** | **2** |
+| **Clippi 0.5.0** | **1.56 MB** | **16.7 MB** | **3.2 MB** | **25.1 MB** | **5.8 MB** | **2** |
 | Codex CLI 0.173.0 | 377.14 MB | 133.9 MB | 68.9 MB | 421.0 MB | 380.4 MB | 16 |
 | GitHub Copilot CLI 1.0.122 | 200.06 MB | 272.5 MB | 221.0 MB | 279.9 MB | 263.5 MB | 5 |
 
