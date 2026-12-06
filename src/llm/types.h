@@ -418,6 +418,7 @@ struct LlmRequestControls {
   StrView ToolName;
   bool StrictTools;
   bool DisableParallelToolCalls;
+  StrView PromptCacheKey;
 };
 
 struct StreamOptions {

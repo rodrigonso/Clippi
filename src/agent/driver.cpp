@@ -75,6 +75,8 @@ void OwnMutableProviderInput(Arena* arena, AgentHarnessProviderInput* input) {
   input->Options.Auth.Token = MutableText(arena, input->Options.Auth.Token);
   input->Options.Auth.AccountId = MutableText(arena, input->Options.Auth.AccountId);
   input->Options.Request.ToolName = MutableText(arena, input->Options.Request.ToolName);
+  input->Options.Request.PromptCacheKey =
+      MutableText(arena, input->Options.Request.PromptCacheKey);
 }
 
 void OwnMutableTurnContext(Arena* arena, AgentTurnContext* context) {
@@ -352,12 +354,23 @@ SessionResult RunAssistantTurn(AgentHarness* harness, AgentTurnKind turnKind, Du
                              contextMessages.Count, harness->Config.Tools,
                              harness->Config.ToolCount, &request);
 
+  StrView defaultCacheKey = {};
+  {
+    ScopedLock lock(&harness->StateLock);
+    if (harness->Records.Count > 0) {
+      DurableId sessionId = harness->Records.Data[0].SessionId;
+      defaultCacheKey = StrView_Dup(&harness->Work, DurableId_View(&sessionId));
+    }
+  }
+
   for (u32 attemptIndex = 0;; attemptIndex++) {
     AgentHarnessProviderInput effective = {};
     effective.ModelInfo = run && run->HasModel ? run->ModelInfo : harness->Config.ModelInfo;
     effective.Context = request.Context;
     effective.Options = harness->Config.Stream;
     if (run && run->HasProfile) effective.Options.Profile = run->Profile;
+    if (!effective.Options.Request.PromptCacheKey.Length && defaultCacheKey.Length)
+      effective.Options.Request.PromptCacheKey = defaultCacheKey;
     HttpRetryPolicy hookRetry = {};
     if (harness->Config.Hooks.BeforeProvider) {
       OwnMutableProviderInput(&harness->Work, &effective);

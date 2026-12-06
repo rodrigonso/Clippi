@@ -17,6 +17,15 @@ struct ResponsesEndpoint {
 
 #define RESPONSES_CODEX_CLIENT_VERSION "0.169.0"
 
+constexpr u32 RESPONSES_HEADER_CAPACITY = 8;
+
+StrView Responses_NormalizeCacheKey(StrView key);
+
+bool Responses_BuildHeaders(Arena* arena, ProviderAuth auth,
+                            ResponsesDialect dialect, bool streaming,
+                            StrView promptCacheKey, HttpHeader* headers,
+                            u32* count, StrView* error);
+
 StrView ResponsesEndpoint_ResolveBaseUrl(Arena* arena,
                                          const ResponsesEndpoint* endpoint);
 

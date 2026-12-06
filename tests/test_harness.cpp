@@ -4823,8 +4823,91 @@ static void TestHookChain() {
   ArenaRelease(&arena);
 }
 
+struct CacheKeyProbe {
+  Arena* Mem;
+  StrView SeenKey;
+  u32 Calls;
+};
+
+static bool CacheKeyProbeStream(void* ctx, Arena* arena, const Model* model,
+                                const LlmContext*, const StreamOptions* options,
+                                StreamSink, Message* out) {
+  CacheKeyProbe* probe = (CacheKeyProbe*)ctx;
+  probe->Calls++;
+  probe->SeenKey = options
+                       ? StrView_Dup(probe->Mem, options->Request.PromptCacheKey)
+                       : StrView{};
+  Message msg = Message_AssistantEmpty(arena);
+  msg.Model = model->Id;
+  msg.Provider = model->Provider;
+  msg.Stop = StopReason::Stop;
+  Array_Push(&msg.Content, Content_Text(SVL("ok")));
+  *out = msg;
+  return true;
+}
+
+static SessionResult OverrideCacheKeyHook(void* user, Arena* arena,
+                                          AgentTurnKind, u32,
+                                          AgentHarnessProviderInput* io) {
+  StrView* replacement = (StrView*)user;
+  io->Options.Request.PromptCacheKey = StrView_Dup(arena, *replacement);
+  return SessionResult_Ok();
+}
+
+static void TestHarnessPromptCacheKey() {
+  Arena arena = ArenaCreate();
+  MemoryRepository memory = {};
+  MemoryRepository_Init(&memory);
+  SessionRepository repository = MemoryRepository_AsRepository(&memory);
+
+  Model model = {};
+  model.Provider = SVL("test");
+  model.Id = SVL("test-model");
+  model.ContextWindow = 8192;
+
+  // Default key comes from the session's DurableId.
+  SessionLog log1 = {};
+  CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log1)));
+  CacheKeyProbe probe1 = {&arena, {}, 0};
+  AgentHarnessConfig cfg1 = {};
+  cfg1.ModelInfo = model;
+  cfg1.ProviderImpl = Provider{&probe1, CacheKeyProbeStream};
+  AgentHarness h1 = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Init(&h1, log1, &cfg1)));
+  AgentHarnessSummary sum1 = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Summarize(&arena, &h1, &sum1)));
+  CHECK(SessionResult_IsOk(AgentHarness_Run(&h1, SVL("hello"))));
+  CHECK(probe1.Calls == 1);
+  CHECK(StrView_Eq(probe1.SeenKey, DurableId_View(&sum1.SessionId)));
+  CHECK(SessionResult_IsOk(AgentHarness_Close(&h1)));
+
+  // Explicit config key is preserved, and BeforeProvider hooks can override it.
+  SessionLog log2 = {};
+  CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log2)));
+  CacheKeyProbe probe2 = {&arena, {}, 0};
+  AgentHarnessConfig cfg2 = {};
+  cfg2.ModelInfo = model;
+  cfg2.ProviderImpl = Provider{&probe2, CacheKeyProbeStream};
+  cfg2.Stream.Request.PromptCacheKey = SVL("custom-affinity-key");
+  AgentHarness h2 = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Init(&h2, log2, &cfg2)));
+  CHECK(SessionResult_IsOk(AgentHarness_Run(&h2, SVL("hello"))));
+  CHECK(StrView_EqCStr(probe2.SeenKey, "custom-affinity-key"));
+
+  StrView hookKey = SVL("hook-affinity-key");
+  h2.Config.Hooks.User = &hookKey;
+  h2.Config.Hooks.BeforeProvider = OverrideCacheKeyHook;
+  CHECK(SessionResult_IsOk(AgentHarness_Run(&h2, SVL("hello again"))));
+  CHECK(StrView_EqCStr(probe2.SeenKey, "hook-affinity-key"));
+  CHECK(SessionResult_IsOk(AgentHarness_Close(&h2)));
+
+  repository.Close(repository.Ctx);
+  ArenaRelease(&arena);
+}
+
 void TestHarness() {
   TestHookChain();
+  TestHarnessPromptCacheKey();
   TestHarnessReplayAndIncremental();
   TestHarnessLifecycle();
   TestHarnessTranscriptProjection();

@@ -5,8 +5,6 @@
 
 namespace {
 
-constexpr u32 RESPONSES_HEADER_CAPACITY = 6;
-
 bool OnResponsesData(void* user, StrView chunk) {
   ResponsesParse_Feed((ResponsesParse*)user, chunk);
   return true;
@@ -14,37 +12,6 @@ bool OnResponsesData(void* user, StrView chunk) {
 
 ResponsesDialect EndpointDialect(const ResponsesEndpoint* endpoint) {
   return endpoint ? endpoint->Dialect : ResponsesDialect::OpenRouter;
-}
-
-bool BuildResponsesHeaders(Arena* arena, ProviderAuth auth,
-                           ResponsesDialect dialect, bool streaming,
-                           HttpHeader* headers, u32* count, StrView* error) {
-  *count = 0;
-  *error = {};
-  if (!auth.Token.Length) {
-    *error = SVL("credentials are unavailable for this provider");
-    return false;
-  }
-  bool codex = dialect == ResponsesDialect::ChatGptCodex;
-  if (codex && !auth.AccountId.Length) {
-    *error = SVL("the ChatGPT account id is unavailable; run /auth to sign in "
-                 "again");
-    return false;
-  }
-
-  headers[(*count)++] =
-      HttpHeader{SVL("content-type"), SVL("application/json")};
-  headers[(*count)++] = HttpHeader{
-      SVL("accept"),
-      streaming ? SVL("text/event-stream") : SVL("application/json")};
-  headers[(*count)++] = Http_BearerHeader(arena, auth.Token);
-  if (codex) {
-    headers[(*count)++] = HttpHeader{SVL("chatgpt-account-id"), auth.AccountId};
-    headers[(*count)++] =
-        HttpHeader{SVL("OpenAI-Beta"), SVL("responses=experimental")};
-    headers[(*count)++] = HttpHeader{SVL("originator"), SVL("clippi")};
-  }
-  return true;
 }
 
 void EmitSimple(StreamSink sink, StreamEventKind kind) {
@@ -90,8 +57,9 @@ bool Responses_Stream(void* ctx, Arena* arena, const Model* model,
   HttpHeader headers[RESPONSES_HEADER_CAPACITY];
   u32 headerCount = 0;
   StrView headerError = {};
-  if (!BuildResponsesHeaders(arena, resolved.Auth, dialect, true, headers,
-                             &headerCount, &headerError)) {
+  if (!Responses_BuildHeaders(arena, resolved.Auth, dialect, true,
+                              resolved.Request.PromptCacheKey, headers,
+                              &headerCount, &headerError)) {
     return FailResponses(arena, model, sink, headerError, StopReason::Error,
                          out);
   }
@@ -186,6 +154,48 @@ Provider Responses_Provider() {
   return provider;
 }
 
+bool Responses_BuildHeaders(Arena* arena, ProviderAuth auth,
+                            ResponsesDialect dialect, bool streaming,
+                            StrView promptCacheKey, HttpHeader* headers,
+                            u32* count, StrView* error) {
+  *count = 0;
+  *error = {};
+  if (!auth.Token.Length) {
+    *error = SVL("credentials are unavailable for this provider");
+    return false;
+  }
+  bool codex = dialect == ResponsesDialect::ChatGptCodex;
+  if (codex && !auth.AccountId.Length) {
+    *error = SVL("the ChatGPT account id is unavailable; run /auth to sign in "
+                 "again");
+    return false;
+  }
+
+  headers[(*count)++] =
+      HttpHeader{SVL("content-type"), SVL("application/json")};
+  headers[(*count)++] = HttpHeader{
+      SVL("accept"),
+      streaming ? SVL("text/event-stream") : SVL("application/json")};
+  headers[(*count)++] = Http_BearerHeader(arena, auth.Token);
+
+  StrView cacheKey = Responses_NormalizeCacheKey(promptCacheKey);
+  if (codex) {
+    headers[(*count)++] = HttpHeader{SVL("chatgpt-account-id"), auth.AccountId};
+    headers[(*count)++] =
+        HttpHeader{SVL("OpenAI-Beta"), SVL("responses=experimental")};
+    headers[(*count)++] = HttpHeader{SVL("originator"), SVL("clippi")};
+    // ChatGPT Codex routes KV-cache affinity via session-id / thread-id headers.
+    if (cacheKey.Length) {
+      headers[(*count)++] = HttpHeader{SVL("session-id"), cacheKey};
+      headers[(*count)++] = HttpHeader{SVL("thread-id"), cacheKey};
+    }
+  } else if (dialect == ResponsesDialect::OpenRouter && cacheKey.Length) {
+    // OpenRouter pins provider sticky routing from turn 1 via x-session-id.
+    headers[(*count)++] = HttpHeader{SVL("x-session-id"), cacheKey};
+  }
+  return true;
+}
+
 ProviderModelList Responses_ListModelsWithFetch(
     Arena* arena, const ResponsesEndpoint* endpoint, ProviderAuth auth,
     volatile i32* abort, ResponsesModelsFetchFn fetch, void* fetchUser) {
@@ -206,8 +216,8 @@ ProviderModelList Responses_ListModelsWithFetch(
   HttpHeader headers[RESPONSES_HEADER_CAPACITY];
   u32 headerCount = 0;
   StrView headerError = {};
-  if (!BuildResponsesHeaders(arena, auth, dialect, false, headers, &headerCount,
-                             &headerError)) {
+  if (!Responses_BuildHeaders(arena, auth, dialect, false, {}, headers,
+                              &headerCount, &headerError)) {
     return ProviderModelList_Error(arena, ProviderModelListStatus::Failed,
                                    headerError);
   }

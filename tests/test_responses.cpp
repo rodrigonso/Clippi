@@ -584,11 +584,103 @@ void TestModelsCatalog() {
   ArenaRelease(&arena);
 }
 
+bool HasHeader(const HttpHeader* headers, u32 count, const char* name,
+               const char* value) {
+  for (u32 i = 0; i < count; i++) {
+    if (StrView_EqCStr(headers[i].Name, name) &&
+        StrView_EqCStr(headers[i].Value, value))
+      return true;
+  }
+  return false;
+}
+
+bool HasHeaderName(const HttpHeader* headers, u32 count, const char* name) {
+  for (u32 i = 0; i < count; i++) {
+    if (StrView_EqCStr(headers[i].Name, name)) return true;
+  }
+  return false;
+}
+
+void TestCacheAffinity() {
+  Arena arena = ArenaCreate();
+  Model model = TestModel();
+  Message messages[] = {Message_User(&arena, SVL("hi"))};
+  LlmContext context = {};
+  context.Messages = messages;
+  context.MessageCount = 1;
+  StreamOptions options = {};
+
+  CHECK(Responses_NormalizeCacheKey(SVL("")).Length == 0);
+  CHECK(Responses_NormalizeCacheKey(SVL("   ")).Length == 0);
+  CHECK(Responses_NormalizeCacheKey(SVL("bad\r\nheader")).Length == 0);
+  CHECK(Responses_NormalizeCacheKey(SVL("has space")).Length == 0);
+  CHECK(StrView_EqCStr(Responses_NormalizeCacheKey(SVL("  sess-42  ")),
+                       "sess-42"));
+  StrView longKey = SVL(
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef-extra");
+  StrView clamped = Responses_NormalizeCacheKey(longKey);
+  CHECK(clamped.Length == 64);
+
+  StrBuf omitted = Responses_BuildRequest(&arena, &model, &context, &options,
+                                          ResponsesDialect::OpenAI);
+  CHECK(!Contains(StrBuf_View(&omitted), "prompt_cache_key"));
+
+  options.Request.PromptCacheKey = SVL("bad\nkey");
+  StrBuf rejected = Responses_BuildRequest(&arena, &model, &context, &options,
+                                           ResponsesDialect::OpenAI);
+  CHECK(!Contains(StrBuf_View(&rejected), "prompt_cache_key"));
+
+  options.Request.PromptCacheKey = SVL("sess-abc-123");
+  StrBuf openRouterReq = Responses_BuildRequest(
+      &arena, &model, &context, &options, ResponsesDialect::OpenRouter);
+  StrBuf openAiReq = Responses_BuildRequest(&arena, &model, &context, &options,
+                                            ResponsesDialect::OpenAI);
+  StrBuf codexReq = Responses_BuildRequest(&arena, &model, &context, &options,
+                                           ResponsesDialect::ChatGptCodex);
+  CHECK_ALL(Contains(StrBuf_View(&openRouterReq),
+                     "\"prompt_cache_key\":\"sess-abc-123\""),
+            Contains(StrBuf_View(&openAiReq),
+                     "\"prompt_cache_key\":\"sess-abc-123\""),
+            Contains(StrBuf_View(&codexReq),
+                     "\"prompt_cache_key\":\"sess-abc-123\""));
+
+  ProviderAuth auth = {SVL("tok"), SVL("acct-1")};
+  HttpHeader headers[RESPONSES_HEADER_CAPACITY];
+  u32 count = 0;
+  StrView err = {};
+
+  CHECK(Responses_BuildHeaders(&arena, auth, ResponsesDialect::OpenRouter, true,
+                               SVL("sess-abc-123"), headers, &count, &err));
+  CHECK(HasHeader(headers, count, "x-session-id", "sess-abc-123"));
+  CHECK(!HasHeaderName(headers, count, "session-id"));
+
+  CHECK(Responses_BuildHeaders(&arena, auth, ResponsesDialect::ChatGptCodex,
+                               true, SVL("sess-abc-123"), headers, &count,
+                               &err));
+  CHECK(HasHeader(headers, count, "session-id", "sess-abc-123"));
+  CHECK(HasHeader(headers, count, "thread-id", "sess-abc-123"));
+  CHECK(!HasHeaderName(headers, count, "x-session-id"));
+
+  CHECK(Responses_BuildHeaders(&arena, auth, ResponsesDialect::OpenAI, true,
+                               SVL("sess-abc-123"), headers, &count, &err));
+  CHECK(!HasHeaderName(headers, count, "session-id"));
+  CHECK(!HasHeaderName(headers, count, "thread-id"));
+  CHECK(!HasHeaderName(headers, count, "x-session-id"));
+
+  CHECK(Responses_BuildHeaders(&arena, auth, ResponsesDialect::ChatGptCodex,
+                               true, SVL("bad\r\nkey"), headers, &count, &err));
+  CHECK(!HasHeaderName(headers, count, "session-id"));
+  CHECK(!HasHeaderName(headers, count, "thread-id"));
+
+  ArenaRelease(&arena);
+}
+
 }
 
 void TestResponses() {
   TestUrls();
   TestRequestBasics();
+  TestCacheAffinity();
   TestRequestTools();
   TestRequestMessageShapes();
   TestStreamText();

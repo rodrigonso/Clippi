@@ -580,6 +580,17 @@ Model Responses_Model(Arena* arena, const ResponsesEndpoint* endpoint,
   return model;
 }
 
+StrView Responses_NormalizeCacheKey(StrView key) {
+  StrView trimmed = StrView_Trim(key);
+  if (!trimmed.Length) return {};
+  for (u32 i = 0; i < trimmed.Length; i++) {
+    u8 c = (u8)trimmed.Data[i];
+    if (c <= 0x20 || c >= 0x7F) return {};
+  }
+  if (trimmed.Length > 64) trimmed.Length = 64;
+  return trimmed;
+}
+
 StrBuf Responses_BuildRequest(Arena* arena, const Model* model,
                               const LlmContext* context,
                               const StreamOptions* options,
@@ -629,6 +640,11 @@ StrBuf Responses_BuildRequest(Arena* arena, const Model* model,
   StrBuf_AppendCStr(&out, ",\"parallel_tool_calls\":");
   StrBuf_AppendCStr(&out,
                     request.DisableParallelToolCalls ? "false" : "true");
+  StrView cacheKey = Responses_NormalizeCacheKey(request.PromptCacheKey);
+  if (cacheKey.Length) {
+    StrBuf_AppendCStr(&out, ",\"prompt_cache_key\":");
+    Json_WriteString(&out, cacheKey);
+  }
 
   if (context->ToolCount) {
     StrBuf_AppendCStr(&out, ",\"tools\":[");
