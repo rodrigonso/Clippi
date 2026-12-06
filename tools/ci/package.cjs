@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const platforms = ['Windows-x86_64', 'Darwin-arm64', 'Darwin-x86_64', 'Linux-x86_64'];
+const platforms = ['Windows-x86_64', 'Darwin-arm64', 'Linux-x86_64'];
 const notices = [
   'share/clippi/DISTRIBUTION.txt',
   'share/clippi/THIRD_PARTY_NOTICES.md',

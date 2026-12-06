@@ -27,8 +27,6 @@ jobs:
             runner: windows-2025-vs2026
           - platform: Darwin-arm64
             runner: macos-15
-          - platform: Darwin-x86_64
-            runner: macos-15-intel
           - platform: Linux-x86_64
             runner: ubuntu-24.04
     env:

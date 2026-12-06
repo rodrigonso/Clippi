@@ -22,8 +22,11 @@ arch="$(uname -m)"
 if [ "$os" = Darwin ] && [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
   arch=arm64
 fi
-case "$arch" in arm64|aarch64|x86_64) ;; *) fail "unsupported architecture: $arch" ;; esac
 platform="$os-$arch"
+case "$platform" in
+  Darwin-arm64|Linux-x86_64) ;;
+  *) fail "unsupported platform: $platform (build from source instead)" ;;
+esac
 
 install_dir="${CLIPPI_INSTALL_DIR:-$HOME/.local/share/clippi}"
 bin_dir="$HOME/.local/bin"

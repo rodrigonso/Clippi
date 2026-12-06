@@ -48,7 +48,7 @@ module.exports = async function prepareDraft({ github, context, core }) {
     body: [
       '## Unsigned public-alpha preview',
       '',
-      'Standalone native Windows x86_64, macOS 15+ arm64/x86_64, and Linux x86_64 archives.',
+      'Standalone native Windows x86_64, macOS 15+ arm64, and Linux x86_64 archives.',
       'These binaries are unsigned; macOS binaries are also unnotarized.',
       'SHA256 files detect corruption, not publisher identity or authenticity.',
       '',
