@@ -12,8 +12,8 @@
 Built around the thesis of [*Freehand: The Bitter Lesson Comes to Agent
 Harnesses*](https://arxiv.org/abs/2612.02442) — give a frontier model a shell,
 editable working context, and a usage meter, and let it decide everything else.
-Zero C++ standard library, zero JavaScript runtime; a live run with TLS and
-streaming peaks around **12 MB RSS**.
+Zero C++ standard library, zero JavaScript runtime; a live TLS + tool-calling
+session peaks at **16.7 MB RSS** (**4.4 MB** private memory).
 
 > [!NOTE]
 > Public alpha: release builds are unsigned previews.
@@ -37,7 +37,25 @@ streaming peaks around **12 MB RSS**.
   prompt templates, lifecycle hooks, and plain-Markdown per-repo memory (`/dream`).
 - **Dependency-free core SDK** (`clippi_core`).
 
-## Benchmarks (Terminal-Bench 2.0)
+## Benchmarks
+
+### Live session footprint (Windows x86_64)
+
+Single non-interactive tool-calling session on the same repo-inspection prompt
+(Win32 `PeakWorkingSetSize` / `PeakPagefileUsage` and Job Object process-tree
+peaks):
+
+| CLI | Binary size | Main peak RSS | Main private | Tree peak RSS | Tree private | Max procs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Clippi 0.5.0** | **1.56 MB** | **16.7 MB** | **4.4 MB** | **25.1 MB** | **5.8 MB** | **2** |
+| Codex CLI 0.173.0 | 377.14 MB | 133.9 MB | 68.9 MB | 421.0 MB | 380.4 MB | 16 |
+| GitHub Copilot CLI 1.0.122 | 200.06 MB | 272.5 MB | 221.0 MB | 279.9 MB | 263.5 MB | 5 |
+
+Compressed `v0.5.0` release archives: **689 KB** (macOS arm64), **829 KB**
+(Windows x86_64), **892 KB** (Linux x86_64). Verify Clippi's peak RSS on any run
+with `CLIPPI_PRINT_MEM=1`.
+
+### Terminal-Bench 2.0
 
 Evaluated with `openai/gpt-6.1-terra` (`effort=medium`) via Harbor:
 

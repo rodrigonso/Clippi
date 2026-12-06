@@ -12,8 +12,9 @@ those presets become a cage. Freehand reduces the harness to three primitives:
 **a shell, editable working context, and a usage meter** — and leaves the rest
 to the model.
 
-Clippi tests how far that thesis goes inside a minimal, zero-STL, ~12 MB RSS
-native binary across Windows, macOS, and Linux.
+Clippi tests how far that thesis goes inside a minimal, zero-STL native binary
+(~1.56 MB on Windows, **16.7 MB peak RSS / 4.4 MB private memory** per live
+session) across Windows, macOS, and Linux.
 
 ## Paper ideas in Clippi
 
@@ -65,6 +66,34 @@ that matter a lot for real-world reliability and cost:
    `no_new_privs` on Linux, and restricted tokens + hardened Job Objects on
    Windows requires no per-tool policy duplication (`--permission-mode yolo`
    bypasses the sandbox for container benchmarks).
+
+## Live session footprint
+
+Measured locally on Windows x86_64 by running the exact same non-interactive
+repo-inspection prompt (*"List the subdirectories under `src/` and read
+`src/app/freehand_context.h`. In 2 sentences, summarize the layout and what
+`FreehandContextExtension` tracks."*) inside a Win32 Job Object. Main-process
+peaks come from `GetProcessMemoryInfo` (`PeakWorkingSetSize` and
+`PeakPagefileUsage`), tree private commit comes from `PeakJobMemoryUsed`, and
+tree RSS is sampled across all job PIDs every 25 ms:
+
+| CLI | Binary size | Main peak RSS | Main private | Tree peak RSS | Tree private | Max procs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Clippi 0.5.0** | **1.56 MB** | **16.7 MB** | **4.4 MB** | **25.1 MB** | **5.8 MB** | **2** |
+| Codex CLI 0.173.0 | 377.14 MB | 133.9 MB | 68.9 MB | 421.0 MB | 380.4 MB | 16 |
+| GitHub Copilot CLI 1.0.122 | 200.06 MB | 272.5 MB | 221.0 MB | 279.9 MB | 263.5 MB | 5 |
+
+- **8–16× lower main-process RSS** and **45–65× lower process-tree private
+  memory** per active session than Codex CLI and GitHub Copilot CLI.
+- **Binary size** counts the main executable only (`clippi.exe` statically links
+  both the MSVC CRT and libcurl 8.11.1 with no companion binaries; Codex also
+  ships companion `codex-code-mode-host.exe` and `codex-exec-server.exe`).
+- **Release archives (`v0.5.0`):** `689 KB` (`Darwin-arm64.tar.gz`), `829 KB`
+  (`Windows-x86_64.zip`), `892 KB` (`Linux-x86_64.tar.gz`).
+- **CLI startup (`--help`, median of 10 warm runs):** Clippi `19.8 ms` (`7.6 MB`
+  RSS) vs. Codex `35.7 ms` (`15.5 MB`), Copilot `120.4 ms` (`62.7 MB`), Claude
+  Code `2.1.335` `122.2 ms` (`92.9 MB`; `402.47 MB` binary).
+- Verify Clippi's peak RSS on any run with `CLIPPI_PRINT_MEM=1`.
 
 ## Terminal-Bench 2.0 results
 
