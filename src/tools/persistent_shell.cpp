@@ -766,8 +766,10 @@ Tool PersistentShellTool(PersistentShellToolContext* context) {
   t.Label = SVL("Persistent Shell");
   t.Description = SVL(
       "Manage persistent piped shell sessions across turns (start, write, read, kill, list). "
-      "Use for stateful shells, REPLs, servers, or long-running commands overlapped with other work; "
-      "prefer shell for standalone blocking commands and avoid short read polling loops.");
+      "Use for stateful shells, REPLs, or long-running commands overlapped with other turns; "
+      "prefer shell for standalone blocking commands and avoid short read polling loops. "
+      "Sessions are terminated when Clippi exits; for services/daemons that must outlive Clippi, "
+      "launch them detached via shell with redirected stdio (e.g., nohup/setsid).");
   t.PromptSnippet = SVL("Manage persistent background or stateful shell sessions");
   t.ParamsJsonSchema = SVL(
       "{\"type\":\"object\",\"properties\":{"
