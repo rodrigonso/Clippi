@@ -84,6 +84,7 @@ StrView Exec_BuildMacOSSandboxProfile(Arena* arena, const ExecSandbox* sandbox) 
 #if defined(_WIN32)
 #include <wchar.h>
 #include <windows.h>
+#include <tlhelp32.h>
 #include "base/win32_utf8.h"
 
 static SRWLOCK g_execSpawnLock = SRWLOCK_INIT;
@@ -830,10 +831,57 @@ struct ExecProcess {
   HANDLE InWrite;
   HANDLE OutRead;
   wchar_t* TempScript;
+  volatile i32 Killed;
   bool InClosed;
   bool Waited;
   i32 ExitCode;
 };
+
+static void Exec_TerminateDescendants(DWORD rootPid) {
+  if (!rootPid) return;
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap == INVALID_HANDLE_VALUE) return;
+  struct ProcEntry {
+    DWORD Pid;
+    DWORD ParentPid;
+  };
+  ProcEntry all[2048];
+  u32 allCount = 0;
+  PROCESSENTRY32W pe = {};
+  pe.dwSize = sizeof(pe);
+  if (Process32FirstW(snap, &pe)) {
+    do {
+      if (allCount < 2048) {
+        all[allCount++] = ProcEntry{pe.th32ProcessID, pe.th32ParentProcessID};
+      }
+    } while (Process32NextW(snap, &pe));
+  }
+  CloseHandle(snap);
+
+  DWORD queue[256];
+  u32 head = 0, tail = 0;
+  DWORD selfPid = GetCurrentProcessId();
+  queue[tail++] = rootPid;
+  while (head < tail) {
+    DWORD parent = queue[head++];
+    for (u32 i = 0; i < allCount; i++) {
+      if (all[i].ParentPid != parent || all[i].Pid == 0 ||
+          all[i].Pid == selfPid) {
+        continue;
+      }
+      bool seen = false;
+      for (u32 j = 0; j < tail && !seen; j++) seen = (queue[j] == all[i].Pid);
+      if (!seen && tail < 256) queue[tail++] = all[i].Pid;
+    }
+  }
+  for (u32 i = tail; i > 1; i--) {
+    HANDLE child = OpenProcess(PROCESS_TERMINATE, FALSE, queue[i - 1]);
+    if (child) {
+      TerminateProcess(child, 1);
+      CloseHandle(child);
+    }
+  }
+}
 
 ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
                                StrBuf* err) {
@@ -982,18 +1030,25 @@ void Exec_ProcessCloseStdin(ExecProcess* proc) {
 
 i32 Exec_ProcessRead(ExecProcess* proc, char* buf, u32 cap) {
   if (!proc || !proc->OutRead || !buf || !cap) return -1;
+  if (Atomic_LoadI32(&proc->Killed)) return 0;
   DWORD read = 0;
   BOOL ok = ReadFile(proc->OutRead, buf, (DWORD)cap, &read, nullptr);
   if (ok && read > 0) return (i32)read;
-  if (!ok && GetLastError() == ERROR_BROKEN_PIPE) return 0;
+  DWORD err = ok ? 0 : GetLastError();
+  if (!ok && (err == ERROR_BROKEN_PIPE || err == ERROR_OPERATION_ABORTED))
+    return 0;
   return ok ? 0 : -1;
 }
 
 void Exec_ProcessKill(ExecProcess* proc) {
   if (!proc) return;
+  Atomic_StoreI32(&proc->Killed, 1);
   Exec_ProcessCloseStdin(proc);
+  // Walk descendants before killing root; Store pwsh children can escape the job object.
+  if (proc->Process) Exec_TerminateDescendants(GetProcessId(proc->Process));
   if (proc->Job) TerminateJobObject(proc->Job, 1);
   if (proc->Process) TerminateProcess(proc->Process, 1);
+  if (proc->OutRead) CancelIoEx(proc->OutRead, nullptr);
 }
 
 i32 Exec_ProcessWait(ExecProcess* proc) {

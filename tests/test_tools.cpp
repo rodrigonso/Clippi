@@ -1239,12 +1239,286 @@ static void TestPersistentShell(Arena* a) {
   PersistentShellManager_Destroy(mgr);
 }
 
+static void TestPersistentShellWaitAndUntil(Arena* a) {
+  PersistentShellManager* mgr = PersistentShellManager_Create();
+  PersistentShellToolContext pctx = {mgr, nullptr};
+  Tool tool = PersistentShellTool(&pctx);
+
+  {
+    JsonValue* parsed = Json_Parse(a, SVL("{\"action\":\"wait_any\"}"));
+    ToolArgs args = {parsed};
+    ToolPermissionInfo info = {};
+    StrBuf err = StrBuf_Make(a, 64);
+    CHECK(tool.DescribePermission(tool.Ctx, a, &args, nullptr, &info, &err));
+    CHECK(info.AutoAllow);
+  }
+
+  {
+    ToolResult out = {};
+    StrBuf err = StrBuf_Make(a, 128);
+    CHECK(!RunTool(tool, a, SVL("{\"action\":\"wait_any\"}"), &out, &err));
+    CHECK(StrView_Contains(StrBuf_View(&err), "no active"));
+
+    StrBuf err2 = StrBuf_Make(a, 128);
+    CHECK(!RunTool(tool, a,
+                   SVL("{\"action\":\"start\",\"command\":\"echo x\",\"until\":\"\"}"),
+                   &out, &err2));
+    StrBuf err3 = StrBuf_Make(a, 128);
+    CHECK(!RunTool(tool, a,
+                   SVL("{\"action\":\"start\",\"command\":\"echo x\",\"until\":[]}"),
+                   &out, &err3));
+    StrBuf err4 = StrBuf_Make(a, 128);
+    CHECK(!RunTool(tool, a,
+                   SVL("{\"action\":\"wait_any\",\"session_ids\":[]}"), &out,
+                   &err4));
+    StrBuf err5 = StrBuf_Make(a, 128);
+    CHECK(!RunTool(tool, a,
+                   SVL("{\"action\":\"wait_any\",\"session_ids\":[\"ps-999\"]}"),
+                   &out, &err5));
+    CHECK(StrView_Contains(StrBuf_View(&err5), "unknown"));
+  }
+
+  {
+    u64 t0 = MonotonicMillis();
+    ToolResult out = {};
+    StrBuf err = StrBuf_Make(a, 128);
+#if defined(_WIN32)
+    StrView cmd = SVL(
+        "{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 150; "
+        "Write-Output READY_NOW; Start-Sleep -Seconds 20\","
+        "\"until\":\"READY_NOW\",\"wait_ms\":15000}");
+#else
+    StrView cmd = SVL(
+        "{\"action\":\"start\",\"command\":\"sleep 0.15; echo READY_NOW; "
+        "sleep 20\",\"until\":\"READY_NOW\",\"wait_ms\":15000}");
+#endif
+    CHECK(RunTool(tool, a, cmd, &out, &err));
+    u64 elapsed = MonotonicMillis() - t0;
+    CHECK(out.Content.Count == 1);
+    StrView txt = out.Content.Data[0].Text;
+    CHECK_ALL(StrView_Contains(txt, "status: running"),
+              StrView_Contains(txt, "trigger: matched \"READY_NOW\""),
+              StrView_Contains(txt, "READY_NOW"),
+              elapsed < 10000);
+    PersistentShellManager_KillAll(mgr);
+  }
+
+  {
+    ToolResult st = {};
+    StrBuf err = StrBuf_Make(a, 128);
+#if defined(_WIN32)
+    StrView startCmd = SVL(
+        "{\"action\":\"start\",\"command\":\"[Console]::Out.Write('REA'); "
+        "[Console]::Out.Flush(); Start-Sleep -Milliseconds 200; "
+        "[Console]::Out.WriteLine('DY_SPLIT'); Start-Sleep -Seconds 20\","
+        "\"wait_ms\":0}");
+#else
+    StrView startCmd = SVL(
+        "{\"action\":\"start\",\"command\":\"printf REA; sleep 0.2; "
+        "printf 'DY_SPLIT\\n'; sleep 20\",\"wait_ms\":0}");
+#endif
+    CHECK(RunTool(tool, a, startCmd, &st, &err));
+    StrView sid = ExtractSessionId(st.Content.Data[0].Text);
+    CHECK(sid.Length > 0);
+
+    StrBuf readArgs = StrBuf_Make(a, 160);
+    StrBuf_AppendCStr(&readArgs, "{\"action\":\"read\",\"session_id\":\"");
+    StrBuf_Append(&readArgs, sid);
+    StrBuf_AppendCStr(
+        &readArgs,
+        "\",\"until\":[\"NOPE\",\"READY_SPLIT\"],\"wait_ms\":15000}");
+    u64 t0 = MonotonicMillis();
+    ToolResult rd = {};
+    StrBuf rdErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&readArgs), &rd, &rdErr));
+    u64 elapsed = MonotonicMillis() - t0;
+    CHECK(rd.Content.Count == 1);
+    StrView txt = rd.Content.Data[0].Text;
+    CHECK_ALL(StrView_Contains(txt, "trigger: matched \"READY_SPLIT\""),
+              StrView_Contains(txt, "READY_SPLIT"),
+              elapsed < 10000);
+    PersistentShellManager_KillAll(mgr);
+  }
+
+  {
+    ToolResult st = {};
+    StrBuf err = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, SVL("{\"action\":\"start\",\"wait_ms\":200}"), &st,
+                  &err));
+    StrView sid = ExtractSessionId(st.Content.Data[0].Text);
+    CHECK(sid.Length > 0);
+
+    StrBuf wrArgs = StrBuf_Make(a, 256);
+    StrBuf_AppendCStr(&wrArgs, "{\"action\":\"write\",\"session_id\":\"");
+    StrBuf_Append(&wrArgs, sid);
+#if defined(_WIN32)
+    StrBuf_AppendCStr(
+        &wrArgs,
+        "\",\"input\":\"Write-Output step1; Start-Sleep -Milliseconds 300; "
+        "Write-Output STEP_DONE\\n\",\"until\":\"STEP_DONE\",\"wait_ms\":10000}");
+#else
+    StrBuf_AppendCStr(
+        &wrArgs,
+        "\",\"input\":\"echo step1; sleep 0.3; echo STEP_DONE\\n\","
+        "\"until\":\"STEP_DONE\",\"wait_ms\":10000}");
+#endif
+    ToolResult wr = {};
+    StrBuf wrErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&wrArgs), &wr, &wrErr));
+    CHECK(wr.Content.Count == 1);
+    StrView txt = wr.Content.Data[0].Text;
+    CHECK_ALL(StrView_Contains(txt, "trigger: matched \"STEP_DONE\""),
+              StrView_Contains(txt, "step1"),
+              StrView_Contains(txt, "STEP_DONE"));
+    PersistentShellManager_KillAll(mgr);
+  }
+
+  {
+    ToolResult slow = {};
+    ToolResult fast = {};
+    StrBuf err = StrBuf_Make(a, 128);
+#if defined(_WIN32)
+    StrView slowCmd = SVL(
+        "{\"action\":\"start\",\"command\":\"Start-Sleep -Seconds 20\",\"wait_ms\":0}");
+    StrView fastCmd = SVL(
+        "{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 250; "
+        "Write-Output fast_finished\",\"wait_ms\":0}");
+#else
+    StrView slowCmd = SVL(
+        "{\"action\":\"start\",\"command\":\"sleep 20\",\"wait_ms\":0}");
+    StrView fastCmd = SVL(
+        "{\"action\":\"start\",\"command\":\"sleep 0.25; echo fast_finished\","
+        "\"wait_ms\":0}");
+#endif
+    CHECK(RunTool(tool, a, slowCmd, &slow, &err));
+    StrView slowSid = ExtractSessionId(slow.Content.Data[0].Text);
+    CHECK(RunTool(tool, a, fastCmd, &fast, &err));
+    StrView fastSid = ExtractSessionId(fast.Content.Data[0].Text);
+    CHECK_ALL(slowSid.Length > 0, fastSid.Length > 0);
+
+    u64 t0 = MonotonicMillis();
+    ToolResult wa = {};
+    StrBuf waErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, SVL("{\"action\":\"wait_any\",\"wait_ms\":15000}"),
+                  &wa, &waErr));
+    u64 elapsed = MonotonicMillis() - t0;
+    CHECK(wa.Content.Count == 1);
+    StrView txt = wa.Content.Data[0].Text;
+    CHECK_ALL(StrView_Contains(txt, StrView_DupCStr(a, fastSid)),
+              StrView_Contains(txt, "status: exited (code 0)"),
+              StrView_Contains(txt, "trigger: exited"),
+              StrView_Contains(txt, "fast_finished"),
+              StrView_Contains(txt, "other watched sessions:"),
+              StrView_Contains(txt, StrView_DupCStr(a, slowSid)),
+              elapsed < 10000);
+
+    ToolResult waTo = {};
+    StrBuf toErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, SVL("{\"action\":\"wait_any\",\"wait_ms\":60}"),
+                  &waTo, &toErr));
+    CHECK(waTo.Content.Count == 1);
+    CHECK_ALL(StrView_Contains(waTo.Content.Data[0].Text, "status: timeout"),
+              StrView_Contains(waTo.Content.Data[0].Text, "trigger: timeout"),
+              StrView_Contains(waTo.Content.Data[0].Text,
+                               StrView_DupCStr(a, slowSid)));
+
+    PersistentShellManager_KillAll(mgr);
+  }
+
+  {
+    ToolResult sa = {};
+    ToolResult sb = {};
+    StrBuf err = StrBuf_Make(a, 128);
+#if defined(_WIN32)
+    StrView cmdA = SVL(
+        "{\"action\":\"start\",\"command\":\"Write-Output alpha_buffered; "
+        "Start-Sleep -Seconds 20\",\"wait_ms\":0}");
+    StrView cmdB = SVL(
+        "{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 300; "
+        "Write-Output SERVER_READY; Start-Sleep -Seconds 20\",\"wait_ms\":0}");
+#else
+    StrView cmdA = SVL(
+        "{\"action\":\"start\",\"command\":\"echo alpha_buffered; sleep 20\","
+        "\"wait_ms\":0}");
+    StrView cmdB = SVL(
+        "{\"action\":\"start\",\"command\":\"sleep 0.3; echo SERVER_READY; "
+        "sleep 20\",\"wait_ms\":0}");
+#endif
+    CHECK(RunTool(tool, a, cmdA, &sa, &err));
+    StrView sidA = ExtractSessionId(sa.Content.Data[0].Text);
+    CHECK(RunTool(tool, a, cmdB, &sb, &err));
+    StrView sidB = ExtractSessionId(sb.Content.Data[0].Text);
+
+    StrBuf waArgs = StrBuf_Make(a, 160);
+    StrBuf_AppendCStr(&waArgs, "{\"action\":\"wait_any\",\"session_ids\":[\"");
+    StrBuf_Append(&waArgs, sidA);
+    StrBuf_AppendCStr(&waArgs, "\",\"");
+    StrBuf_Append(&waArgs, sidB);
+    StrBuf_AppendCStr(
+        &waArgs,
+        "\"],\"until\":[\"SERVER_READY\",\"FATAL\"],\"wait_ms\":15000}");
+    ToolResult wa = {};
+    StrBuf waErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&waArgs), &wa, &waErr));
+    CHECK(wa.Content.Count == 1);
+    StrView txt = wa.Content.Data[0].Text;
+    CHECK_ALL(StrView_Contains(txt, StrView_DupCStr(a, sidB)),
+              StrView_Contains(txt, "trigger: matched \"SERVER_READY\""),
+              StrView_Contains(txt, "SERVER_READY"),
+              StrView_Contains(txt, StrView_DupCStr(a, sidA)));
+
+    StrBuf waOutArgs = StrBuf_Make(a, 128);
+    StrBuf_AppendCStr(&waOutArgs,
+                      "{\"action\":\"wait_any\",\"session_ids\":[\"");
+    StrBuf_Append(&waOutArgs, sidA);
+    StrBuf_AppendCStr(&waOutArgs, "\"],\"on_output\":true,\"wait_ms\":5000}");
+    ToolResult waOut = {};
+    StrBuf waOutErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&waOutArgs), &waOut, &waOutErr));
+    CHECK(waOut.Content.Count == 1);
+    CHECK_ALL(StrView_Contains(waOut.Content.Data[0].Text, "trigger: output"),
+              StrView_Contains(waOut.Content.Data[0].Text, "alpha_buffered"));
+
+    PersistentShellManager_KillAll(mgr);
+  }
+
+#if defined(_WIN32)
+  {
+    ToolResult st = {};
+    StrBuf err = StrBuf_Make(a, 128);
+    StrView nestedCmd = SVL(
+        "{\"action\":\"start\",\"command\":\"powershell.exe -NoProfile "
+        "-Command \\\"Write-Output CHILD_UP; Start-Sleep -Seconds 30\\\"\","
+        "\"until\":\"CHILD_UP\",\"wait_ms\":10000}");
+    CHECK(RunTool(tool, a, nestedCmd, &st, &err));
+    StrView sid = ExtractSessionId(st.Content.Data[0].Text);
+    CHECK(sid.Length > 0);
+
+    StrBuf killArgs = StrBuf_Make(a, 64);
+    StrBuf_AppendCStr(&killArgs, "{\"action\":\"kill\",\"session_id\":\"");
+    StrBuf_Append(&killArgs, sid);
+    StrBuf_AppendCStr(&killArgs, "\"}");
+    u64 t0 = MonotonicMillis();
+    ToolResult killed = {};
+    StrBuf killErr = StrBuf_Make(a, 128);
+    CHECK(RunTool(tool, a, StrBuf_View(&killArgs), &killed, &killErr));
+    u64 elapsed = MonotonicMillis() - t0;
+    CHECK_ALL(killed.Content.Count == 1,
+              StrView_Contains(killed.Content.Data[0].Text, "status: killed"),
+              elapsed < 5000);
+  }
+#endif
+
+  PersistentShellManager_Destroy(mgr);
+}
+
 void TestTools() {
   Arena a = ArenaCreate();
   TestToolPermissions(&a);
   TestImageMime();
   TestShell(&a);
   TestPersistentShell(&a);
+  TestPersistentShellWaitAndUntil(&a);
   TestSpawnIsolation(&a);
   TestShellOverflow(&a);
   TestExecSandbox(&a);

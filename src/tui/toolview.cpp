@@ -193,6 +193,22 @@ void InitParsed(Arena* arena, Arena* scratch, ToolView* view, StrView name, StrV
     } else if (cmd.Length) {
       StrBuf_AppendChar(&view->Detail, ' ');
       AppendFlat(scratch, &view->Detail, cmd, TOOL_SUMMARY_MAX_BYTES);
+    } else if (Eq(action, "wait_any")) {
+      JsonValue* sids = Json_Get(args, "session_ids");
+      if (Json_IsArray(sids) && sids->Count > 0) {
+        StrBuf joined = StrBuf_Make(scratch, 64);
+        for (u32 i = 0; i < sids->Count; i++) {
+          if (!sids->Items[i] || sids->Items[i]->Kind != JsonKind::String)
+            continue;
+          if (joined.Length) StrBuf_AppendChar(&joined, ',');
+          StrBuf_Append(&joined, sids->Items[i]->Str);
+        }
+        if (joined.Length) {
+          StrBuf_AppendChar(&view->Detail, ' ');
+          AppendFlat(scratch, &view->Detail, StrBuf_View(&joined),
+                     TOOL_SUMMARY_MAX_BYTES);
+        }
+      }
     }
     return;
   }

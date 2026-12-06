@@ -18,6 +18,29 @@ static constexpr u32 PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS = 30000;
 static constexpr u32 PERSISTENT_SHELL_INTERACTIVE_START_WAIT_MS = 200;
 static constexpr u32 PERSISTENT_SHELL_SETTLE_MS = 150;
 static constexpr u32 PERSISTENT_SHELL_PREVIEW_BYTES = 120;
+static constexpr u32 PERSISTENT_SHELL_MAX_PATTERNS = 16;
+
+enum class WaitTrigger : u8 {
+  None = 0,
+  Matched,
+  Exited,
+  Killed,
+  Output,
+  HighWater,
+  Timeout,
+  Aborted,
+};
+
+struct UntilPatterns {
+  StrView Items[PERSISTENT_SHELL_MAX_PATTERNS];
+  u32 Count;
+  u32 MaxLen;
+};
+
+struct WaitOutcome {
+  WaitTrigger Trigger;
+  StrView MatchedPattern;
+};
 
 struct PersistentShellSlot {
   PersistentShellManager* Manager;
@@ -159,28 +182,125 @@ static void ReapSlotLocked(PersistentShellManager* mgr,
   Cond_Broadcast(&mgr->Cond);
 }
 
-static void WaitForOutputLocked(PersistentShellManager* mgr,
-                                PersistentShellSlot* slot, u32 waitMs,
-                                bool settleOnData, volatile i32* abort) {
-  if (waitMs == 0) return;
-  u64 start = MonotonicMillis();
-  u64 deadline = start + (u64)waitMs;
+static bool Ring_ContainsFrom(const PersistentShellSlot* slot, u32 startOff,
+                              StrView needle) {
+  if (!needle.Length || !slot->Ring || needle.Length > slot->RingCount)
+    return false;
+  if (startOff + needle.Length > slot->RingCount) return false;
+  const u32 cap = PERSISTENT_SHELL_RING_BYTES;
+  const u32 lastStart = slot->RingCount - needle.Length;
+  const byte first = (byte)needle.Data[0];
+  for (u32 pos = startOff; pos <= lastStart; pos++) {
+    u32 idx = (slot->RingHead + pos) % cap;
+    if (slot->Ring[idx] != first) continue;
+    if (idx + needle.Length <= cap) {
+      if (memcmp(slot->Ring + idx, needle.Data, needle.Length) == 0)
+        return true;
+    } else {
+      u32 part1 = cap - idx;
+      if (memcmp(slot->Ring + idx, needle.Data, part1) == 0 &&
+          memcmp(slot->Ring, needle.Data + part1, needle.Length - part1) == 0)
+        return true;
+    }
+  }
+  return false;
+}
+
+static bool Ring_MatchPatterns(const PersistentShellSlot* slot,
+                               u64* scannedTotal,
+                               const UntilPatterns* patterns,
+                               StrView* matchedOut) {
+  if (!patterns || patterns->Count == 0 || !slot->RingCount) return false;
+  u64 ringStart = slot->TotalBytes >= (u64)slot->RingCount
+                      ? slot->TotalBytes - (u64)slot->RingCount
+                      : 0;
+  u64 overlap = patterns->MaxLen > 1 ? (u64)(patterns->MaxLen - 1) : 0;
+  u64 fromTotal = *scannedTotal > overlap ? *scannedTotal - overlap : 0;
+  if (fromTotal < ringStart) fromTotal = ringStart;
+  u32 startOff = fromTotal >= slot->TotalBytes
+                     ? slot->RingCount
+                     : (u32)(fromTotal - ringStart);
+  for (u32 i = 0; i < patterns->Count; i++) {
+    if (Ring_ContainsFrom(slot, startOff, patterns->Items[i])) {
+      if (matchedOut) *matchedOut = patterns->Items[i];
+      *scannedTotal = slot->TotalBytes;
+      return true;
+    }
+  }
+  *scannedTotal = slot->TotalBytes;
+  return false;
+}
+
+static bool ParseUntilPatterns(const ToolArgs* args, UntilPatterns* out,
+                               StrBuf* err) {
+  *out = {};
+  const JsonValue* val = ToolArgs_Get(args, "until");
+  if (!val || val->Kind == JsonKind::Null) return true;
+  if (val->Kind == JsonKind::String) {
+    if (!val->Str.Length) {
+      StrBuf_AppendCStr(err, "until pattern must be non-empty");
+      return false;
+    }
+    out->Items[0] = val->Str;
+    out->Count = 1;
+    out->MaxLen = val->Str.Length;
+    return true;
+  }
+  if (val->Kind == JsonKind::Array) {
+    if (val->Count == 0 || val->Count > PERSISTENT_SHELL_MAX_PATTERNS) {
+      StrBuf_AppendCStr(
+          err, "until array must contain between 1 and 16 non-empty strings");
+      return false;
+    }
+    for (u32 i = 0; i < val->Count; i++) {
+      const JsonValue* item = val->Items[i];
+      if (!item || item->Kind != JsonKind::String || !item->Str.Length) {
+        StrBuf_AppendCStr(err, "each until pattern must be a non-empty string");
+        return false;
+      }
+      out->Items[out->Count++] = item->Str;
+      if (item->Str.Length > out->MaxLen) out->MaxLen = item->Str.Length;
+    }
+    return true;
+  }
+  StrBuf_AppendCStr(
+      err, "until must be a non-empty string or an array of non-empty strings");
+  return false;
+}
+
+static WaitOutcome WaitForOutputLocked(PersistentShellManager* mgr,
+                                       PersistentShellSlot* slot, u32 waitMs,
+                                       bool settleOnData,
+                                       const UntilPatterns* patterns,
+                                       volatile i32* abort) {
+  bool hasPatterns = patterns && patterns->Count > 0;
+  u64 scannedTotal = 0;
+  u64 deadline = MonotonicMillis() + (u64)waitMs;
   u64 initialTotal = slot->TotalBytes;
   u64 initialDropped = slot->DroppedBytes;
   for (;;) {
-    if (slot->Exited || slot->Killed || slot->Reaping) break;
-    if (abort && Atomic_LoadI32(abort)) break;
-    if (!settleOnData &&
+    StrView matched = {};
+    if (hasPatterns &&
+        Ring_MatchPatterns(slot, &scannedTotal, patterns, &matched)) {
+      return WaitOutcome{WaitTrigger::Matched, matched};
+    }
+    if (slot->Killed) return WaitOutcome{WaitTrigger::Killed, {}};
+    if (slot->Exited || slot->Reaping)
+      return WaitOutcome{WaitTrigger::Exited, {}};
+    if (abort && Atomic_LoadI32(abort))
+      return WaitOutcome{WaitTrigger::Aborted, {}};
+    if (waitMs == 0) return WaitOutcome{WaitTrigger::Timeout, {}};
+    if ((!settleOnData || hasPatterns) &&
         (slot->RingCount >= PERSISTENT_SHELL_READ_HIGH_WATER ||
          slot->DroppedBytes > initialDropped)) {
-      break;
+      return WaitOutcome{WaitTrigger::HighWater, {}};
     }
     u64 now = MonotonicMillis();
-    if (now >= deadline) break;
+    if (now >= deadline) return WaitOutcome{WaitTrigger::Timeout, {}};
     u64 remain = deadline - now;
-    if (settleOnData && slot->TotalBytes > initialTotal) {
+    if (settleOnData && !hasPatterns && slot->TotalBytes > initialTotal) {
       u64 settleAt = slot->LastDataMs + PERSISTENT_SHELL_SETTLE_MS;
-      if (now >= settleAt) break;
+      if (now >= settleAt) return WaitOutcome{WaitTrigger::Output, {}};
       u64 toSettle = settleAt - now;
       if (toSettle < remain) remain = toSettle;
     }
@@ -190,9 +310,81 @@ static void WaitForOutputLocked(PersistentShellManager* mgr,
   }
 }
 
+struct WatchedSummary {
+  StrView Id;
+  bool Exited;
+  bool Killed;
+  i32 ExitCode;
+  u32 Unread;
+};
+
+static void AppendWatchedSummaries(StrBuf* text, const char* header,
+                                   const WatchedSummary* summaries, u32 count) {
+  StrBuf_AppendCStr(text, header);
+  for (u32 i = 0; i < count; i++) {
+    StrBuf_AppendChar(text, '\n');
+    StrBuf_Append(text, summaries[i].Id);
+    StrBuf_AppendCStr(text, " | ");
+    if (summaries[i].Killed) {
+      StrBuf_AppendCStr(text, "killed");
+    } else if (summaries[i].Exited) {
+      StrBuf_AppendCStr(text, "exited (code ");
+      StrBuf_AppendI64(text, summaries[i].ExitCode);
+      StrBuf_AppendChar(text, ')');
+    } else {
+      StrBuf_AppendCStr(text, "running");
+    }
+    StrBuf_AppendCStr(text, " | unread=");
+    StrBuf_AppendU64(text, summaries[i].Unread);
+    StrBuf_AppendChar(text, 'B');
+  }
+}
+
+static void AppendTriggerLine(StrBuf* text, const WaitOutcome* outcome) {
+  if (!outcome || outcome->Trigger == WaitTrigger::None) return;
+  StrBuf_AppendCStr(text, "trigger: ");
+  switch (outcome->Trigger) {
+    case WaitTrigger::Matched: {
+      StrBuf_AppendCStr(text, "matched \"");
+      u32 maxShow = 80;
+      for (u32 i = 0; i < outcome->MatchedPattern.Length && i < maxShow; i++) {
+        char c = outcome->MatchedPattern.Data[i];
+        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+        StrBuf_AppendChar(text, c);
+      }
+      if (outcome->MatchedPattern.Length > maxShow)
+        StrBuf_AppendCStr(text, "...");
+      StrBuf_AppendChar(text, '"');
+      break;
+    }
+    case WaitTrigger::Exited:
+      StrBuf_AppendCStr(text, "exited");
+      break;
+    case WaitTrigger::Killed:
+      StrBuf_AppendCStr(text, "killed");
+      break;
+    case WaitTrigger::Output:
+      StrBuf_AppendCStr(text, "output");
+      break;
+    case WaitTrigger::HighWater:
+      StrBuf_AppendCStr(text, "high_water");
+      break;
+    case WaitTrigger::Timeout:
+      StrBuf_AppendCStr(text, "timeout");
+      break;
+    case WaitTrigger::Aborted:
+      StrBuf_AppendCStr(text, "aborted");
+      break;
+    case WaitTrigger::None:
+      break;
+  }
+  StrBuf_AppendChar(text, '\n');
+}
+
 static void AppendFormattedOutput(Arena* arena, StrBuf* text, StrView id,
                                   bool exited, bool killed, i32 exitCode,
-                                  StrView raw, u64 dropped) {
+                                  const WaitOutcome* trigger, StrView raw,
+                                  u64 dropped) {
   StrBuf_AppendCStr(text, "session_id: ");
   StrBuf_Append(text, id);
   StrBuf_AppendCStr(text, "\nstatus: ");
@@ -206,6 +398,7 @@ static void AppendFormattedOutput(Arena* arena, StrBuf* text, StrView id,
     StrBuf_AppendCStr(text, "running");
   }
   StrBuf_AppendChar(text, '\n');
+  AppendTriggerLine(text, trigger);
 
   if (dropped > 0) {
     StrBuf_AppendCStr(text, "[dropped ");
@@ -338,7 +531,7 @@ static bool PersistentShellDescribePermission(void* ctx, Arena* arena,
   }
 
   if (StrView_EqCStr(action, "read") || StrView_EqCStr(action, "list") ||
-      StrView_EqCStr(action, "kill")) {
+      StrView_EqCStr(action, "kill") || StrView_EqCStr(action, "wait_any")) {
     StrView sid = ToolArgs_GetStr(args, "session_id");
     StrBuf desc = StrBuf_Make(arena, action.Length + sid.Length + 32);
     StrBuf_AppendCStr(&desc, "Persistent shell ");
@@ -443,8 +636,13 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
 
   if (StrView_EqCStr(action, "start")) {
     StrView command = ToolArgs_GetStr(args, "command");
-    u32 defaultWait = command.Length ? PERSISTENT_SHELL_DEFAULT_WAIT_MS
-                                     : PERSISTENT_SHELL_INTERACTIVE_START_WAIT_MS;
+    UntilPatterns until = {};
+    if (!ParseUntilPatterns(args, &until, err)) return false;
+    u32 defaultWait =
+        until.Count > 0 ? PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS
+                        : (command.Length
+                               ? PERSISTENT_SHELL_DEFAULT_WAIT_MS
+                               : PERSISTENT_SHELL_INTERACTIVE_START_WAIT_MS);
     u32 waitMs = defaultWait;
     if (!ParseWaitMs(args, defaultWait, &waitMs, err)) return false;
 
@@ -562,7 +760,8 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     }
     slot->ReaderStarted = true;
 
-    WaitForOutputLocked(mgr, slot, waitMs, true, abort);
+    WaitOutcome outcome =
+        WaitForOutputLocked(mgr, slot, waitMs, true, &until, abort);
 
     u64 dropped = 0;
     StrView raw = Ring_Drain(&work, slot, &dropped);
@@ -579,9 +778,210 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     }
     Mutex_Unlock(&mgr->Lock);
 
-    StrBuf text = StrBuf_Make(arena, raw.Length + 128);
-    AppendFormattedOutput(arena, &text, sidCopy, exited, killed, exitCode, raw,
-                          dropped);
+    StrBuf text = StrBuf_Make(arena, raw.Length + 160);
+    AppendFormattedOutput(arena, &text, sidCopy, exited, killed, exitCode,
+                          until.Count > 0 ? &outcome : nullptr, raw, dropped);
+    ArenaRelease(&work);
+    out->Content = Array_Make<Content>(arena, 1);
+    Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
+    return true;
+  }
+
+  if (StrView_EqCStr(action, "wait_any")) {
+    UntilPatterns until = {};
+    if (!ParseUntilPatterns(args, &until, err)) return false;
+    u32 waitMs = PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS;
+    if (!ParseWaitMs(args, PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS, &waitMs, err))
+      return false;
+    bool onOutput =
+        args ? Json_GetBool(args->Root, "on_output", false) : false;
+
+    const JsonValue* sidsVal = ToolArgs_Get(args, "session_ids");
+    StrView requestedIds[PERSISTENT_SHELL_MAX_SESSIONS] = {};
+    u32 requestedCount = 0;
+    bool filterIds = false;
+    if (sidsVal && sidsVal->Kind != JsonKind::Null) {
+      if (sidsVal->Kind != JsonKind::Array || sidsVal->Count == 0) {
+        StrBuf_AppendCStr(
+            err, "session_ids must be a non-empty array of session IDs");
+        return false;
+      }
+      filterIds = true;
+      for (u32 i = 0; i < sidsVal->Count; i++) {
+        const JsonValue* item = sidsVal->Items[i];
+        if (!item || item->Kind != JsonKind::String || !item->Str.Length) {
+          StrBuf_AppendCStr(err, "each entry in session_ids must be a string");
+          return false;
+        }
+        bool dup = false;
+        for (u32 j = 0; j < requestedCount && !dup; j++)
+          dup = StrView_Eq(requestedIds[j], item->Str);
+        if (dup) continue;
+        if (requestedCount >= PERSISTENT_SHELL_MAX_SESSIONS) {
+          StrBuf_AppendCStr(err, "too many session_ids");
+          return false;
+        }
+        requestedIds[requestedCount++] = item->Str;
+      }
+    }
+
+    Arena work = ArenaCreate((usize)8 << 10);
+    Mutex_Lock(&mgr->Lock);
+    PersistentShellSlot* watched[PERSISTENT_SHELL_MAX_SESSIONS] = {};
+    u32 watchCount = 0;
+    if (filterIds) {
+      for (u32 i = 0; i < requestedCount; i++) {
+        PersistentShellSlot* s = FindSlotLocked(mgr, requestedIds[i]);
+        if (!s) {
+          Mutex_Unlock(&mgr->Lock);
+          ArenaRelease(&work);
+          StrBuf_AppendCStr(err, "unknown persistent_shell session '");
+          StrBuf_Append(err, requestedIds[i]);
+          StrBuf_AppendChar(err, '\'');
+          return false;
+        }
+        watched[watchCount++] = s;
+      }
+    } else {
+      for (u32 i = 0; i < PERSISTENT_SHELL_MAX_SESSIONS; i++) {
+        PersistentShellSlot* s = &mgr->Slots[i];
+        if (s->InUse && !s->Reaping) watched[watchCount++] = s;
+      }
+      if (watchCount == 0) {
+        Mutex_Unlock(&mgr->Lock);
+        ArenaRelease(&work);
+        StrBuf_AppendCStr(err, "no active persistent_shell sessions to wait on");
+        return false;
+      }
+    }
+
+    u64 initialDropped[PERSISTENT_SHELL_MAX_SESSIONS] = {};
+    u64 scannedTotal[PERSISTENT_SHELL_MAX_SESSIONS] = {};
+    for (u32 i = 0; i < watchCount; i++) {
+      watched[i]->ActiveOps++;
+      initialDropped[i] = watched[i]->DroppedBytes;
+    }
+
+    u64 deadline = MonotonicMillis() + (u64)waitMs;
+    i32 winnerIdx = -1;
+    WaitOutcome outcome = {WaitTrigger::Timeout, {}};
+    for (;;) {
+      if (until.Count > 0) {
+        for (u32 i = 0; i < watchCount; i++) {
+          StrView matched = {};
+          if (Ring_MatchPatterns(watched[i], &scannedTotal[i], &until,
+                                 &matched)) {
+            winnerIdx = (i32)i;
+            outcome = WaitOutcome{WaitTrigger::Matched, matched};
+            break;
+          }
+        }
+        if (winnerIdx >= 0) break;
+      }
+      for (u32 i = 0; i < watchCount; i++) {
+        if (watched[i]->Killed) {
+          winnerIdx = (i32)i;
+          outcome = WaitOutcome{WaitTrigger::Killed, {}};
+          break;
+        }
+        if (watched[i]->Exited || watched[i]->Reaping) {
+          winnerIdx = (i32)i;
+          outcome = WaitOutcome{WaitTrigger::Exited, {}};
+          break;
+        }
+      }
+      if (winnerIdx >= 0) break;
+      for (u32 i = 0; i < watchCount; i++) {
+        if (watched[i]->RingCount >= PERSISTENT_SHELL_READ_HIGH_WATER ||
+            watched[i]->DroppedBytes > initialDropped[i]) {
+          winnerIdx = (i32)i;
+          outcome = WaitOutcome{WaitTrigger::HighWater, {}};
+          break;
+        }
+      }
+      if (winnerIdx >= 0) break;
+      if (onOutput) {
+        for (u32 i = 0; i < watchCount; i++) {
+          if (watched[i]->RingCount > 0) {
+            winnerIdx = (i32)i;
+            outcome = WaitOutcome{WaitTrigger::Output, {}};
+            break;
+          }
+        }
+        if (winnerIdx >= 0) break;
+      }
+      if (abort && Atomic_LoadI32(abort)) {
+        outcome = WaitOutcome{WaitTrigger::Aborted, {}};
+        break;
+      }
+      if (waitMs == 0) {
+        outcome = WaitOutcome{WaitTrigger::Timeout, {}};
+        break;
+      }
+      u64 now = MonotonicMillis();
+      if (now >= deadline) {
+        outcome = WaitOutcome{WaitTrigger::Timeout, {}};
+        break;
+      }
+      u64 remain = deadline - now;
+      u32 nap = remain > 50u ? 50u : (u32)remain;
+      if (nap == 0) nap = 1;
+      Cond_WaitTimeout(&mgr->Cond, &mgr->Lock, nap);
+    }
+
+    WatchedSummary summaries[PERSISTENT_SHELL_MAX_SESSIONS] = {};
+    u32 summaryCount = 0;
+    for (u32 i = 0; i < watchCount; i++) {
+      if ((i32)i == winnerIdx) continue;
+      PersistentShellSlot* s = watched[i];
+      summaries[summaryCount++] = WatchedSummary{
+          StrView_Dup(&work, StrView{s->Id, s->IdLen}), s->Exited, s->Killed,
+          s->ExitCode, s->RingCount};
+    }
+
+    StrView winnerSid = {};
+    StrView raw = {};
+    u64 dropped = 0;
+    bool winnerExited = false;
+    bool winnerKilled = false;
+    i32 winnerExitCode = 0;
+    if (winnerIdx >= 0) {
+      PersistentShellSlot* w = watched[winnerIdx];
+      raw = Ring_Drain(&work, w, &dropped);
+      winnerExited = w->Exited;
+      winnerKilled = w->Killed;
+      winnerExitCode = w->ExitCode;
+      winnerSid = StrView_Dup(&work, StrView{w->Id, w->IdLen});
+    }
+
+    for (u32 i = 0; i < watchCount; i++) watched[i]->ActiveOps--;
+    if (winnerIdx >= 0) {
+      PersistentShellSlot* w = watched[winnerIdx];
+      if (winnerExited && w->RingCount == 0 && !w->Reaping &&
+          w->ActiveOps == 0) {
+        ReapSlotLocked(mgr, w, false);
+      }
+    }
+    Cond_Broadcast(&mgr->Cond);
+    Mutex_Unlock(&mgr->Lock);
+
+    StrBuf text = StrBuf_Make(arena, raw.Length + 256);
+    if (winnerIdx >= 0) {
+      AppendFormattedOutput(arena, &text, winnerSid, winnerExited, winnerKilled,
+                            winnerExitCode, &outcome, raw, dropped);
+      if (summaryCount > 0) {
+        AppendWatchedSummaries(&text, "\nother watched sessions:", summaries,
+                               summaryCount);
+      }
+    } else {
+      StrBuf_AppendCStr(&text,
+                        outcome.Trigger == WaitTrigger::Aborted
+                            ? "status: aborted\n"
+                            : "status: timeout\n");
+      AppendTriggerLine(&text, &outcome);
+      AppendWatchedSummaries(&text, "watched sessions:", summaries,
+                             summaryCount);
+    }
     ArenaRelease(&work);
     out->Content = Array_Make<Content>(arena, 1);
     Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
@@ -616,7 +1016,7 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
 
     StrBuf text = StrBuf_Make(arena, raw.Length + 128);
     AppendFormattedOutput(arena, &text, sidCopy, wasExited, !wasExited, exitCode,
-                          raw, dropped);
+                          nullptr, raw, dropped);
     ArenaRelease(&work);
     out->Content = Array_Make<Content>(arena, 1);
     Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
@@ -624,6 +1024,8 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
   }
 
   if (StrView_EqCStr(action, "read")) {
+    UntilPatterns until = {};
+    if (!ParseUntilPatterns(args, &until, err)) return false;
     u32 waitMs = PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS;
     if (!ParseWaitMs(args, PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS, &waitMs, err))
       return false;
@@ -640,9 +1042,8 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       return false;
     }
     slot->ActiveOps++;
-    if (!slot->Exited && !slot->Killed) {
-      WaitForOutputLocked(mgr, slot, waitMs, false, abort);
-    }
+    WaitOutcome outcome =
+        WaitForOutputLocked(mgr, slot, waitMs, false, &until, abort);
 
     u64 dropped = 0;
     StrView raw = Ring_Drain(&work, slot, &dropped);
@@ -659,9 +1060,9 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     }
     Mutex_Unlock(&mgr->Lock);
 
-    StrBuf text = StrBuf_Make(arena, raw.Length + 128);
-    AppendFormattedOutput(arena, &text, sidCopy, exited, killed, exitCode, raw,
-                          dropped);
+    StrBuf text = StrBuf_Make(arena, raw.Length + 160);
+    AppendFormattedOutput(arena, &text, sidCopy, exited, killed, exitCode,
+                          until.Count > 0 ? &outcome : nullptr, raw, dropped);
     ArenaRelease(&work);
     out->Content = Array_Make<Content>(arena, 1);
     Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
@@ -675,9 +1076,12 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       StrBuf_AppendCStr(err, "write requires 'input' or 'close_stdin': true");
       return false;
     }
-    u32 waitMs = PERSISTENT_SHELL_DEFAULT_WAIT_MS;
-    if (!ParseWaitMs(args, PERSISTENT_SHELL_DEFAULT_WAIT_MS, &waitMs, err))
-      return false;
+    UntilPatterns until = {};
+    if (!ParseUntilPatterns(args, &until, err)) return false;
+    u32 defaultWait = until.Count > 0 ? PERSISTENT_SHELL_READ_DEFAULT_WAIT_MS
+                                      : PERSISTENT_SHELL_DEFAULT_WAIT_MS;
+    u32 waitMs = defaultWait;
+    if (!ParseWaitMs(args, defaultWait, &waitMs, err)) return false;
 
     Arena work = ArenaCreate((usize)8 << 10);
     Mutex_Lock(&mgr->Lock);
@@ -730,7 +1134,8 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
       return false;
     }
 
-    WaitForOutputLocked(mgr, slot, waitMs, true, abort);
+    WaitOutcome outcome =
+        WaitForOutputLocked(mgr, slot, waitMs, true, &until, abort);
 
     u64 dropped = 0;
     StrView raw = Ring_Drain(&work, slot, &dropped);
@@ -747,16 +1152,17 @@ static bool PersistentShellExec(void* ctx, Arena* arena, StrView id,
     }
     Mutex_Unlock(&mgr->Lock);
 
-    StrBuf text = StrBuf_Make(arena, raw.Length + 128);
-    AppendFormattedOutput(arena, &text, sidCopy, exited, killed, exitCode, raw,
-                          dropped);
+    StrBuf text = StrBuf_Make(arena, raw.Length + 160);
+    AppendFormattedOutput(arena, &text, sidCopy, exited, killed, exitCode,
+                          until.Count > 0 ? &outcome : nullptr, raw, dropped);
     ArenaRelease(&work);
     out->Content = Array_Make<Content>(arena, 1);
     Array_Push(&out->Content, Content_Text(StrBuf_View(&text)));
     return true;
   }
 
-  StrBuf_AppendCStr(err, "invalid 'action' (expected start, write, read, kill, or list)");
+  StrBuf_AppendCStr(
+      err, "invalid 'action' (expected start, write, read, wait_any, kill, or list)");
   return false;
 }
 
@@ -765,27 +1171,34 @@ Tool PersistentShellTool(PersistentShellToolContext* context) {
   t.Name = SVL("persistent_shell");
   t.Label = SVL("Persistent Shell");
   t.Description = SVL(
-      "Manage persistent piped shell sessions across turns (start, write, read, kill, list). "
+      "Manage persistent piped shell sessions across turns (start, write, read, wait_any, kill, list). "
       "Use for stateful shells, REPLs, or long-running commands overlapped with other turns; "
-      "prefer shell for standalone blocking commands and avoid short read polling loops. "
-      "Sessions are terminated when Clippi exits; for services/daemons that must outlive Clippi, "
-      "launch them detached via shell with redirected stdio (e.g., nohup/setsid).");
+      "prefer shell for standalone blocking commands. Use 'until' to wake immediately on an output "
+      "substring (e.g., server ready or REPL prompt) and 'wait_any' to multiplex multiple sessions "
+      "without polling. Sessions are terminated when Clippi exits; for services/daemons that must "
+      "outlive Clippi, launch them detached via shell with redirected stdio (e.g., nohup/setsid).");
   t.PromptSnippet = SVL("Manage persistent background or stateful shell sessions");
   t.ParamsJsonSchema = SVL(
       "{\"type\":\"object\",\"properties\":{"
-      "\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"write\",\"read\",\"kill\",\"list\"],"
+      "\"action\":{\"type\":\"string\",\"enum\":[\"start\",\"write\",\"read\",\"wait_any\",\"kill\",\"list\"],"
       "\"description\":\"Operation to perform\"},"
       "\"command\":{\"type\":\"string\","
       "\"description\":\"For start: shell command to run (omit for a stateful shell reading commands from stdin)\"},"
       "\"session_id\":{\"type\":\"string\","
       "\"description\":\"Target session ID returned by start (required for write, read, kill)\"},"
+      "\"session_ids\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},"
+      "\"description\":\"For wait_any: optional list of session IDs to watch (defaults to all active sessions)\"},"
       "\"input\":{\"type\":\"string\","
       "\"description\":\"For write: text sent to stdin (include trailing \\n to submit a line)\"},"
       "\"close_stdin\":{\"type\":\"boolean\","
       "\"description\":\"For write: close stdin (EOF) after writing input\"},"
+      "\"until\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"array\",\"items\":{\"type\":\"string\"}}],"
+      "\"description\":\"For start, write, read, wait_any: literal substring (or up to 16 substrings) that wakes the wait immediately on match\"},"
+      "\"on_output\":{\"type\":\"boolean\","
+      "\"description\":\"For wait_any: also wake immediately when any watched session has unread output (default false, wakes on exit or until match)\"},"
       "\"wait_ms\":{\"type\":\"number\",\"minimum\":0,\"maximum\":3600000,"
-      "\"description\":\"Wait window in ms (max 3600000). On read, defaults to 30000 and blocks until exit or wait_ms; "
-      "prefer large waits (30000-300000) over tight polling loops (use 0 only for an instant peek).\"}"
+      "\"description\":\"Wait window in ms (max 3600000). Defaults to 30000 on read, wait_any, or when until is set; "
+      "prefer large waits with until/wait_any over tight polling loops (use 0 only for an instant peek).\"}"
       "},\"required\":[\"action\"]}");
   t.Ctx = context;
   t.PermissionEffect = ToolPermissionEffect::Sensitive;
