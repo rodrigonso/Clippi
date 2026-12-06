@@ -1245,8 +1245,9 @@ static void TestPersistentShellWaitAndUntil(Arena* a) {
   Tool tool = PersistentShellTool(&pctx);
 
   {
-    JsonValue* parsed = Json_Parse(a, SVL("{\"action\":\"wait_any\"}"));
-    ToolArgs args = {parsed};
+    StrView raw = SVL("{\"action\":\"wait_any\"}");
+    JsonValue* parsed = Json_Parse(a, raw);
+    ToolArgs args = {parsed, raw};
     ToolPermissionInfo info = {};
     StrBuf err = StrBuf_Make(a, 64);
     CHECK(tool.DescribePermission(tool.Ctx, a, &args, nullptr, &info, &err));
