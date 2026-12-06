@@ -86,14 +86,16 @@ void TestMeterAndBatchFooter(Arena* arena) {
   ext.TurnIndex = 7;
   ext.ContextTokens = 42300;
   ext.ContextWindow = 200000;
-  ext.TotalInput = 118000;
+  ext.LastTurnInput = 2500;
+  ext.LastTurnCacheRead = 39800;
+  ext.TotalInput = 29000;
   ext.TotalCacheRead = 89000;
   ext.TotalOutput = 14000;
 
   StrView meter = FreehandContext_FormatMeter(arena, &ext, 1000 + 134000);
   CHECK(StrView_EqCStr(
       meter,
-      "[meter] turn 7 | context 42k/200k | total in 118k (cached 89k) out 14k | 2m14s"));
+      "[meter] turn 7 | context 42k/200k (21%) | cache 94% | total in 118k (cached 89k) out 14k | 2m14s"));
 
   Message assistant = Message_AssistantEmpty(arena);
   Array_Push(&assistant.Content, Content_ToolCall(SVL("c1"), SVL("shell"), SVL("{\"command\":\"a\"}")));
@@ -115,6 +117,7 @@ void TestMeterAndBatchFooter(Arena* arena) {
   Array_Push(&second.Content, Content_Text(SVL("out2")));
   app.Hooks.AfterTool(app.Hooks.User, arena, SVL("shell"), SVL("c2"), nullptr, &second);
   CHECK(Contains(second.Content.Data[0].Text, "out2\n[meter] turn 8"));
+  CHECK(Contains(second.Content.Data[0].Text, "| cache 17% |"));
 
   app.Shutdown(app.User);
 }
@@ -163,6 +166,11 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   CHECK(Contains(snap1, "\"sig\":\"s1\""));
   CHECK(!Contains(snap1, "encrypted_content"));
   CHECK(Contains(snap1, "original long user prompt"));
+  CHECK(Contains(snap1, "\"idx\":0,\"role\":\"user\",\"tokens\":"));
+  CHECK(Contains(snap1, "\"prefix_tokens\":"));
+  CHECK(Contains(snap1, "\"cached\":true,\"content\":"));
+  CHECK(Contains(snap1, "\"idx\":1,\"role\":\"assistant\",\"sig\":\"s1\""));
+  CHECK(Contains(snap1, "\"cached\":false,\"content\":"));
 
   Message tr1 = Message_ToolResult(arena, SVL("c1"), SVL("shell"), SVL("a.txt"), false);
   AgentTurnContext tc1 = {};
@@ -252,10 +260,73 @@ void TestSnapshotNoOpEditAndPersistence(Arena* arena) {
   CHECK(StrView_EqCStr(upd2.Context.Data[2].Content.Data[1].ImageData, "AAAA"));
   CHECK(upd2.Context.Data[4].Kind == Role::ToolResult);
   CHECK(StrView_EqCStr(upd2.Context.Data[4].ToolCallId, "c2"));
+  CHECK(Contains(upd2.Context.Data[4].Content.Data[0].Text,
+                 "[context.json applied: 5->5 msgs"));
+  CHECK(Contains(upd2.Context.Data[4].Content.Data[0].Text,
+                 "cached prefix kept 0/3"));
+
+  // Tail-only edit preserving indices 0..1 while pruning bloated tool result at index 2.
+  Array<Message> msgs3 = upd2.Context;
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+      app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &msgs3)));
+  Message assistant3 = Message_AssistantEmpty(arena);
+  Array_Push(&assistant3.Content,
+             Content_ToolCall(SVL("c3"), SVL("shell"), SVL("{\"command\":\"prune_tail\"}")));
+  CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
+      app.Hooks.User, arena, AgentTurnKind::Run, 0, &assistant3)));
+
+  StrView tailEditJson = SVL(
+      "[\n"
+      "  {\"idx\":0,\"role\":\"user\",\"tokens\":999,\"cached\":true,\"content\":["
+      "{\"type\":\"text\",\"text\":\"short summary\"},"
+      "{\"type\":\"image\",\"path\":\"shot.png\"}"
+      "]},\n"
+      "  {\"idx\":1,\"role\":\"assistant\",\"sig\":\"s1\",\"content\":["
+      "{\"type\":\"text\",\"text\":\"checking files\"},"
+      "{\"type\":\"tool_call\",\"id\":\"c1\",\"name\":\"shell\",\"args\":{\"command\":\"ls\"}}"
+      "]},\n"
+      "  {\"idx\":2,\"role\":\"tool\",\"tool_call_id\":\"c1\",\"name\":\"shell\",\"content\":["
+      "{\"type\":\"text\",\"text\":\"pruned tool output\"}"
+      "]},\n"
+      "  {\"role\":\"assistant\",\"content\":["
+      "{\"type\":\"tool_call\",\"id\":\"c3\",\"name\":\"shell\",\"args\":{\"command\":\"prune_tail\"}}"
+      "]}\n"
+      "]\n");
+  WriteText(arena, ext.ContextPath, tailEditJson);
+
+  Message tr3 = Message_ToolResult(arena, SVL("c3"), SVL("shell"), SVL("ok"), false);
+  AgentTurnContext tc3 = {};
+  tc3.Turn = AgentTurnKind::Run;
+  tc3.Assistant = &assistant3;
+  tc3.ToolResults = Array_Make<Message>(arena, 1);
+  Array_Push(&tc3.ToolResults, tr3);
+  tc3.Context = Array_Make<Message>(arena, 7);
+  for (u32 i = 0; i < tc2.Context.Count; i++) Array_Push(&tc3.Context, tc2.Context.Data[i]);
+  Array_Push(&tc3.Context, assistant3);
+  Array_Push(&tc3.Context, tr3);
+
+  AgentNextTurnUpdate upd3 = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc3, &upd3)));
+  CHECK(upd3.HasContext);
+  CHECK(upd3.Context.Count == 5);
+  CHECK(Contains(upd3.Context.Data[4].Content.Data[0].Text,
+                 "[context.json applied: 7->5 msgs"));
+  CHECK(Contains(upd3.Context.Data[4].Content.Data[0].Text,
+                 "cached prefix kept 2/5"));
+  StrView snap3 = ReadText(arena, ext.ContextPath);
+  JsonValue* parsedSnap3 = Json_ParseCopy(arena, snap3);
+  CHECK(Json_IsArray(parsedSnap3) && parsedSnap3->Count == 5);
+  CHECK(Json_GetBool(parsedSnap3->Items[0], "cached", false));
+  CHECK(Json_GetBool(parsedSnap3->Items[1], "cached", false));
+  CHECK(!Json_GetBool(parsedSnap3->Items[2], "cached", true));
+  CHECK(Json_GetInt(parsedSnap3->Items[0], "prefix_tokens", 0) > 0);
+  CHECK(Json_GetInt(parsedSnap3->Items[1], "prefix_tokens", 0) >=
+        Json_GetInt(parsedSnap3->Items[0], "prefix_tokens", 0));
 
   Message user2 = Message_User(arena, SVL("follow-up question"));
-  Array<Message> run2Durable = Array_Make<Message>(arena, 6);
-  for (u32 i = 0; i < tc2.Context.Count; i++) Array_Push(&run2Durable, tc2.Context.Data[i]);
+  Array<Message> run2Durable = Array_Make<Message>(arena, 8);
+  for (u32 i = 0; i < tc3.Context.Count; i++) Array_Push(&run2Durable, tc3.Context.Data[i]);
   Array_Push(&run2Durable, user2);
 
   CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.Hooks.User, arena, &user2)));

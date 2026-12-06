@@ -186,19 +186,70 @@ const FreehandSigEntry* FindSignature(const FreehandContextExtension* state,
   return nullptr;
 }
 
+bool ContentEqualForCache(const Content& a, const Content& b) {
+  if (a.Kind != b.Kind) return false;
+  switch (a.Kind) {
+    case ContentKind::Text:
+      return StrView_Eq(a.Text, b.Text) && StrView_Eq(a.Signature, b.Signature);
+    case ContentKind::Thinking:
+      return StrView_Eq(a.Text, b.Text) && StrView_Eq(a.Signature, b.Signature);
+    case ContentKind::ToolCall:
+      return StrView_Eq(a.ToolId, b.ToolId) &&
+             StrView_Eq(a.ToolName, b.ToolName) &&
+             StrView_Eq(a.ToolArgsJson, b.ToolArgsJson);
+    case ContentKind::Image:
+      return StrView_Eq(a.ImageMimeType, b.ImageMimeType) &&
+             StrView_Eq(a.ImageData, b.ImageData);
+  }
+  return false;
+}
+
+bool MessagesEqualForCache(const Message& a, const Message& b) {
+  if (a.Kind != b.Kind || a.IsError != b.IsError ||
+      a.Content.Count != b.Content.Count)
+    return false;
+  if (!StrView_Eq(a.ToolCallId, b.ToolCallId) ||
+      !StrView_Eq(a.ToolName, b.ToolName))
+    return false;
+  for (u32 i = 0; i < a.Content.Count; i++) {
+    if (!ContentEqualForCache(a.Content.Data[i], b.Content.Data[i]))
+      return false;
+  }
+  return true;
+}
+
+u32 UnchangedPrefixCount(const Array<Message>& before,
+                         const Array<Message>& after) {
+  u32 limit = before.Count < after.Count ? before.Count : after.Count;
+  u32 count = 0;
+  while (count < limit &&
+         MessagesEqualForCache(before.Data[count], after.Data[count])) {
+    count++;
+  }
+  return count;
+}
+
 StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
-                          const Message* messages, u32 count) {
+                          const Message* messages, u32 count,
+                          u32 warmPrefixCount) {
   Arena scratch = ArenaCreate((usize)4 << 20);
   StrBuf out = StrBuf_Make(outArena, 4096);
   StrBuf_AppendCStr(&out, "[\n");
+  u64 prefixTokens = 0;
   for (u32 i = 0; i < count; i++) {
     const Message& m = messages[i];
+    u32 msgTokens = AgentContext_EstimateMessageTokens(&m);
+    prefixTokens += msgTokens;
     StrBuf_AppendCStr(&out, "  ");
     JsonWriter w = {};
     JsonWrite_Begin(&w, &out);
+    JsonWrite_U64(&w, "idx", i);
     switch (m.Kind) {
       case Role::User:
         JsonWrite_String(&w, "role", SVL("user"));
+        JsonWrite_U64(&w, "tokens", msgTokens);
+        JsonWrite_U64(&w, "prefix_tokens", prefixTokens);
+        JsonWrite_Bool(&w, "cached", i < warmPrefixCount);
         JsonWrite_Key(&w, "content");
         WriteContentArray(&scratch, &out, m.Content);
         break;
@@ -211,6 +262,9 @@ StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
           StrView sig = RegisterOrFindSignature(state, &scratch, &m, fingerprint);
           JsonWrite_String(&w, "sig", sig);
         }
+        JsonWrite_U64(&w, "tokens", msgTokens);
+        JsonWrite_U64(&w, "prefix_tokens", prefixTokens);
+        JsonWrite_Bool(&w, "cached", i < warmPrefixCount);
         JsonWrite_Key(&w, "content");
         StrBuf_Append(&out, fingerprint);
         break;
@@ -220,6 +274,9 @@ StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
         JsonWrite_String(&w, "tool_call_id", m.ToolCallId);
         if (m.ToolName.Length) JsonWrite_String(&w, "name", m.ToolName);
         if (m.IsError) JsonWrite_Bool(&w, "is_error", true);
+        JsonWrite_U64(&w, "tokens", msgTokens);
+        JsonWrite_U64(&w, "prefix_tokens", prefixTokens);
+        JsonWrite_Bool(&w, "cached", i < warmPrefixCount);
         JsonWrite_Key(&w, "content");
         WriteContentArray(&scratch, &out, m.Content);
         break;
@@ -234,10 +291,11 @@ StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
 }
 
 bool WriteSnapshot(FreehandContextExtension* state, const Message* messages,
-                   u32 count) {
+                   u32 count, u32 warmPrefixCount) {
   if (!state->ContextPath.Length) return false;
   Arena scratch = ArenaCreate((usize)MAX_CONTEXT_FILE_BYTES);
-  StrView json = SerializeMessages(state, &scratch, messages, count);
+  StrView json =
+      SerializeMessages(state, &scratch, messages, count, warmPrefixCount);
   bool ok = ConfigFile_EnsureParentDir(&scratch, state->ContextPath) &&
             File_WriteAtomic(&scratch, state->ContextPath, json) ==
                 FileIoResult::Success;
@@ -651,6 +709,8 @@ SessionResult HookAfterProvider(void* user, Arena* arena, AgentTurnKind turn,
 
   state->TurnIndex++;
   const Usage& use = ioAssistant->Use;
+  state->LastTurnInput = use.Input;
+  state->LastTurnCacheRead = use.CacheRead;
   state->TotalInput += use.Input;
   state->TotalCacheRead += use.CacheRead;
   state->TotalOutput += use.Output;
@@ -674,7 +734,7 @@ SessionResult HookAfterProvider(void* user, Arena* arena, AgentTurnKind turn,
       state->ContextTokens =
           AgentContext_EstimateContextTokens(live.Data, live.Count);
     }
-    WriteSnapshot(state, live.Data, live.Count);
+    WriteSnapshot(state, live.Data, live.Count, state->LastSentMessages.Count);
   }
   return SessionResult_Ok();
 }
@@ -772,7 +832,10 @@ SessionResult HookPrepareNextTurn(void* user, Arena* arena,
     Array<Message> cur = buildCurrentWorking(arena);
     if (state->HasOverride)
       StoreOverride(state, cur.Data, cur.Count, context->Context.Count);
-    WriteSnapshot(state, cur.Data, cur.Count);
+    u32 warm = state->LastSentMessages.Count < cur.Count
+                   ? state->LastSentMessages.Count
+                   : cur.Count;
+    WriteSnapshot(state, cur.Data, cur.Count, warm);
     return SessionResult_Ok();
   }
 
@@ -789,10 +852,46 @@ SessionResult HookPrepareNextTurn(void* user, Arena* arena,
   }
 
   if (valid) {
+    Array<Message> before = buildCurrentWorking(arena);
+    u32 beforeTokens =
+        AgentContext_EstimateContextTokens(before.Data, before.Count);
+    u32 afterTokens =
+        AgentContext_EstimateContextTokens(edited.Data, edited.Count);
+    u32 warmCount = state->LastSentMessages.Count;
+    u32 preservedCount = UnchangedPrefixCount(state->LastSentMessages, edited);
+    u32 warmTokens = AgentContext_EstimateContextTokens(
+        state->LastSentMessages.Data, warmCount);
+    u32 preservedTokens =
+        AgentContext_EstimateContextTokens(edited.Data, preservedCount);
+
+    StrBuf notice = StrBuf_Make(arena, 192);
+    StrBuf_AppendCStr(&notice, "[context.json applied: ");
+    StrBuf_AppendU64(&notice, before.Count);
+    StrBuf_AppendCStr(&notice, "->");
+    StrBuf_AppendU64(&notice, edited.Count);
+    StrBuf_AppendCStr(&notice, " msgs, ~");
+    AppendCompactCount(&notice, beforeTokens);
+    StrBuf_AppendCStr(&notice, "->~");
+    AppendCompactCount(&notice, afterTokens);
+    StrBuf_AppendCStr(&notice, " tok");
+    if (warmCount > 0) {
+      StrBuf_AppendCStr(&notice, " | cached prefix kept ");
+      StrBuf_AppendU64(&notice, preservedCount);
+      StrBuf_AppendChar(&notice, '/');
+      StrBuf_AppendU64(&notice, warmCount);
+      StrBuf_AppendCStr(&notice, " (~");
+      AppendCompactCount(&notice, preservedTokens);
+      StrBuf_AppendCStr(&notice, "/~");
+      AppendCompactCount(&notice, warmTokens);
+      StrBuf_AppendCStr(&notice, " tok)");
+    }
+    StrBuf_AppendChar(&notice, ']');
+    AppendNoticeToMessages(arena, &edited, StrBuf_View(&notice));
+
     StoreOverride(state, edited.Data, edited.Count, context->Context.Count);
     state->ContextTokens =
         AgentContext_EstimateContextTokens(edited.Data, edited.Count);
-    WriteSnapshot(state, edited.Data, edited.Count);
+    WriteSnapshot(state, edited.Data, edited.Count, preservedCount);
     out->HasContext = true;
     out->Context = edited;
     state->RunHasActiveContext = true;
@@ -802,7 +901,10 @@ SessionResult HookPrepareNextTurn(void* user, Arena* arena,
   Array<Message> cur = buildCurrentWorking(arena);
   if (state->HasOverride)
     StoreOverride(state, cur.Data, cur.Count, context->Context.Count);
-  WriteSnapshot(state, cur.Data, cur.Count);
+  u32 warm = state->LastSentMessages.Count < cur.Count
+                 ? state->LastSentMessages.Count
+                 : cur.Count;
+  WriteSnapshot(state, cur.Data, cur.Count, warm);
 
   StrBuf notice = StrBuf_Make(arena, error.Length + 48);
   StrBuf_AppendCStr(&notice, "[context.json error: ");
@@ -837,6 +939,8 @@ void ExtensionSessionChanged(void* user, const AppSessionContext* session) {
   state->NextSigId = 0;
   state->TurnIndex = 0;
   state->ContextTokens = 0;
+  state->LastTurnInput = 0;
+  state->LastTurnCacheRead = 0;
   state->TotalInput = 0;
   state->TotalCacheRead = 0;
   state->TotalOutput = 0;
@@ -898,7 +1002,7 @@ AppExtension FreehandContext_Make(FreehandContextExtension* state) {
 StrView FreehandContext_FormatMeter(Arena* arena,
                                     const FreehandContextExtension* state,
                                     u64 nowMs) {
-  StrBuf out = StrBuf_Make(arena, 128);
+  StrBuf out = StrBuf_Make(arena, 160);
   StrBuf_AppendCStr(&out, "[meter] turn ");
   StrBuf_AppendU64(&out, state->TurnIndex);
   StrBuf_AppendCStr(&out, " | context ");
@@ -906,9 +1010,23 @@ StrView FreehandContext_FormatMeter(Arena* arena,
   if (state->ContextWindow) {
     StrBuf_AppendChar(&out, '/');
     AppendCompactCount(&out, state->ContextWindow);
+    u64 ctxPct =
+        ((u64)state->ContextTokens * 100ULL + state->ContextWindow / 2) /
+        state->ContextWindow;
+    StrBuf_AppendCStr(&out, " (");
+    StrBuf_AppendU64(&out, ctxPct);
+    StrBuf_AppendCStr(&out, "%)");
+  }
+  u64 lastPrompt = (u64)state->LastTurnInput + state->LastTurnCacheRead;
+  if (lastPrompt > 0) {
+    u64 hitPct =
+        ((u64)state->LastTurnCacheRead * 100ULL + lastPrompt / 2) / lastPrompt;
+    StrBuf_AppendCStr(&out, " | cache ");
+    StrBuf_AppendU64(&out, hitPct);
+    StrBuf_AppendChar(&out, '%');
   }
   StrBuf_AppendCStr(&out, " | total in ");
-  AppendCompactCount(&out, state->TotalInput);
+  AppendCompactCount(&out, state->TotalInput + state->TotalCacheRead);
   StrBuf_AppendCStr(&out, " (cached ");
   AppendCompactCount(&out, state->TotalCacheRead);
   StrBuf_AppendCStr(&out, ") out ");

@@ -36,6 +36,8 @@ struct FreehandContextExtension {
   u32 TurnIndex;
   u32 ContextTokens;
   u32 ContextWindow;
+  u32 LastTurnInput;
+  u32 LastTurnCacheRead;
   u64 TotalInput;
   u64 TotalCacheRead;
   u64 TotalOutput;
