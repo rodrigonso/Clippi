@@ -7,9 +7,12 @@
 
 <h1 align="center">Clippi</h1>
 
-<p align="center">A tiny, native C++23 coding agent for Windows, macOS, and Linux.</p>
+<p align="center">A tiny, native C++23 exploration of the <a href="https://arxiv.org/abs/2612.02442">Freehand</a> coding-agent harness for Windows, macOS, and Linux.</p>
 
-Zero C++ standard library, zero JavaScript runtime. A live run with TLS and
+Built around the thesis of [*Freehand: The Bitter Lesson Comes to Agent
+Harnesses*](https://arxiv.org/abs/2612.02442) — give a frontier model a shell,
+editable working context, and a usage meter, and let it decide everything else.
+Zero C++ standard library, zero JavaScript runtime; a live run with TLS and
 streaming peaks around **12 MB RSS**.
 
 > [!NOTE]
@@ -18,19 +21,42 @@ streaming peaks around **12 MB RSS**.
 ## Highlights
 
 - **Single native binary** — no runtime, package manager, or helper tools.
-- **Freehand toolset** — `shell` (PowerShell on Windows, `/bin/bash -lc` on
-  macOS/Linux), `persistent_shell` (long-lived piped sessions), and `ask_user`,
-  executed in parallel per turn.
-- **Self-editable context** — per-turn `[meter]` footer plus an editable
-  `context.json` for pruning turns or attaching images on demand.
+- **Minimal Freehand toolset** — `shell` (PowerShell on Windows, `/bin/bash -lc`
+  on macOS/Linux, with model-controlled `timeout_ms`), `persistent_shell`
+  (long-lived piped sessions), and `ask_user`, executed in parallel per turn.
+- **Self-editable context & `[meter]`** — per-turn `[meter]` usage footer plus
+  an editable `context.json` so the model can prune turns or attach images on
+  demand without breaking prompt caching when left unmodified.
 - **OS shell sandboxing** — Seatbelt (`sandbox-exec`) on macOS, restricted
   tokens + hardened Job Objects on Windows, Landlock + `no_new_privs` on Linux
   (`--permission-mode yolo` bypasses).
-- **Providers** — OpenRouter, OpenAI, and ChatGPT via OpenAI's Responses API.
+- **Providers** — OpenRouter, OpenAI, and ChatGPT via OpenAI's Responses API,
+  with encrypted reasoning replay and full-fidelity `reasoning_effort`.
 - **Durable sessions** — branchable JSONL logs with resume and fork.
 - **Full-screen TUI & headless JSON mode** — plus `AGENTS.md`, Agent Skills,
   prompt templates, lifecycle hooks, and plain-Markdown per-repo memory (`/dream`).
 - **Dependency-free core SDK** (`clippi_core`).
+
+## Benchmarks (Terminal-Bench 2.0)
+
+Evaluated with `openai/gpt-6.1-terra` (`effort=medium`) via Harbor:
+
+- **Full 89-task sweep:** **72/89** (80.9%) / **72/85** (84.7% excluding 2
+  provider safety blocks and 2 broken upstream verifier scripts), **0 timeouts**,
+  **$3.42** total API cost (`88.1%` prompt cache hit rate).
+- **Head-to-head vs. Codex CLI (20 identical TB2 tasks):**
+
+| Metric | Clippi (Freehand) | Codex CLI | Delta |
+| --- | ---: | ---: | ---: |
+| Pass rate | **17 / 20** (85%) | 17 / 20 (85%) | tie |
+| Input tokens (uncached) | **2.22M** (301k) | 10.29M (536k) | **4.6× fewer** (−44% uncached) |
+| Output tokens | **48.3k** | 79.4k | **39% fewer** |
+| Est. API cost | **$0.71** | $1.55 | **2.2× cheaper** |
+| Container setup time | **34s** | 3,085s | **91× faster** |
+| Total wall time | **2,650s** | 5,853s | **2.2× faster** |
+
+See [Freehand Exploration & Benchmarks](docs/FREEHAND.md) for the full mapping
+from the paper to Clippi's design and benchmark notes.
 
 ## Install
 
@@ -74,6 +100,7 @@ bash tools/build.sh --test   # macOS / Linux
 
 ## Docs
 
+- [Freehand Exploration & Benchmarks](docs/FREEHAND.md) — paper mapping, design trade-offs, Terminal-Bench 2.0 results
 - [Usage](docs/USAGE.md) — CLI flags, tools, TUI shortcuts, slash commands, JSON mode
 - [Configuration](docs/CONFIGURATION.md) — settings, providers, permissions, hooks, memory, skills
 - [Architecture & Core SDK](docs/ARCHITECTURE.md) — layout, design, embedding `clippi_core`

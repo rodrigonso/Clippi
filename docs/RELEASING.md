@@ -27,14 +27,14 @@ bash tools/build.sh --build-dir out/release --test --package
 
 `-Package` / `--package` produces a Release runtime archive (`ZIP` on Windows,
 `tar.gz` on macOS/Linux) + `.sha256` bundling `LICENSE`, `THIRD_PARTY_NOTICES.md`,
-`licenses/`, and `share/clippi/DISTRIBUTION.txt`.
+`licenses/curl/COPYING`, and `share/clippi/DISTRIBUTION.txt`.
 
 Native CI (`.github/workflows/native.yml`) builds, tests, packages, and smoke-tests
 archives outside the checkout. Tag pushes (`vX.Y.Z` matching `VERSION`) create
 or update a **draft prerelease only**.
 
 Before publishing a draft manually:
-1. Verify `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/`, and clean git history.
+1. Verify `LICENSE`, `THIRD_PARTY_NOTICES.md`, and clean git history.
 2. Require green native CI and manually smoke-test TUI, `/auth`, permissions,
    `shell`, session resume, and HTTPS on target OSes.
 3. Verify draft filenames, checksums, and release notes (publishing immediately

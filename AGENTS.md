@@ -29,10 +29,11 @@ sharing a checkout between operating systems. `-InstallPrefix` /
 `--install-prefix` installs the SDK and enabled CLI; `-Package` / `--package`
 creates a CLI archive.
 
-Public-alpha release policy is in `docs/RELEASING.md`. Keep `LICENSE`,
-`THIRD_PARTY_NOTICES.md`, and upstream notices under `licenses/` in runtime and
-SDK distributions. Release automation must create drafts only; native CI does
-not replace history review, interactive qualification, or signing.
+Public-alpha release policy is in `docs/RELEASING.md`. Keep `LICENSE` and
+`THIRD_PARTY_NOTICES.md` (plus bundled dependency notices such as libcurl's
+`COPYING`) in runtime and SDK distributions. Release automation must create
+drafts only; native CI does not replace history review, interactive
+qualification, or signing.
 
 Targets and sources are defined in the root `CMakeLists.txt`; pinned CLI
 dependency policy lives in `cmake/curl.cmake`. HTTPS uses native Schannel on
@@ -73,11 +74,10 @@ session switch.
   is always the arena it was allocated from.
 - Comments are rare. Write one only when removing it would let a reader
   introduce a bug: a non-obvious ownership/lifetime contract, a threading or
-  ordering constraint, a platform/protocol quirk, a deliberate pi divergence,
-  or why code that looks removable is not. Keep it to one or two lines. No API
-  docs that restate a signature, no section banners, no `// namespace`
-  closers, no trailing labels. Tests carry intent in names and checks, not
-  comments.
+  ordering constraint, a platform/protocol quirk, or why code that looks
+  removable is not. Keep it to one or two lines. No API docs that restate a
+  signature, no section banners, no `// namespace` closers, no trailing labels.
+  Tests carry intent in names and checks, not comments.
 
 ## Freehand harness design
 

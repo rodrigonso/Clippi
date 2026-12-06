@@ -4,17 +4,6 @@ Clippi's original contributions are licensed under the root `LICENSE` (MIT).
 Upstream material retains its own copyright and license. These notices do not
 claim ownership of upstream projects or their contributors' work.
 
-## Source-derived material
-
-| Project | Material and scope | License notice |
-|---|---|---|
-| [pi](https://github.com/earendil-works/pi) | Behavioral reference for the independent C++ implementation, including reused prompt-visible strings and tool guidance. No JavaScript runtime or pi package is embedded. | [MIT, copyright 2025 Mario Zechner](licenses/pi/LICENSE) |
-
-The retained notice was checked against pi's
-[`LICENSE` at a74c5da](https://github.com/earendil-works/pi/blob/a74c5da112c29466f182a03108337a488c785d76/LICENSE).
-This identifies the license text, not a claim that all compatibility work
-targets that old source revision.
-
 ## Statically linked CLI dependencies
 
 | Component | Pin | License | Notice in runtime archives |
@@ -31,7 +20,6 @@ that runtime remains subject to the applicable Microsoft toolchain license.
 
 ## Distribution
 
-CLI archives and installed SDKs carry this file under `share/clippi`, the
-project license under `share/clippi/licenses/clippi`, and the retained pi
-notice under `share/clippi/licenses`. Only CLI distributions contain libcurl;
-the core SDK has none.
+CLI archives and installed SDKs carry this file under `share/clippi` and the
+project license under `share/clippi/licenses/clippi`. Only CLI distributions
+contain libcurl (`share/clippi/licenses/curl/COPYING`); the core SDK has none.

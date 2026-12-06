@@ -306,6 +306,4 @@ endif()
 foreach(component IN LISTS notice_components)
   install(FILES LICENSE DESTINATION share/clippi/licenses/clippi COMPONENT ${component})
   install(FILES THIRD_PARTY_NOTICES.md DESTINATION share/clippi COMPONENT ${component})
-  install(DIRECTORY licenses/ DESTINATION share/clippi/licenses COMPONENT ${component}
-    FILES_MATCHING PATTERN LICENSE)
 endforeach()
