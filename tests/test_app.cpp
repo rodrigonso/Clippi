@@ -201,7 +201,7 @@ Catalog MakeTestCatalog(Arena* arena) {
 const ProviderEntry* DefaultTestProvider(const Catalog* catalog) {
   const ProviderEntry* p = Catalog_FindProvider(catalog, SVL("openrouter"));
   if (p) return p;
-  FFI(!catalog || catalog->Providers.Count == 0);
+  FFI(!catalog || !catalog->Providers.Data || catalog->Providers.Count == 0);
   return &catalog->Providers.Data[0];
 }
 
@@ -353,7 +353,6 @@ void TestRuntimePermissionCommandEdges() {
 
   Catalog modelCatalog = MakeTestCatalog(&arena);
   const ProviderEntry* provider = DefaultTestProvider(&modelCatalog);
-  CHECK(provider != nullptr);
   Model model = {};
   CHECK(Catalog_ResolveModel(&modelCatalog, &arena, provider->Id, provider->DefaultModel,
                              nullptr, &model));
