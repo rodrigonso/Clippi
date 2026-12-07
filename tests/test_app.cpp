@@ -200,7 +200,9 @@ Catalog MakeTestCatalog(Arena* arena) {
 
 const ProviderEntry* DefaultTestProvider(const Catalog* catalog) {
   const ProviderEntry* p = Catalog_FindProvider(catalog, SVL("openrouter"));
-  return p ? p : (catalog->Providers.Count ? &catalog->Providers.Data[0] : nullptr);
+  if (p) return p;
+  FFI(!catalog || catalog->Providers.Count == 0);
+  return &catalog->Providers.Data[0];
 }
 
 bool NoRuntimeAuth(void*, Arena*, StrView, volatile i32*, ProviderAuth*) {
