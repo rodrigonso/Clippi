@@ -22,3 +22,18 @@ bool AuthStore_Write(Arena* arena, StrView path, StrView providerId, const Crede
 bool AuthStore_Delete(Arena* arena, StrView path, StrView providerId);
 bool AuthStore_WriteLocked(Arena* arena, const AuthStoreLock* held, StrView path,
                            StrView providerId, const Credential* cred);
+
+bool AuthStore_ReadKeychain(Arena* arena, StrView fallbackAuthPath, StrView name,
+                            StrView* outSecret);
+bool AuthStore_WriteKeychain(Arena* arena, StrView fallbackAuthPath, StrView name,
+                             StrView secret);
+bool AuthStore_DeleteKeychain(Arena* arena, StrView fallbackAuthPath, StrView name);
+
+bool AuthStore_ReadProvider(Arena* arena, StrView authPath, StrView providerId,
+                            Credential* out);
+bool AuthStore_WriteProvider(Arena* arena, StrView authPath, StrView providerId,
+                             const Credential* cred);
+bool AuthStore_WriteProviderLocked(Arena* arena, const AuthStoreLock* held,
+                                   StrView authPath, StrView providerId,
+                                   const Credential* cred);
+bool AuthStore_DeleteProvider(Arena* arena, StrView authPath, StrView providerId);

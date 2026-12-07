@@ -1,6 +1,5 @@
 #include "app/permission_reviewer.h"
 
-#include "app/model_cache.h"
 #include "base/thread.h"
 #include "json/json.h"
 #include "llm/retry.h"
@@ -160,9 +159,18 @@ bool Review(void* user, Arena* arena, const AgentPermissionReviewRequest* reques
 
 }
 
-StrView PermissionReviewer_ModelId(const ProviderSpec* spec, StrView configured) {
-  if (configured.Length && !PermissionReviewer_IsRetiredModel(configured)) return configured;
-  return spec ? spec->DefaultReviewerModel : StrView{};
+StrView PermissionReviewer_ModelId(const ProviderEntry* provider,
+                                   StrView configured) {
+  if (configured.Length && !PermissionReviewer_IsRetiredModel(configured))
+    return configured;
+  if (!provider) return StrView{};
+  if (StrView_EqCStr(provider->Id, "openrouter")) return SVL("openai/gpt-6-luna");
+  if (StrView_EqCStr(provider->Id, "openai") ||
+      StrView_EqCStr(provider->Id, "openai-codex"))
+    return SVL("gpt-6-luna");
+  if (StrView_EqCStr(provider->Id, "anthropic")) return SVL("claude-haiku-4-5");
+  if (StrView_EqCStr(provider->Id, "google")) return SVL("gemini-2.5-flash");
+  return provider->DefaultModel;
 }
 
 bool PermissionReviewer_IsRetiredModel(StrView model) {
@@ -180,19 +188,25 @@ AgentPermissionReviewer ModelPermissionReviewer_Make(
 }
 
 AgentPermissionReviewer PermissionReviewer_ForProvider(
-    Arena* arena, StrView agentDirectory, const ProviderSpec* spec, StrView configured,
-    Provider provider, void* authUser, AgentResolveAuthFn resolveAuth,
-    StrView* outModelId) {
-  StrView modelId = StrView_Dup(arena, PermissionReviewer_ModelId(spec, configured));
+    Arena* arena, const Catalog* catalog, const ProviderEntry* providerEntry,
+    StrView configured, Provider provider, void* authUser,
+    AgentResolveAuthFn resolveAuth, StrView* outModelId) {
+  StrView modelId =
+      StrView_Dup(arena, PermissionReviewer_ModelId(providerEntry, configured));
   if (outModelId) *outModelId = modelId;
   ModelPermissionReviewerConfig config = {};
   config.ProviderImpl = provider;
-  if (spec && modelId.Length) {
-    if (spec->CreateModel) {
-      config.ModelInfo = ModelCache_CreateModel(arena, agentDirectory, spec, modelId);
-    } else {
+  if (providerEntry && modelId.Length) {
+    const ProviderEntry* resolvedProv = nullptr;
+    if (!catalog ||
+        !Catalog_ResolveModel(catalog, arena, providerEntry->Id, modelId,
+                              &resolvedProv, &config.ModelInfo)) {
+      config.ModelInfo = {};
       config.ModelInfo.Id = modelId;
-      config.ModelInfo.Provider = spec->Id;
+      config.ModelInfo.Name = modelId;
+      config.ModelInfo.Provider = providerEntry->Id;
+      config.ModelInfo.BaseUrl = Catalog_ResolveBaseUrl(arena, providerEntry);
+      config.ModelInfo.Api = providerEntry->Api;
     }
   }
   config.AuthUser = authUser;

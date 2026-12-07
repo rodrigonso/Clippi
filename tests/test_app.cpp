@@ -25,11 +25,11 @@
 #include "app/event_pump.h"
 #include "app/permission_reviewer.h"
 #include "app/plain_select.h"
-#include "app/provider_registry.h"
 #include "app/runtime.h"
 #include "app/session_switch.h"
 #include "app/settings.h"
 #include "app/tui_bridge.h"
+#include "llm/catalog.h"
 #include "auth/store.h"
 #include "base/arena.h"
 #include "base/config_file.h"
@@ -171,11 +171,12 @@ void CaptureRuntimeError(void* user, StrView message) {
   capture->LastError = message;
 }
 
-Model TestChatModel(Arena* arena, const ProviderSpec* spec, StrView modelId) {
+Model TestChatModel(Arena* arena, const ProviderEntry* provider, StrView modelId) {
   Model model = {};
   model.Id = StrView_Dup(arena, modelId);
   model.Name = StrView_Dup(arena, modelId);
-  model.Provider = spec ? StrView_Dup(arena, spec->Id) : StrView{};
+  model.Provider = provider ? StrView_Dup(arena, provider->Id) : StrView{};
+  model.Api = provider ? provider->Api : WireApi::OpenAIResponses;
   return model;
 }
 
@@ -185,10 +186,21 @@ bool UnexpectedChatStream(void*, Arena*, const Model*, const LlmContext*,
   return false;
 }
 
-Provider TestChatProvider(Arena*, const ProviderSpec*) {
+Provider TestChatProvider(Arena*, const ProviderEntry*) {
   Provider provider = {};
   provider.Stream = UnexpectedChatStream;
   return provider;
+}
+
+Catalog MakeTestCatalog(Arena* arena) {
+  Catalog catalog = {};
+  Catalog_Init(&catalog, arena);
+  return catalog;
+}
+
+const ProviderEntry* DefaultTestProvider(const Catalog* catalog) {
+  const ProviderEntry* p = Catalog_FindProvider(catalog, SVL("openrouter"));
+  return p ? p : (catalog->Providers.Count ? &catalog->Providers.Data[0] : nullptr);
 }
 
 bool NoRuntimeAuth(void*, Arena*, StrView, volatile i32*, ProviderAuth*) {
@@ -264,14 +276,16 @@ void TestRuntimePersistSettings() {
   InteractiveRuntime_Init(&rt, &arena);
   CHECK(rt.Rounded);
 
-  rt.Spec = ProviderRegistry_At(0);
-  CHECK(rt.Spec != nullptr);
+  Catalog catalog = MakeTestCatalog(&arena);
+  rt.ModelCatalog = &catalog;
+  rt.ProviderInfo = DefaultTestProvider(&catalog);
+  CHECK(rt.ProviderInfo != nullptr);
   AgentHarness harness = {};
   rt.Harness = &harness;
-  rt.CurrentModel.Id = rt.Spec->DefaultModel;
+  rt.CurrentModel.Id = rt.ProviderInfo->DefaultModel;
   rt.SettingsPath = SV(path);
   rt.PermissionMode = AgentPermissionMode::Yolo;
-  rt.PermissionReviewerModels = ProviderModelChoice_Set(&arena, nullptr, rt.Spec->Id, SVL("openai/gpt-5-nano"));
+  rt.PermissionReviewerModels = ProviderModelChoice_Set(&arena, nullptr, rt.ProviderInfo->Id, SVL("openai/gpt-5-nano"));
   rt.YoloAcknowledged = true;
   rt.Rounded = false;
   CHECK(RuntimePersistSettings(&rt));
@@ -280,7 +294,7 @@ void TestRuntimePersistSettings() {
   CHECK(AppSettings_Load(&arena, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
   CHECK_ALL(!loaded.Rounded, loaded.PermissionMode == AgentPermissionMode::Yolo,
-            StrView_EqCStr(ProviderModelChoice_Find(&loaded.PermissionReviewerModels, rt.Spec->Id), "openai/gpt-5-nano"),
+            StrView_EqCStr(ProviderModelChoice_Find(&loaded.PermissionReviewerModels, rt.ProviderInfo->Id), "openai/gpt-5-nano"),
             loaded.YoloAcknowledged);
 
   rt.PermissionMode = AgentPermissionMode::Ask;
@@ -335,15 +349,18 @@ void TestRuntimePermissionCommandEdges() {
   CHECK(SessionResult_IsOk(
       sessions.Create(sessions.Ctx, &arena, &create, &log, &info)));
 
-  const ProviderSpec* spec = ProviderRegistry_At(0);
-  CHECK(spec != nullptr);
-  Model model = spec->CreateModel(&arena, spec, spec->DefaultModel);
+  Catalog modelCatalog = MakeTestCatalog(&arena);
+  const ProviderEntry* provider = DefaultTestProvider(&modelCatalog);
+  CHECK(provider != nullptr);
+  Model model = {};
+  CHECK(Catalog_ResolveModel(&modelCatalog, &arena, provider->Id, provider->DefaultModel,
+                             nullptr, &model));
   AgentHarnessConfig config = {};
   config.ModelInfo = model;
-  config.ProviderImpl = spec->CreateProvider(&arena, spec);
+  config.ProviderImpl = TestChatProvider(&arena, provider);
   config.PermissionMode = AgentPermissionMode::Auto;
   config.PermissionReviewer = PermissionReviewer_ForProvider(
-      &arena, {}, spec, {}, config.ProviderImpl, nullptr, nullptr,
+      &arena, &modelCatalog, provider, {}, config.ProviderImpl, nullptr, nullptr,
       &config.PermissionReviewerModel);
   config.WorkingDirectory = create.WorkingDirectory;
 
@@ -353,7 +370,8 @@ void TestRuntimePermissionCommandEdges() {
   InteractiveRuntime rt = {};
   InteractiveRuntime_Init(&rt, &arena);
   rt.SettingsPath = SV(path);
-  rt.Spec = spec;
+  rt.ModelCatalog = &modelCatalog;
+  rt.ProviderInfo = provider;
   rt.CurrentModel = model;
   rt.Harness = &harness;
   rt.Sessions = &sessions;
@@ -433,7 +451,7 @@ void TestRuntimePermissionCommandEdges() {
                 AgentHarness_PermissionGrantCount(&harness) == 1,
                 AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Auto);
       CHECK(AppSettings_Load(&arena, SV(path), &saved) == AppSettingsLoadResult::Success);
-      CHECK_ALL(StrView_Eq(ProviderModelChoice_Find(&saved.PermissionReviewerModels, spec->Id), test.Model),
+      CHECK_ALL(StrView_Eq(ProviderModelChoice_Find(&saved.PermissionReviewerModels, provider->Id), test.Model),
                 StrView_Eq(saved.Model, model.Id),
                 saved.PermissionMode == AgentPermissionMode::Auto);
     }
@@ -575,11 +593,11 @@ void TestRuntimeRefreshPermissionReviewer() {
                               {}, nullptr, harness.Config.PermissionReviewer);
   i32 revision = Atomic_LoadI32(&harness.Permissions.Revision);
 
-  ProviderSpec provider = {};
+  ProviderEntry provider = {};
   provider.Id = SVL("chat-provider");
-  provider.CreateModel = TestChatModel;
-  provider.DefaultReviewerModel = SVL("cheap-default");
-  rt.Spec = &provider;
+  provider.DefaultModel = SVL("cheap-default");
+  provider.Api = WireApi::OpenAIResponses;
+  rt.ProviderInfo = &provider;
   CHECK(RuntimeRefreshPermissionReviewer(&rt));
   CHECK_ALL(StrView_EqCStr(harness.Config.PermissionReviewerModel, "cheap-default"),
             harness.Config.PermissionReviewer.Review != nullptr,
@@ -598,7 +616,7 @@ void TestRuntimeRefreshPermissionReviewer() {
   CHECK(RuntimeRefreshPermissionReviewer(&rt));
   CHECK(StrView_EqCStr(harness.Config.PermissionReviewerModel, "cheap-default"));
 
-  provider.DefaultReviewerModel = {};
+  provider.DefaultModel = {};
   rt.PermissionReviewerModels = {};
   CHECK(!RuntimeRefreshPermissionReviewer(&rt));
   CHECK(!harness.Config.PermissionReviewerModel.Length);
@@ -614,18 +632,17 @@ void TestRuntimeReviewerFollowsProvider() {
   const char* path = "clippi_reviewer_provider_test/settings.json";
   remove(path);
 
-  ProviderSpec first = {};
+  Catalog catalog = MakeTestCatalog(&arena);
+  ProviderEntry first = {};
   first.Id = SVL("provider-one");
   first.Name = SVL("Provider One");
-  first.DefaultModel = SVL("chat-one");
-  first.CreateProvider = TestChatProvider;
-  first.CreateModel = TestChatModel;
-  first.DefaultReviewerModel = SVL("reviewer-one");
-  ProviderSpec second = first;
+  first.DefaultModel = SVL("reviewer-one");
+  first.Api = WireApi::OpenAIResponses;
+  first.BaseUrl = SVL("http://127.0.0.1:1/v1");
+  ProviderEntry second = first;
   second.Id = SVL("provider-two");
   second.Name = SVL("Provider Two");
-  second.DefaultModel = SVL("chat-two");
-  second.DefaultReviewerModel = SVL("reviewer-two");
+  second.DefaultModel = SVL("reviewer-two");
 
   MemoryRepository memory = {};
   MemoryRepository_Init(&memory);
@@ -638,13 +655,13 @@ void TestRuntimeReviewerFollowsProvider() {
   CHECK(SessionResult_IsOk(
       sessions.Create(sessions.Ctx, &arena, &create, &log, &info)));
 
-  Model firstModel = TestChatModel(&arena, &first, first.DefaultModel);
+  Model firstModel = TestChatModel(&arena, &first, SVL("chat-one"));
   AgentHarnessConfig config = {};
   config.ModelInfo = firstModel;
   config.ProviderImpl = TestChatProvider(&arena, &first);
   config.ResolveAuth = NoRuntimeAuth;
   config.PermissionReviewer = PermissionReviewer_ForProvider(
-      &arena, {}, &first, {}, config.ProviderImpl, nullptr, NoRuntimeAuth,
+      &arena, &catalog, &first, {}, config.ProviderImpl, nullptr, NoRuntimeAuth,
       &config.PermissionReviewerModel);
   config.WorkingDirectory = create.WorkingDirectory;
   AgentHarness harness = {};
@@ -652,7 +669,8 @@ void TestRuntimeReviewerFollowsProvider() {
 
   InteractiveRuntime rt = {};
   InteractiveRuntime_Init(&rt, &arena);
-  rt.Spec = &first;
+  rt.ModelCatalog = &catalog;
+  rt.ProviderInfo = &first;
   rt.CurrentModel = firstModel;
   rt.SettingsPath = SV(path);
   rt.Harness = &harness;
@@ -662,9 +680,9 @@ void TestRuntimeReviewerFollowsProvider() {
   AppCommandUx ux = {};
   CHECK(StrView_EqCStr(harness.Config.PermissionReviewerModel, "reviewer-one"));
   void* firstReviewer = harness.Config.PermissionReviewer.User;
-  Model secondModel = TestChatModel(&arena, &second, second.DefaultModel);
+  Model secondModel = TestChatModel(&arena, &second, SVL("chat-two"));
   CHECK(ActivateRuntimeSelection(&rt, &second, secondModel, {}, &ux));
-  CHECK_ALL(rt.Spec == &second,
+  CHECK_ALL(rt.ProviderInfo == &second,
             StrView_EqCStr(harness.Config.ModelInfo.Id, "chat-two"),
             StrView_EqCStr(harness.Config.PermissionReviewerModel, "reviewer-two"),
             harness.Config.PermissionReviewer.User != firstReviewer);
@@ -674,22 +692,23 @@ void TestRuntimeReviewerFollowsProvider() {
         AppSettingsLoadResult::Success);
   CHECK_ALL(StrView_Eq(loaded.Provider, second.Id), !loaded.PermissionReviewerModels.Count);
 
+  const ProviderEntry* defaultProvider = DefaultTestProvider(&catalog);
   SessionLog restoredLog = {};
   SessionInfo restoredInfo = {};
   CHECK(SessionResult_IsOk(sessions.Create(sessions.Ctx, &arena, &create,
                                            &restoredLog, &restoredInfo)));
-  restoredInfo.CurrentProvider = ProviderRegistry_At(0)->Id;
+  restoredInfo.CurrentProvider = defaultProvider->Id;
   restoredInfo.CurrentModel = SVL("restored-chat");
   CHECK(SessionResult_IsOk(
       RuntimeSwitchToLog(&rt, restoredLog, &restoredInfo, &ux)));
-  CHECK_ALL(rt.Spec == ProviderRegistry_At(0),
+  CHECK_ALL(rt.ProviderInfo == defaultProvider,
             StrView_EqCStr(harness.Config.ModelInfo.Id, "restored-chat"),
             StrView_Eq(harness.Config.PermissionReviewerModel,
-                       ProviderRegistry_At(0)->DefaultReviewerModel),
+                       PermissionReviewer_ModelId(defaultProvider, {})),
             harness.Config.PermissionReviewer.Review != nullptr);
 
   rt.PermissionReviewerModels =
-      ProviderModelChoice_Set(&arena, nullptr, rt.Spec->Id, SVL("pinned/reviewer"));
+      ProviderModelChoice_Set(&arena, nullptr, rt.ProviderInfo->Id, SVL("pinned/reviewer"));
   CHECK(RuntimeResetSession(&rt, &ux));
   CHECK(StrView_EqCStr(harness.Config.PermissionReviewerModel, "pinned/reviewer"));
   CHECK(ActivateRuntimeSelection(&rt, &second, secondModel, {}, &ux));
@@ -729,13 +748,14 @@ void TestRuntimeReviewerReload() {
   SessionInfo info = {};
   CHECK(SessionResult_IsOk(
       sessions.Create(sessions.Ctx, &arena, &create, &log, &info)));
-  const ProviderSpec* spec = ProviderRegistry_At(0);
-  Model chatModel = TestChatModel(&arena, spec, SVL("active-chat"));
+  Catalog catalog = MakeTestCatalog(&arena);
+  const ProviderEntry* provider = DefaultTestProvider(&catalog);
+  Model chatModel = TestChatModel(&arena, provider, SVL("active-chat"));
   AgentHarnessConfig config = {};
   config.ModelInfo = chatModel;
-  config.ProviderImpl = TestChatProvider(&arena, spec);
+  config.ProviderImpl = TestChatProvider(&arena, provider);
   config.PermissionReviewer = PermissionReviewer_ForProvider(
-      &arena, {}, spec, {}, config.ProviderImpl, nullptr, nullptr,
+      &arena, &catalog, provider, {}, config.ProviderImpl, nullptr, nullptr,
       &config.PermissionReviewerModel);
   config.WorkingDirectory = create.WorkingDirectory;
   AgentHarness harness = {};
@@ -744,7 +764,8 @@ void TestRuntimeReviewerReload() {
   InteractiveRuntime rt = {};
   InteractiveRuntime_Init(&rt, &arena);
   rt.SettingsPath = SV(path);
-  rt.Spec = spec;
+  rt.ModelCatalog = &catalog;
+  rt.ProviderInfo = provider;
   rt.CurrentModel = chatModel;
   rt.Harness = &harness;
   rt.WorkingDirectory = create.WorkingDirectory;
@@ -781,7 +802,8 @@ void TestRuntimeReviewerReload() {
           "\"permissionMode\":\"ask\",\"permissionReviewerModel\":\"jev-latest\"}")));
   RuntimeDispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
   CHECK_ALL(capture.Errors == 0, !RuntimeReviewerOverride(&rt).Length,
-            StrView_Eq(harness.Config.PermissionReviewerModel, spec->DefaultReviewerModel),
+            StrView_Eq(harness.Config.PermissionReviewerModel,
+                       PermissionReviewer_ModelId(provider, {})),
             Atomic_LoadI32(&harness.Permissions.Revision) > revision);
 
   AgentPermissionReviewer reviewer = harness.Config.PermissionReviewer;
@@ -803,7 +825,8 @@ void TestRuntimeReviewerReload() {
               StrView_Contains(capture.LastError, "Settings are malformed"),
               prompt.SystemPrompt.Data == previousPrompt.Data,
               harness.Config.PermissionReviewer.User == reviewer.User,
-              StrView_Eq(harness.Config.PermissionReviewerModel, spec->DefaultReviewerModel),
+              StrView_Eq(harness.Config.PermissionReviewerModel,
+                         PermissionReviewer_ModelId(provider, {})),
               AgentHarness_GetPermissionMode(&harness) == AgentPermissionMode::Ask,
               Atomic_LoadI32(&harness.Permissions.Revision) == revision);
   }
@@ -832,9 +855,12 @@ void TestRuntimeSelectionPrecedence() {
   rmdir(dir);
 #endif
 
-  RuntimeSelection defaults = LoadRuntimeSelection(&arena, SV(path), nullptr);
-  CHECK_ALL(defaults.Spec == ProviderRegistry_At(0),
-            StrView_Eq(defaults.ModelId, defaults.Spec->DefaultModel),
+  Catalog catalog = MakeTestCatalog(&arena);
+  const ProviderEntry* defaultProvider = DefaultTestProvider(&catalog);
+  RuntimeSelection defaults =
+      LoadRuntimeSelection(&arena, &catalog, SV(path), nullptr);
+  CHECK_ALL(defaults.ProviderInfo == defaultProvider,
+            StrView_Eq(defaults.ModelId, defaults.ProviderInfo->DefaultModel),
             defaults.Settings.PermissionMode == AgentPermissionMode::Auto,
             !defaults.Settings.PermissionReviewerModels.Count,
             !defaults.Settings.YoloAcknowledged);
@@ -845,7 +871,8 @@ void TestRuntimeSelectionPrecedence() {
           "\"permissionMode\":\"yolo\","
           "\"permissionReviewerModels\":{\"openrouter\":\"custom/reviewer\"},"
           "\"yoloAcknowledged\":true}")));
-  RuntimeSelection configured = LoadRuntimeSelection(&arena, SV(path), "override");
+  RuntimeSelection configured =
+      LoadRuntimeSelection(&arena, &catalog, SV(path), "override");
   CHECK_ALL(StrView_EqCStr(configured.ModelId, "override"),
             configured.Settings.PermissionMode == AgentPermissionMode::Yolo,
             StrView_EqCStr(ProviderModelChoice_Find(&configured.Settings.PermissionReviewerModels, SVL("openrouter")), "custom/reviewer"),
@@ -853,33 +880,42 @@ void TestRuntimeSelectionPrecedence() {
 
   bool unknownProvider = false;
   RuntimeSelection switched = LoadRuntimeSelection(
-      &arena, SV(path), nullptr, "openai", &unknownProvider);
-  CHECK_ALL(!unknownProvider, switched.Spec != nullptr,
-            StrView_EqCStr(switched.Spec->Id, "openai"),
-            StrView_Eq(switched.ModelId, switched.Spec->DefaultModel));
+      &arena, &catalog, SV(path), nullptr, "openai", &unknownProvider);
+  CHECK_ALL(!unknownProvider, switched.ProviderInfo != nullptr,
+            StrView_EqCStr(switched.ProviderInfo->Id, "openai"),
+            StrView_Eq(switched.ModelId, switched.ProviderInfo->DefaultModel));
 
   RuntimeSelection switchedModel = LoadRuntimeSelection(
-      &arena, SV(path), "gpt-custom", "openai", &unknownProvider);
-  CHECK_ALL(!unknownProvider, switchedModel.Spec != nullptr,
-            StrView_EqCStr(switchedModel.Spec->Id, "openai"),
+      &arena, &catalog, SV(path), "gpt-custom", "openai", &unknownProvider);
+  CHECK_ALL(!unknownProvider, switchedModel.ProviderInfo != nullptr,
+            StrView_EqCStr(switchedModel.ProviderInfo->Id, "openai"),
             StrView_EqCStr(switchedModel.ModelId, "gpt-custom"));
 
+  RuntimeSelection splitModel = LoadRuntimeSelection(
+      &arena, &catalog, SV(path), "anthropic/claude-sonnet-4-5", nullptr,
+      &unknownProvider);
+  CHECK_ALL(!unknownProvider, splitModel.ProviderInfo != nullptr,
+            StrView_EqCStr(splitModel.ProviderInfo->Id, "anthropic"),
+            StrView_EqCStr(splitModel.ModelId, "claude-sonnet-4-5"));
+
   RuntimeSelection badProvider = LoadRuntimeSelection(
-      &arena, SV(path), nullptr, "no-such-provider", &unknownProvider);
-  CHECK_ALL(unknownProvider, badProvider.Spec == nullptr);
+      &arena, &catalog, SV(path), nullptr, "no-such-provider", &unknownProvider);
+  CHECK_ALL(unknownProvider, badProvider.ProviderInfo == nullptr);
 
   CHECK(ConfigFile_WriteAtomic(
       &arena, SV(path),
       SVL("{\"provider\":\"openrouter\",\"model\":\"configured\","
           "\"permissionReviewerModel\":\"jev-1.12.0\"}")));
-  RuntimeSelection retired = LoadRuntimeSelection(&arena, SV(path), nullptr);
+  RuntimeSelection retired =
+      LoadRuntimeSelection(&arena, &catalog, SV(path), nullptr);
   CHECK_ALL(StrView_EqCStr(retired.ModelId, "configured"),
             !retired.Settings.PermissionReviewerModels.Count);
 
   CHECK(ConfigFile_WriteAtomic(&arena, SV(path), SVL("{bad")));
-  RuntimeSelection malformed = LoadRuntimeSelection(&arena, SV(path), nullptr);
-  CHECK_ALL(malformed.Spec == ProviderRegistry_At(0),
-            StrView_Eq(malformed.ModelId, malformed.Spec->DefaultModel),
+  RuntimeSelection malformed =
+      LoadRuntimeSelection(&arena, &catalog, SV(path), nullptr);
+  CHECK_ALL(malformed.ProviderInfo == defaultProvider,
+            StrView_Eq(malformed.ModelId, malformed.ProviderInfo->DefaultModel),
             malformed.Settings.PermissionMode == AgentPermissionMode::Auto,
             !malformed.Settings.PermissionReviewerModels.Count);
 
@@ -1529,13 +1565,16 @@ void TestSecretSettingsCommands() {
   SessionLog log = {};
   SessionInfo info = {};
   CHECK(SessionResult_IsOk(sessions.Create(sessions.Ctx, &arena, &create, &log, &info)));
-  const ProviderSpec* spec = ProviderRegistry_At(0);
-  Model model = spec->CreateModel(&arena, spec, spec->DefaultModel);
+  Catalog catalog = MakeTestCatalog(&arena);
+  const ProviderEntry* provider = DefaultTestProvider(&catalog);
+  Model model = {};
+  CHECK(Catalog_ResolveModel(&catalog, &arena, provider->Id, provider->DefaultModel,
+                             nullptr, &model));
   AgentHarnessConfig config = {};
   config.ModelInfo = model;
-  config.ProviderImpl = TestChatProvider(&arena, spec);
+  config.ProviderImpl = TestChatProvider(&arena, provider);
   config.PermissionReviewer = PermissionReviewer_ForProvider(
-      &arena, {}, spec, {}, config.ProviderImpl, nullptr, nullptr,
+      &arena, &catalog, provider, {}, config.ProviderImpl, nullptr, nullptr,
       &config.PermissionReviewerModel);
   AgentHarness harness = {};
   CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
@@ -1550,7 +1589,8 @@ void TestSecretSettingsCommands() {
   InteractiveRuntime_Init(&rt, &arena);
   rt.AuthPath = SV(authPath);
   rt.SettingsPath = SV(settingsPath);
-  rt.Spec = spec;
+  rt.ModelCatalog = &catalog;
+  rt.ProviderInfo = provider;
   rt.CurrentModel = model;
   rt.Harness = &harness;
   rt.Sessions = &sessions;
@@ -1605,7 +1645,7 @@ void TestSecretSettingsCommands() {
             StrView_EqCStr(harness.Config.PermissionReviewerModel, "custom/reviewer"));
   AppSettings saved = {};
   CHECK(AppSettings_Load(&fixture, SV(settingsPath), &saved) == AppSettingsLoadResult::Success);
-  CHECK(StrView_EqCStr(ProviderModelChoice_Find(&saved.PermissionReviewerModels, spec->Id), "custom/reviewer"));
+  CHECK(StrView_EqCStr(ProviderModelChoice_Find(&saved.PermissionReviewerModels, provider->Id), "custom/reviewer"));
   StrView settings = {};
   CHECK(ConfigFile_ReadAll(&fixture, SV(settingsPath), &settings) == ConfigFileReadResult::Success);
   CHECK(!StrView_Contains(settings, "synthetic-private-key"));
@@ -1773,7 +1813,8 @@ void TestCliOverridesAndPromptInput() {
   }
   remove(promptFile);
 
-  const ProviderSpec* openai = ProviderRegistry_Find(SVL("openai"));
+  Catalog catalog = MakeTestCatalog(&arena);
+  const ProviderEntry* openai = Catalog_FindProvider(&catalog, SVL("openai"));
   CHECK(openai != nullptr);
   if (openai) {
     StrView interactive = AuthGuidance(&arena, openai, true);

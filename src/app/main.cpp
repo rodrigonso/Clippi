@@ -14,12 +14,10 @@
 #include "app/freehand_context.h"
 #include "app/hook_extension.h"
 #include "app/memory.h"
-#include "app/model_cache.h"
 #include "app/permission_reviewer.h"
 #include "app/plain_select.h"
 #include "app/project_trust.h"
 #include "app/prompt_context.h"
-#include "app/provider_registry.h"
 #include "app/runtime.h"
 #include "app/session_switch.h"
 #include "app/settings.h"
@@ -94,15 +92,24 @@ struct UpdateCheckGuard {
   ~UpdateCheckGuard() { UpdateCheck_Stop(Check); }
 };
 
-static bool ResolveModelAndProfile(Arena* arena, StrView agentDirectory,
-                                   const ProviderSpec* spec, StrView modelId,
+static bool ResolveModelAndProfile(Arena* arena, const Catalog* catalog,
+                                   const ProviderEntry* provider,
+                                   StrView modelId,
                                    ModelRequestProfile basePreference,
                                    bool hasEffortOverride,
                                    ModelEffort effortOverride,
                                    bool warnUnsupported, Model* outModel,
                                    ModelRequestProfile* outPreference,
                                    ModelRequestProfile* outProfile) {
-  Model model = ModelCache_CreateModel(arena, agentDirectory, spec, modelId);
+  Model model = {};
+  const ProviderEntry* resolvedProv = provider;
+  if (!Catalog_ResolveModel(catalog, arena,
+                            provider ? provider->Id : StrView{}, modelId,
+                            &resolvedProv, &model)) {
+    fprintf(stderr, "error: could not resolve model '%.*s'\n",
+            (int)modelId.Length, modelId.Data);
+    return false;
+  }
   if (hasEffortOverride) basePreference.Effort = ModelEffort::None;
   bool unsupported = false;
   ModelRequestProfile preference = Model_NormalizeRequestPreference(
@@ -188,8 +195,8 @@ static void PrintHelp() {
       "  --logout PROV     Remove stored credentials for a provider\n"
       "  --version         Print the version and exit\n"
       "  --help            Show this help\n\n"
-      "Auth: run `/auth` inside the TUI to sign in to OpenRouter, OpenAI, or\n"
-      "ChatGPT, or set OPENROUTER_API_KEY / OPENAI_API_KEY.\n"
+      "Auth: run `/auth` inside the TUI to sign in, or set an API key env var\n"
+      "(e.g. OPENROUTER_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY).\n"
       "Interactive commands: /session, /name, /sessions, /resume, /tree,\n"
       "/checkout, /fork, /trust, /reload, /memory, /dream, /debug,\n"
       "/auth, /model, /permissions, /skill:<name>, /clear, /exit.\n");
@@ -209,8 +216,8 @@ static void RunPlainRepl(InteractiveRuntime* rt) {
   rt->EventPump = &pump;
   rt->EventSink = sink;
   printf("Clippi (%.*s / %.*s). Ctrl+C interrupts a turn, /exit quits.\n",
-           (int)rt->Spec->Name.Length, rt->Spec->Name.Data, (int)rt->CurrentModel.Id.Length,
-           rt->CurrentModel.Id.Data);
+           (int)rt->ProviderInfo->Name.Length, rt->ProviderInfo->Name.Data,
+           (int)rt->CurrentModel.Id.Length, rt->CurrentModel.Id.Data);
 
   char line[8192];
   AppCommandUx commandUx = {nullptr, PlainCommandNotice, PlainCommandError};
@@ -474,25 +481,28 @@ int main(int argc, char** argv) {
     return Dream_RunCommandLine(&arena, &dreamOptions);
   }
 
+  Catalog modelCatalog = {};
+  AppCatalog_Init(&modelCatalog, &arena, Fs_Parent(settingsPath), {});
+
   AppAuth appAuth = {};
   appAuth.Mem = &arena;
   appAuth.Path = authPath;
+  appAuth.ModelCatalog = &modelCatalog;
   bool unknownProvider = false;
   RuntimeSelection selected = LoadRuntimeSelection(
-      &arena, settingsPath, cli.ModelOverride, cli.ProviderOverride,
-      &unknownProvider);
+      &arena, &modelCatalog, settingsPath, cli.ModelOverride,
+      cli.ProviderOverride, &unknownProvider);
   if (unknownProvider) {
     fprintf(stderr, "error: unknown provider '%s' (available:",
             cli.ProviderOverride);
-    for (u32 i = 0; i < ProviderRegistry_Count(); i++) {
-      const ProviderSpec* spec = ProviderRegistry_At(i);
-      fprintf(stderr, "%s%.*s", i ? ", " : " ", (int)spec->Id.Length,
-              spec->Id.Data);
+    for (u32 i = 0; i < modelCatalog.Providers.Count; i++) {
+      const ProviderEntry* p = &modelCatalog.Providers.Data[i];
+      fprintf(stderr, "%s%.*s", i ? ", " : " ", (int)p->Id.Length, p->Id.Data);
     }
     fprintf(stderr, ")\n");
     return 1;
   }
-  if (!selected.Spec || !selected.Spec->CreateProvider || !selected.Spec->CreateModel) {
+  if (!selected.ProviderInfo) {
     fprintf(stderr, "error: no usable built-in provider is registered\n");
     return 1;
   }
@@ -570,7 +580,7 @@ int main(int argc, char** argv) {
   Model model = {};
   ModelRequestProfile preference = {};
   ModelRequestProfile profile = {};
-  if (!ResolveModelAndProfile(&arena, agentDirectory, selected.Spec,
+  if (!ResolveModelAndProfile(&arena, &modelCatalog, selected.ProviderInfo,
                               selected.ModelId, selected.Settings.Profile,
                               cli.HasEffortOverride, cli.EffortOverride, true,
                               &model, &preference, &profile)) {
@@ -662,7 +672,8 @@ int main(int argc, char** argv) {
   harnessConfig.ModelInfo = model;
   harnessConfig.Tools = tools;
   harnessConfig.ToolCount = toolCount;
-  harnessConfig.ProviderImpl = selected.Spec->CreateProvider(&arena, selected.Spec);
+  harnessConfig.ProviderImpl =
+      App_CreateProvider(&arena, selected.ProviderInfo, &model, &appAuth);
   harnessConfig.Stream.Profile = profile;
   harnessConfig.ToolExec = ToolExecution::Parallel;
   harnessConfig.Retry = selected.Settings.Retry;
@@ -676,10 +687,11 @@ int main(int argc, char** argv) {
   harnessConfig.AuthUser = &appAuth;
   harnessConfig.ResolveAuth = AppResolveAuth;
   harnessConfig.PermissionReviewer = PermissionReviewer_ForProvider(
-      &arena, agentDirectory, selected.Spec,
-      ProviderModelChoice_Find(&selected.Settings.PermissionReviewerModels, selected.Spec->Id),
-      harnessConfig.ProviderImpl, harnessConfig.AuthUser, harnessConfig.ResolveAuth,
-      &harnessConfig.PermissionReviewerModel);
+      &arena, &modelCatalog, selected.ProviderInfo,
+      ProviderModelChoice_Find(&selected.Settings.PermissionReviewerModels,
+                               selected.ProviderInfo->Id),
+      harnessConfig.ProviderImpl, harnessConfig.AuthUser,
+      harnessConfig.ResolveAuth, &harnessConfig.PermissionReviewerModel);
 
   SessionLog sessionLog = {};
   SessionInfo sessionInfo = {};
@@ -747,10 +759,10 @@ int main(int argc, char** argv) {
         AgentHarness_Summarize(&scratch, &harness, &state);
     if (SessionResult_IsOk(snapshot) && state.Provider.Length &&
         state.Model.Length) {
-      const ProviderSpec* restored =
-          cli.ProviderOverride ? selected.Spec
-                               : ProviderRegistry_Find(state.Provider);
-      if (!restored || !restored->CreateProvider || !restored->CreateModel) {
+      const ProviderEntry* restored =
+          cli.ProviderOverride ? selected.ProviderInfo
+                               : Catalog_FindProvider(&modelCatalog, state.Provider);
+      if (!restored) {
         fprintf(stderr, "error: session uses unavailable provider '%.*s'\n",
                 (int)state.Provider.Length, state.Provider.Data);
         return 1;
@@ -761,18 +773,19 @@ int main(int argc, char** argv) {
           cli.ModelOverride ? SV(cli.ModelOverride)
                             : (providerChanged ? restored->DefaultModel
                                                : state.Model);
-      selected.Spec = restored;
-      if (!ResolveModelAndProfile(&arena, agentDirectory, restored,
+      selected.ProviderInfo = restored;
+      if (!ResolveModelAndProfile(&arena, &modelCatalog, restored,
                                   restoredModelId, preference,
                                   cli.HasEffortOverride, cli.EffortOverride,
                                   false, &model, &preference, &profile)) {
         return 1;
       }
       harness.Config.ModelInfo = model;
-      harness.Config.ProviderImpl = restored->CreateProvider(&arena, restored);
+      harness.Config.ProviderImpl =
+          App_CreateProvider(&arena, restored, &model, &appAuth);
       harness.Config.Stream.Profile = profile;
       harness.Config.PermissionReviewer = PermissionReviewer_ForProvider(
-          &arena, agentDirectory, restored,
+          &arena, &modelCatalog, restored,
           ProviderModelChoice_Find(&selected.Settings.PermissionReviewerModels,
                                    restored->Id),
           harness.Config.ProviderImpl, harness.Config.AuthUser,
@@ -810,9 +823,11 @@ int main(int argc, char** argv) {
   InteractiveRuntime_Init(&runtime, &arena);
   runtime.AuthPath = authPath;
   runtime.SettingsPath = settingsPath;
-  runtime.Spec = selected.Spec;
+  runtime.ModelCatalog = &modelCatalog;
+  runtime.ProviderInfo = selected.ProviderInfo;
   runtime.CurrentModel = model;
   runtime.PreferredProfile = preference;
+  runtime.ProvidersJson = selected.Settings.ProvidersJson;
   runtime.PermissionMode = selected.Settings.PermissionMode;
   runtime.PersistedPermissionMode = persistedPermissionMode;
   runtime.PermissionReviewerModels = selected.Settings.PermissionReviewerModels;
@@ -881,7 +896,7 @@ int main(int argc, char** argv) {
     Atomic_StoreI32(&g_abort, 0);
     if (!ResolvePromptAuth(&harness, &g_abort)) {
       if (Atomic_LoadI32(&g_abort)) return 130;
-      StrView authGuidance = AuthGuidance(&arena, runtime.Spec, false);
+      StrView authGuidance = AuthGuidance(&arena, runtime.ProviderInfo, false);
       fprintf(stderr, "error: %.*s\n", (int)authGuidance.Length, authGuidance.Data);
       return 1;
     }

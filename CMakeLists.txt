@@ -114,6 +114,13 @@ add_library(clippi_core STATIC
   src/session/memory_repository.cpp
   src/session/jsonl_repository.cpp
   src/llm/retry.cpp
+  src/llm/sse.cpp
+  src/llm/catalog.cpp
+  src/llm/wire/wire.cpp
+  src/llm/wire/responses.cpp
+  src/llm/wire/completions.cpp
+  src/llm/wire/anthropic.cpp
+  src/llm/wire/gemini.cpp
   src/agent/harness.cpp
   src/agent/driver.cpp
   src/agent/hook_chain.cpp
@@ -139,7 +146,6 @@ if(CLIPPI_BUILD_CLI)
   include(cmake/curl.cmake)
   add_library(clippi_cli OBJECT
     src/net/http_curl.cpp
-    src/net/loopback.cpp
     src/term/term.cpp
     src/term/keys.cpp
     src/term/cell.cpp
@@ -161,12 +167,10 @@ if(CLIPPI_BUILD_CLI)
     src/tui/linemodel.cpp
     src/tui/toolview.cpp
     src/tui/tui.cpp
-    src/llm/responses_proto.cpp
-    src/llm/responses.cpp
+    src/llm/client.cpp
+    src/auth/secrets.cpp
     src/auth/store.cpp
     src/auth/resolve.cpp
-    src/auth/oauth.cpp
-    src/auth/openrouter_oauth.cpp
     src/auth/openai_codex_oauth.cpp
     src/tools/exec.cpp
     src/tools/tool_select.cpp
@@ -175,7 +179,6 @@ if(CLIPPI_BUILD_CLI)
     src/tools/persistent_shell.cpp
     src/tools/shell.cpp
     src/app/auth_flow.cpp
-    src/app/browser.cpp
     src/app/cli.cpp
     src/app/update.cpp
     src/app/command.cpp
@@ -192,13 +195,11 @@ if(CLIPPI_BUILD_CLI)
     src/app/hook_runner.cpp
     src/app/memory.cpp
     src/app/memory_commands.cpp
-    src/app/model_cache.cpp
     src/app/plain_select.cpp
     src/app/permission_reviewer.cpp
     src/app/project_trust.cpp
     src/app/prompt_context.cpp
     src/app/prompt_templates.cpp
-    src/app/provider_registry.cpp
     src/app/runtime.cpp
     src/app/session_switch.cpp
     src/app/settings.cpp
@@ -288,7 +289,10 @@ endif()
 install(TARGETS clippi_core ARCHIVE DESTINATION lib COMPONENT sdk)
 install(DIRECTORY src/base src/json src/crypto src/session src/agent
   DESTINATION include/clippi COMPONENT sdk FILES_MATCHING PATTERN "*.h")
-install(FILES src/llm/types.h src/llm/retry.h DESTINATION include/clippi/llm COMPONENT sdk)
+install(FILES src/llm/types.h src/llm/retry.h src/llm/sse.h src/llm/catalog.h
+  DESTINATION include/clippi/llm COMPONENT sdk)
+install(FILES src/llm/wire/wire.h
+  DESTINATION include/clippi/llm/wire COMPONENT sdk)
 install(FILES src/tools/fs.h src/tools/glob.h DESTINATION include/clippi/tools COMPONENT sdk)
 if(WIN32)
   set(linking "Link lib/$<TARGET_FILE_NAME:clippi_core>, psapi.lib and bcrypt.lib.\nCompile with /std:c++latest for MSVC's C++23 support.\nUse /MT for Release, RelWithDebInfo and MinSizeRel; /MDd for Debug.")

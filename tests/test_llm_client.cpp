@@ -1,0 +1,309 @@
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "auth/openai_codex_oauth.h"
+#include "auth/resolve.h"
+#include "auth/secrets.h"
+#include "auth/store.h"
+#include "base/arena.h"
+#include "base/str.h"
+#include "check.h"
+#include "llm/catalog.h"
+#include "llm/client.h"
+#include "tools/exec.h"
+
+namespace {
+
+void SetEnvVar(const char* name, const char* value) {
+#if defined(_WIN32)
+  _putenv_s(name, value ? value : "");
+#else
+  if (value)
+    setenv(name, value, 1);
+  else
+    unsetenv(name);
+#endif
+}
+
+struct FakeStreamState {
+  Arena* Mem;
+  u32 Calls;
+  i32 Statuses[4];
+  StrView Bodies[4];
+  StrView LastAuthHeader;
+  StrView LastCustomHeader;
+  bool SawRefreshedToken;
+};
+
+HttpResult FakeStream(void* user, Arena* arena, const HttpRequest* req,
+                      HttpStreamSink sink, volatile i32*) {
+  FakeStreamState* st = (FakeStreamState*)user;
+  u32 idx = st->Calls < 4 ? st->Calls : 3;
+  st->Calls++;
+
+  for (u32 i = 0; i < req->HeaderCount; i++) {
+    if (StrView_EqInsensitiveAscii(req->Headers[i].Name, SVL("Authorization"))) {
+      st->LastAuthHeader = StrView_Dup(st->Mem, req->Headers[i].Value);
+    }
+    if (StrView_EqInsensitiveAscii(req->Headers[i].Name, SVL("X-Custom-Hdr"))) {
+      st->LastCustomHeader = StrView_Dup(st->Mem, req->Headers[i].Value);
+    }
+  }
+
+  HttpResult res = {};
+  res.Status = st->Statuses[idx];
+  if (res.Status >= 200 && res.Status < 300) {
+    if (sink.OnData && st->Bodies[idx].Length)
+      sink.OnData(sink.User, st->Bodies[idx]);
+    res.BodyStarted = true;
+  } else {
+    res.Body = StrView_Dup(arena, st->Bodies[idx]);
+  }
+  return res;
+}
+
+bool FakeRefresh(void* user, Arena* arena, ProviderAuth* outAuth, StrView*) {
+  u32* refreshCalls = (u32*)user;
+  (*refreshCalls)++;
+  outAuth->Token = StrView_Dup(arena, SVL("sk-refreshed-token"));
+  return true;
+}
+
+HttpResponse FakeFetch(void*, Arena* arena, const HttpRequest*, volatile i32*) {
+  HttpResponse resp = {};
+  resp.Status = 200;
+  resp.Body = StrView_Dup(arena, SVL("{\"data\":[{\"id\":\"model-a\"},{\"id\":\"model-b\"}]}"));
+  return resp;
+}
+
+void TestClientStreamingAnd401Refresh() {
+  Arena a = ArenaCreate();
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+  const ProviderEntry* openai = Catalog_FindProvider(&catalog, SVL("openai"));
+  CHECK(openai != nullptr);
+
+  FakeStreamState st = {};
+  st.Mem = &a;
+  st.Statuses[0] = 401;
+  st.Bodies[0] = SVL("{\"error\":{\"message\":\"Expired token\"}}");
+  st.Statuses[1] = 200;
+  st.Bodies[1] = SVL(
+      "event: response.output_item.added\n"
+      "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\",\"id\":\"m1\"}}\n\n"
+      "event: response.output_text.delta\n"
+      "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Refreshed OK\"}\n\n"
+      "event: response.completed\n"
+      "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n");
+
+  HttpRetryDeps deps = {};
+  deps.Transport = FakeStream;
+  deps.TransportUser = &st;
+
+  ProviderHeader extraHdr = {SVL("X-Custom-Hdr"), SVL("val-42")};
+  u32 refreshCalls = 0;
+
+  LlmClient client = {};
+  LlmClient_Init(&client, openai, SVL("https://api.openai.com/v1"), {SVL("sk-stale"), {}});
+  client.ExtraHeaders = &extraHdr;
+  client.ExtraHeaderCount = 1;
+  client.Retry.MaxRetries = 0;
+  client.RetryDeps = &deps;
+  client.OnUnauthorized = {&refreshCalls, FakeRefresh};
+  client.FetchFn = FakeFetch;
+
+  Model model = {};
+  model.Id = SVL("gpt-5.4");
+  model.Provider = SVL("openai");
+  model.Api = WireApi::OpenAIResponses;
+
+  Message userMsg = Message_User(&a, SVL("hello"));
+  LlmContext ctx = {};
+  ctx.Messages = &userMsg;
+  ctx.MessageCount = 1;
+  StreamOptions opts = {};
+  opts.Auth = {SVL("sk-stale"), {}};
+  Message out = {};
+
+  CHECK(LlmClient_Stream(&client, &a, &model, &ctx, &opts, {}, &out));
+  CHECK_ALL(st.Calls == 2, refreshCalls == 1,
+            StrView_EqCStr(st.LastAuthHeader, "Bearer sk-refreshed-token"),
+            StrView_EqCStr(st.LastCustomHeader, "val-42"),
+            out.Wire == WireApi::OpenAIResponses,
+            out.Content.Count == 1,
+            StrView_EqCStr(out.Content.Data[0].Text, "Refreshed OK"));
+
+  st.Calls = 0;
+  st.Statuses[0] = 401;
+  st.Statuses[1] = 401;
+  refreshCalls = 0;
+  Message failOut = {};
+  CHECK(!LlmClient_Stream(&client, &a, &model, &ctx, &opts, {}, &failOut));
+  CHECK_ALL(st.Calls == 2, refreshCalls == 1, failOut.Stop == StopReason::Error);
+
+  ProviderModelList listed = LlmClient_ListModels(&a, &client, nullptr);
+  CHECK_ALL(listed.Status == ProviderModelListStatus::Success, listed.Count == 2);
+
+  ArenaRelease(&a);
+}
+
+void TestAuthPrecedenceAndKeychain() {
+  Arena a = ArenaCreate();
+  SecretRegistry_ClearForTest();
+
+  const char* authFile = "clippi_client_auth_test.json";
+  const char* keychainFile = "clippi_client_keychain_test.json";
+  remove(authFile);
+  remove(keychainFile);
+  SetEnvVar("CLIPPI_KEYCHAIN_FILE", keychainFile);
+
+  CHECK(AuthStore_WriteKeychain(&a, SV(authFile), SVL("test-svc"), SVL("kc-secret-value-999")));
+  StrView kcOut = {};
+  CHECK(AuthStore_ReadKeychain(&a, SV(authFile), SVL("test-svc"), &kcOut));
+  CHECK(StrView_EqCStr(kcOut, "kc-secret-value-999"));
+
+  ProviderEntry p = {};
+  p.Id = SVL("custom-p");
+  p.Api = WireApi::OpenAICompletions;
+  p.BaseUrl = SVL("https://api.example.com/v1");
+  p.AuthKind = ProviderAuthKind::ApiKey;
+  p.EnvVars[0] = SVL("CLIPPI_TEST_PREC_KEY");
+  p.EnvVarCount = 1;
+
+  Credential stored = {};
+  stored.ApiKey = SVL("stored-secret-123456");
+  CHECK(AuthStore_Write(&a, SV(authFile), p.Id, &stored));
+  AuthResolveResult r = Auth_ResolveProvider(&a, &p, SV(authFile), false, nullptr);
+  CHECK_ALL(r.Status == AuthResolveStatus::Success,
+            StrView_EqCStr(r.Auth.Token, "stored-secret-123456"));
+
+  SetEnvVar("CLIPPI_TEST_PREC_KEY", "env-secret-123456");
+  r = Auth_ResolveProvider(&a, &p, SV(authFile), false, nullptr);
+  CHECK_ALL(r.Status == AuthResolveStatus::Success,
+            StrView_EqCStr(r.Auth.Token, "env-secret-123456"),
+            SecretRegistry_IsScrubbedEnvName(SVL("CLIPPI_TEST_PREC_KEY")));
+
+  p.ApiKeyRef = {KeyRefKind::Keychain, SVL("test-svc")};
+  r = Auth_ResolveProvider(&a, &p, SV(authFile), false, nullptr);
+  CHECK_ALL(r.Status == AuthResolveStatus::Success,
+            StrView_EqCStr(r.Auth.Token, "kc-secret-value-999"));
+
+  ProviderEntry local = {};
+  local.Id = SVL("local-llm");
+  local.Api = WireApi::OpenAICompletions;
+  local.BaseUrl = SVL("http://127.0.0.1:11434/v1");
+  local.AuthKind = ProviderAuthKind::ApiKey;
+  r = Auth_ResolveProvider(&a, &local, SV(authFile), false, nullptr);
+  CHECK_ALL(r.Status == AuthResolveStatus::Success, r.Auth.Token.Length == 0);
+
+  CHECK(AuthStore_DeleteKeychain(&a, SV(authFile), SVL("test-svc")));
+  CHECK(!AuthStore_ReadKeychain(&a, SV(authFile), SVL("test-svc"), &kcOut));
+
+  StrView defaultPath = AuthStore_DefaultPath(&a);
+  Credential kcKey = {};
+  kcKey.ApiKey = SVL("sk-provider-kc-123");
+  CHECK(AuthStore_WriteProvider(&a, defaultPath, SVL("kc-prov"), &kcKey));
+  Credential readBack = {};
+  CHECK(AuthStore_ReadProvider(&a, defaultPath, SVL("kc-prov"), &readBack));
+  CHECK_ALL(readBack.Kind == CredentialKind::ApiKey,
+            StrView_EqCStr(readBack.ApiKey, "sk-provider-kc-123"));
+  CHECK(AuthStore_DeleteProvider(&a, defaultPath, SVL("kc-prov")));
+
+  Credential kcOAuth = {};
+  kcOAuth.Kind = CredentialKind::OAuth;
+  kcOAuth.AccessToken = SVL("acc-kc");
+  kcOAuth.RefreshToken = SVL("ref-kc");
+  kcOAuth.AccountId = SVL("acct-kc");
+  kcOAuth.ExpiresAtMs = 2000000000000ull;
+  CHECK(AuthStore_WriteProvider(&a, defaultPath, SVL("kc-oauth"), &kcOAuth));
+  CHECK(AuthStore_ReadProvider(&a, defaultPath, SVL("kc-oauth"), &readBack));
+  CHECK_ALL(readBack.Kind == CredentialKind::OAuth,
+            StrView_EqCStr(readBack.AccessToken, "acc-kc"),
+            StrView_EqCStr(readBack.RefreshToken, "ref-kc"),
+            StrView_EqCStr(readBack.AccountId, "acct-kc"),
+            readBack.ExpiresAtMs == 2000000000000ull);
+  CHECK(AuthStore_DeleteProvider(&a, defaultPath, SVL("kc-oauth")));
+
+  SetEnvVar("CLIPPI_TEST_PREC_KEY", nullptr);
+  SetEnvVar("CLIPPI_KEYCHAIN_FILE", nullptr);
+  remove(authFile);
+  remove(keychainFile);
+  SecretRegistry_ClearForTest();
+  ArenaRelease(&a);
+}
+
+void TestSecretsRedactionAndEnvScrub() {
+  Arena a = ArenaCreate();
+  SecretRegistry_ClearForTest();
+
+  SecretRegistry_RegisterValue(SVL("sk-super-secret-value-42"));
+  SecretRegistry_RegisterValue(SVL("tiny"));
+  StrView redacted = SecretRegistry_Redact(
+      &a, SVL("token=sk-super-secret-value-42 tiny ok sk-super-secret-value-42"));
+  CHECK_ALL(!StrView_Contains(redacted, "sk-super-secret-value-42"),
+            StrView_Contains(redacted, "[REDACTED]"),
+            StrView_Contains(redacted, "tiny ok"));
+
+  SetEnvVar("CLIPPI_SCRUB_TEST_SECRET", "top-secret-env-9999");
+  SecretRegistry_RegisterEnvName(SVL("CLIPPI_SCRUB_TEST_SECRET"));
+
+  StrView cmd =
+#if defined(_WIN32)
+      SVL("Write-Output \"val=$env:CLIPPI_SCRUB_TEST_SECRET\"");
+#else
+      SVL("echo \"val=$CLIPPI_SCRUB_TEST_SECRET\"");
+#endif
+  StrBuf execOut = StrBuf_Make(&a, 256);
+  ExecResult execRes = Exec_RunStreaming(
+      &a, cmd, 15000, nullptr,
+      [](void* user, StrView chunk) {
+        StrBuf_Append((StrBuf*)user, chunk);
+        return true;
+      },
+      &execOut);
+  StrView outView = StrBuf_View(&execOut);
+  CHECK_ALL(execRes.Spawned, execRes.ExitCode == 0,
+            !StrView_Contains(outView, "top-secret-env-9999"),
+            StrView_Contains(outView, "val="));
+
+  SetEnvVar("CLIPPI_SCRUB_TEST_SECRET", nullptr);
+  SecretRegistry_ClearForTest();
+  ArenaRelease(&a);
+}
+
+void TestCodexDeviceCodeParsers() {
+  Arena a = ArenaCreate();
+  OpenAICodexDeviceCode start = OpenAICodexOAuth_ParseDeviceCode(
+      &a, 200,
+      SVL("{\"device_auth_id\":\"da_123\",\"user_code\":\"ABCD-1234\",\"interval\":\"7\"}"),
+      {});
+  CHECK_ALL(start.Ok, StrView_EqCStr(start.DeviceAuthId, "da_123"),
+            StrView_EqCStr(start.UserCode, "ABCD-1234"),
+            start.IntervalSeconds == 7,
+            StrView_EqCStr(start.VerificationUrl, OPENAI_CODEX_OAUTH_DEVICE_VERIFY_URL));
+
+  OpenAICodexDevicePoll pending =
+      OpenAICodexOAuth_ParseDevicePoll(&a, 403, SVL("{}"), {});
+  CHECK(pending.Status == OpenAICodexDevicePollStatus::Pending);
+
+  OpenAICodexDevicePoll ready = OpenAICodexOAuth_ParseDevicePoll(
+      &a, 200,
+      SVL("{\"authorization_code\":\"ac_99\",\"code_verifier\":\"ver_88\"}"), {});
+  CHECK_ALL(ready.Status == OpenAICodexDevicePollStatus::Ready,
+            StrView_EqCStr(ready.AuthorizationCode, "ac_99"),
+            StrView_EqCStr(ready.CodeVerifier, "ver_88"));
+
+  OpenAICodexDevicePoll failed =
+      OpenAICodexOAuth_ParseDevicePoll(&a, 500, SVL("{\"error\":\"server_error\"}"), {});
+  CHECK(failed.Status == OpenAICodexDevicePollStatus::Failed);
+  ArenaRelease(&a);
+}
+
+}
+
+void TestLlmClient() {
+  TestClientStreamingAnd401Refresh();
+  TestAuthPrecedenceAndKeychain();
+  TestSecretsRedactionAndEnvScrub();
+  TestCodexDeviceCodeParsers();
+}

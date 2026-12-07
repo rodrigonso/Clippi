@@ -5,7 +5,6 @@
 
 #include "app/auth_flow.h"
 #include "app/event_pump.h"
-#include "app/model_cache.h"
 #include "app/permission_reviewer.h"
 #include "app/project_trust.h"
 #include "app/runtime.h"
@@ -766,19 +765,29 @@ int Dream_RunCommandLine(Arena* arena, const DreamCommandLine* options) {
     fprintf(stderr, "error: could not locate the memory wiki\n");
     return 1;
   }
-  RuntimeSelection selected =
-      LoadRuntimeSelection(arena, options->SettingsPath, options->ModelOverride);
+  Catalog catalog = {};
+  AppCatalog_Init(&catalog, arena, options->AgentDirectory, {});
+  RuntimeSelection selected = LoadRuntimeSelection(
+      arena, &catalog, options->SettingsPath, options->ModelOverride);
   if (!selected.Settings.Memory) {
     fprintf(stderr, "error: memory is turned off in settings; run /memory on first\n");
     return 1;
   }
-  if (!selected.Spec || !selected.Spec->CreateModel || !selected.Spec->CreateProvider) {
+  if (!selected.ProviderInfo) {
     fprintf(stderr, "error: no usable built-in provider is registered\n");
     return 1;
   }
-  StrView modelId = options->ModelOverride        ? SV(options->ModelOverride)
-                    : selected.Settings.DreamModel.Length ? selected.Settings.DreamModel
-                                                  : selected.ModelId;
+  StrView modelRef = options->ModelOverride               ? SV(options->ModelOverride)
+                     : selected.Settings.DreamModel.Length ? selected.Settings.DreamModel
+                                                           : selected.ModelId;
+  const ProviderEntry* dreamProvider = selected.ProviderInfo;
+  Model dreamModel = {};
+  if (!Catalog_ResolveModel(&catalog, arena, selected.ProviderInfo->Id, modelRef,
+                            &dreamProvider, &dreamModel)) {
+    fprintf(stderr, "error: could not resolve dream model '%.*s'\n",
+            (int)modelRef.Length, modelRef.Data);
+    return 1;
+  }
   StrView promptSource = {};
   StrView prompt = Dream_ExpandPrompt(
       arena, DreamPromptTemplate(arena, options, &location, selected.Settings.DefaultTrust, &promptSource),
@@ -787,6 +796,7 @@ int Dream_RunCommandLine(Arena* arena, const DreamCommandLine* options) {
   AppAuth auth = {};
   auth.Mem = arena;
   auth.Path = options->AuthPath;
+  auth.ModelCatalog = &catalog;
   JsonlRepository jsonl = {};
   JsonlRepository_Init(&jsonl, options->DataRoot);
   SessionRepository sessions = JsonlRepository_AsRepository(&jsonl);
@@ -795,15 +805,14 @@ int Dream_RunCommandLine(Arena* arena, const DreamCommandLine* options) {
   run.Location = location;
   run.Sources = &sessions;
   run.Sessions = &sessions;
-  run.ModelInfo = ModelCache_CreateModel(arena, options->AgentDirectory,
-                                         selected.Spec, modelId);
+  run.ModelInfo = dreamModel;
   run.Profile = Model_ResolveRequestPreference(&run.ModelInfo, selected.Settings.Profile);
-  run.ProviderImpl = selected.Spec->CreateProvider(arena, selected.Spec);
+  run.ProviderImpl = App_CreateProvider(arena, dreamProvider, &dreamModel, &auth);
   run.AuthUser = &auth;
   run.ResolveAuth = AppResolveAuth;
   run.Reviewer = PermissionReviewer_ForProvider(
-      arena, options->AgentDirectory, selected.Spec,
-      ProviderModelChoice_Find(&selected.Settings.PermissionReviewerModels, selected.Spec->Id),
+      arena, &catalog, dreamProvider,
+      ProviderModelChoice_Find(&selected.Settings.PermissionReviewerModels, dreamProvider->Id),
       run.ProviderImpl, run.AuthUser, run.ResolveAuth, &run.ReviewerModel);
   run.Retry = selected.Settings.Retry;
   run.TurnLimit = selected.Settings.TurnLimit;
@@ -813,7 +822,7 @@ int Dream_RunCommandLine(Arena* arena, const DreamCommandLine* options) {
 
   printf("Dreaming over %.*s (prompt: %.*s, model: %.*s)\n",
          (int)location.Repository.Length, location.Repository.Data,
-         (int)promptSource.Length, promptSource.Data, (int)modelId.Length, modelId.Data);
+         (int)promptSource.Length, promptSource.Data, (int)dreamModel.Id.Length, dreamModel.Id.Data);
   Http_GlobalInit();
   DreamResult result = {};
   Dream_Execute(arena, &run, &result);

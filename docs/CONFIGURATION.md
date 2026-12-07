@@ -36,9 +36,9 @@ encrypted reasoning replay):
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | `gpt-6.1-sol` |
 | `openai-codex` | `https://chatgpt.com/backend-api` | sign-in only, `OPENAI_CODEX_BASE_URL` | `gpt-6.1-sol` |
 
-Run `/auth` for OAuth PKCE / API keys (or set `OPENROUTER_API_KEY` /
-`OPENAI_API_KEY`), `/model` to select from the live catalog, and
-`--logout <provider>` to clear stored credentials.
+Run `/auth` for API keys or ChatGPT device-code sign-in (or set
+`OPENROUTER_API_KEY` / `OPENAI_API_KEY`), `/model` to select from the live
+catalog, and `--logout <provider>` to clear stored credentials.
 
 ## Retries and turn limit
 

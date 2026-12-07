@@ -6,10 +6,10 @@
 #include "app/extensions.h"
 #include "app/project_trust.h"
 #include "app/prompt_context.h"
-#include "app/provider_registry.h"
 #include "app/settings.h"
 #include "auth/resolve.h"
 #include "base/str.h"
+#include "llm/catalog.h"
 #include "session/jsonl_repository.h"
 #include "session/repository.h"
 #include "tools/tools.h"
@@ -22,6 +22,7 @@ struct FreehandContextExtension;
 struct AppAuth {
   Arena* Mem;
   StrView Path;
+  const Catalog* ModelCatalog;
   AuthTokenCache Cache;
 };
 
@@ -40,7 +41,8 @@ struct InteractiveRuntime {
   Arena CommandMem;
   StrView AuthPath;
   StrView SettingsPath;
-  const ProviderSpec* Spec;
+  Catalog* ModelCatalog;
+  const ProviderEntry* ProviderInfo;
   Model CurrentModel;
   ModelRequestProfile PreferredProfile;
   AgentHarness* Harness;
@@ -75,6 +77,7 @@ struct InteractiveRuntime {
   MemoryExtension* Memory;
   bool MemoryEnabled = true;
   StrView DreamModel;
+  StrView ProvidersJson;
   bool HasCacheIdleMinutes = false;
   u32 CacheIdleMinutes = 0;
   u64 SessionGeneration = 0;
@@ -82,14 +85,23 @@ struct InteractiveRuntime {
 
 StrView RuntimeMemoryStore(const InteractiveRuntime* rt, bool enabled);
 
+inline u32 Provider_DefaultCacheIdleMinutes(const ProviderEntry* provider) {
+  if (!provider) return 0;
+  if (provider->Api == WireApi::AnthropicMessages) return 5;
+  if (provider->Api == WireApi::OpenAIResponses) return 10;
+  return 0;
+}
+
 inline u32 RuntimeCacheIdleMinutes(const InteractiveRuntime* rt) {
   if (rt->HasCacheIdleMinutes) return rt->CacheIdleMinutes;
-  return rt->Spec ? rt->Spec->PromptCacheIdleMinutes : 0;
+  return Provider_DefaultCacheIdleMinutes(rt->ProviderInfo);
 }
 
 inline StrView RuntimeReviewerOverride(const InteractiveRuntime* rt) {
-  return rt->Spec ? ProviderModelChoice_Find(&rt->PermissionReviewerModels, rt->Spec->Id)
-                  : StrView{};
+  return rt->ProviderInfo
+             ? ProviderModelChoice_Find(&rt->PermissionReviewerModels,
+                                        rt->ProviderInfo->Id)
+             : StrView{};
 }
 
 bool RuntimeRebuildPrompt(InteractiveRuntime* rt, StrBuf* error);

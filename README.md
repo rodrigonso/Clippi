@@ -30,8 +30,12 @@ session peaks at **16.7 MB RSS** (**3.2 MB** private memory).
 - **OS shell sandboxing** — Seatbelt (`sandbox-exec`) on macOS, restricted
   tokens + hardened Job Objects on Windows, Landlock + `no_new_privs` on Linux
   (`--permission-mode yolo` bypasses).
-- **Providers** — OpenRouter, OpenAI, and ChatGPT via OpenAI's Responses API,
-  with encrypted reasoning replay and full-fidelity `reasoning_effort`.
+- **Multi-provider, four wire protocols** — OpenAI, Anthropic, Google Gemini,
+  OpenRouter, ChatGPT (device-code OAuth), Ollama, LM Studio,
+  Groq, xAI, DeepSeek, Mistral, Together, Fireworks, DeepInfra, Cerebras,
+  Perplexity, `models.dev` catalog sync (`clippi models sync`), and custom
+  providers in `settings.json`, with OS keychain storage, secret scrubbing, and
+  cross-wire safe thinking replay.
 - **Durable sessions** — branchable JSONL logs with resume and fork.
 - **Full-screen TUI & headless JSON mode** — plus `AGENTS.md`, Agent Skills,
   prompt templates, lifecycle hooks, and plain-Markdown per-repo memory (`/dream`).

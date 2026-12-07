@@ -37,6 +37,7 @@ struct AppSettings {
   u32 CacheIdleMinutes = 0;
   Array<StrView> Skills;
   Array<StrView> PromptTemplates;
+  StrView ProvidersJson;
 };
 
 enum class AppSettingsLoadResult : u8 {

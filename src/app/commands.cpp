@@ -418,13 +418,13 @@ static AppCommandHandlerResult HandlePermissionModel(
     if (rt->Harness->Running)
       return {AppCommandHandlerStatus::Failed,
               SVL("The permission reviewer model can only be changed while the agent is idle.")};
-    if (!rt->Spec)
+    if (!rt->ProviderInfo)
       return {AppCommandHandlerStatus::Failed,
               SVL("No provider is active, so there is no reviewer model to change.")};
 
     Array<ProviderModelChoice> previous = rt->PermissionReviewerModels;
     rt->PermissionReviewerModels = ProviderModelChoice_Set(
-        rt->Mem, &previous, rt->Spec->Id, useDefault ? StrView{} : arguments);
+        rt->Mem, &previous, rt->ProviderInfo->Id, useDefault ? StrView{} : arguments);
     if (!RuntimePersistSettings(rt)) {
       rt->PermissionReviewerModels = previous;
       StrBuf message = StrBuf_Make(&rt->CommandMem, rt->SettingsPath.Length + 128);

@@ -2,39 +2,54 @@
 
 #include "app/runtime.h"
 #include "app/settings.h"
+#include "llm/catalog.h"
 
 struct RuntimeSelection {
-  const ProviderSpec* Spec;
+  const ProviderEntry* ProviderInfo;
   StrView ModelId;
   AppSettings Settings;
 };
 
 void AppAuth_Invalidate(AppAuth* auth);
 
-bool AppResolveAuth(void* user, Arena* arena, StrView provider, volatile i32* abort,
-                    ProviderAuth* out);
+Provider App_CreateProvider(Arena* arena, const ProviderEntry* provider,
+                            const Model* model, AppAuth* auth);
+
+bool AppResolveAuth(void* user, Arena* arena, StrView provider,
+                    volatile i32* abort, ProviderAuth* out);
 
 bool ResolvePromptAuth(AgentHarness* harness, volatile i32* abort);
 
-StrView AuthGuidance(Arena* arena, const ProviderSpec* spec, bool interactive);
+StrView AuthGuidance(Arena* arena, const ProviderEntry* provider,
+                     bool interactive);
 
-RuntimeSelection LoadRuntimeSelection(Arena* arena, StrView settingsPath,
+void AppCatalog_Init(Catalog* catalog, Arena* arena, StrView dataRoot,
+                     StrView providersJson);
+
+RuntimeSelection LoadRuntimeSelection(Arena* arena, Catalog* catalog,
+                                      StrView settingsPath,
                                       const char* modelOverride,
                                       const char* providerOverride = nullptr,
                                       bool* unknownProvider = nullptr);
 
-bool RuntimeCheckAuth(InteractiveRuntime* rt, const AppCommandUx* ux, bool asError);
+bool RuntimeCheckAuth(InteractiveRuntime* rt, const AppCommandUx* ux,
+                      bool asError);
 
-AppCommandHandlerResult RuntimeEnterApiKey(
-    InteractiveRuntime* rt, StrView credentialId, StrView title,
-    StrView category, const AppCommandUx* ux);
+AppCommandHandlerResult RuntimeEnterApiKey(InteractiveRuntime* rt,
+                                           StrView credentialId, StrView title,
+                                           StrView category,
+                                           const AppCommandUx* ux);
 
-bool ActivateRuntimeSelection(InteractiveRuntime* rt, const ProviderSpec* spec,
-                              const Model& model, ModelRequestProfile preference,
-                              const AppCommandUx* ux, bool* persisted = nullptr);
+bool ActivateRuntimeSelection(InteractiveRuntime* rt,
+                              const ProviderEntry* providerInfo,
+                              const Model& model,
+                              ModelRequestProfile preference,
+                              const AppCommandUx* ux,
+                              bool* persisted = nullptr);
 StrView SelectionMessage(InteractiveRuntime* rt, const char* prefix);
 
 AppCommandHandlerResult HandleModelCommand(void* user, const AppCommandUx* ux);
 AppCommandHandlerResult HandleAuthCommand(void* user, const AppCommandUx* ux);
 
-int RunCommandLineLogout(Arena* arena, StrView authPath, const char* providerId);
+int RunCommandLineLogout(Arena* arena, StrView authPath,
+                         const char* providerId);

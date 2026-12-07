@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "auth/secrets.h"
 #include "base/thread.h"
 #include "crypto/random.h"
 
@@ -149,6 +150,12 @@ static wchar_t* Exec_ShellEnvironment(Arena* arena, bool sandboxed = false) {
     int order = CSTR_LESS_THAN;
     int sandboxOrder = CSTR_LESS_THAN;
     if (equals) {
+      StrView envName = {};
+      if (Win32_Utf8(arena, entry, (u32)(equals - entry), &envName) &&
+          SecretRegistry_IsScrubbedEnvName(envName)) {
+        entry += length;
+        continue;
+      }
       order = CompareStringOrdinal(entry, (int)(equals - entry), kEntry,
                                    nameLength, TRUE);
       sandboxOrder = CompareStringOrdinal(entry, (int)(equals - entry),
@@ -1264,6 +1271,9 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   }
 #endif
 
+  const char* scrubEnv[96];
+  u32 scrubEnvCount = SecretRegistry_CopyScrubbedEnvNames(arena, scrubEnv, 96);
+
   pid_t pid = fork();
   if (pid < 0) {
     close(fds[0]);
@@ -1273,6 +1283,7 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   }
   if (pid == 0) {
     setpgid(0, 0);
+    for (u32 i = 0; i < scrubEnvCount; i++) unsetenv(scrubEnv[i]);
     int nullFd = open("/dev/null", O_RDONLY);
     if (nullFd >= 0) {
       dup2(nullFd, STDIN_FILENO);
@@ -1574,6 +1585,9 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
     return nullptr;
   }
 
+  const char* scrubEnv[96];
+  u32 scrubEnvCount = SecretRegistry_CopyScrubbedEnvNames(&mem, scrubEnv, 96);
+
   pid_t pid = fork();
   if (pid < 0) {
     close(inPipe[0]);
@@ -1586,6 +1600,7 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
   }
   if (pid == 0) {
     setpgid(0, 0);
+    for (u32 i = 0; i < scrubEnvCount; i++) unsetenv(scrubEnv[i]);
     dup2(inPipe[0], STDIN_FILENO);
     dup2(outPipe[1], STDOUT_FILENO);
     dup2(outPipe[1], STDERR_FILENO);

@@ -100,14 +100,19 @@ Landlock + `no_new_privs` on Linux; and hardened Job Objects (`UI_RESTRICTIONS`
 + `ACTIVE_PROCESS` + `KILL_ON_JOB_CLOSE`) with `CreateRestrictedToken` on
 Windows (`--permission-mode yolo` bypasses the sandbox).
 
-The provider layer speaks OpenAI's Responses API (`src/llm/responses*`). A
-provider is a row in `src/app/provider_registry.cpp` pairing a `ProviderSpec`
-with a `ResponsesEndpoint`; adding a compatible vendor means adding a row, not
-writing wire code. A backend whose Responses surface differs (ChatGPT's Codex
-backend) gets a `ResponsesDialect` in the endpoint rather than a separate
-client. Thinking blocks *are* replayed, as opaque encrypted reasoning items
-carried in `Content::Signature`, and `reasoning_effort` is passed through at
-full fidelity rather than clamped.
+The provider layer separates wire protocols from provider definitions. Four
+stateless wire adapters (`src/llm/wire/`) — `openai-responses` (including
+ChatGPT Codex dialect), `openai-completions`, `anthropic-messages`, and
+`google-gemini` — live in `clippi_core` with no network dependencies and share
+a single transport (`src/llm/client.{h,cpp}`). Provider and model metadata come
+from a 3-layer `Catalog` (`src/llm/catalog.{h,cpp}`): built-in providers
+(OpenRouter, OpenAI, ChatGPT/Codex, Anthropic, Google, Ollama, LM Studio,
+Groq, xAI, DeepSeek, Mistral, Together, Fireworks, DeepInfra, Cerebras,
+Perplexity), an optional `models.dev` catalog cache
+(`~/.clippi/catalog/models.dev.json`), and custom `"providers"` in
+`settings.json`. Thinking signatures (`Content::Signature`) are replayed only
+when the assistant message's wire, provider, and model match the active request,
+and `reasoning_effort` is passed through at full fidelity.
 
 ## Sessions and files on disk
 
@@ -119,9 +124,17 @@ full fidelity rather than clamped.
   `.clippi/hooks.json` per project. All config writes go through
   `ConfigFile_WriteAtomic`, which writes a sibling temp file and removes it on
   every failure path -- use it instead of writing config in place.
-- Model catalogs: `~/.clippi/models/<provider>.json` caches the last
-  successful live listing. Create models through `ModelCache_CreateModel`, not
-  `spec->CreateModel`, so they carry the cached context window and effort tiers.
+- Model & provider catalogs: `~/.clippi/catalog/models.dev.json` caches the
+  `models.dev` snapshot (`clippi models sync`), and
+  `~/.clippi/models/<provider>.json` caches live `/models` listings. Resolve
+  models through `Catalog_ResolveModel` so they inherit provider defaults,
+  context windows, and effort tiers.
+- Auth & secrets: `src/auth/resolve.{h,cpp}` resolves credentials in order:
+  provider `apiKey` ref (`{"env": ...}` / `{"keychain": ...}`) → env vars →
+  OS keychain (falling back to `~/.clippi/auth.json` on headless machines) →
+  keyless local providers. ChatGPT uses device-code OAuth (`src/auth/openai_codex_oauth.{h,cpp}`).
+  Active secrets are registered in `SecretRegistry` (`src/auth/secrets.{h,cpp}`)
+  so tool output redacts them and shell child processes scrub secret env vars.
 - Cross-session memory: `~/.clippi/memory/<repo-key>/` with plain Markdown files
   under `pages/` (`INDEX.md` capped at 4 KB is inlined into `<memory path="...">`
   at session start), `journal.jsonl`, and `.dream/`, keyed by the git common

@@ -5,7 +5,6 @@
 
 #include "app/auth_flow.h"
 #include "app/event_pump.h"
-#include "app/model_cache.h"
 #include "app/permission_reviewer.h"
 #include "app/plain_select.h"
 #include "base/sysinfo.h"
@@ -227,32 +226,31 @@ SessionResult RuntimeSwitchToLog(InteractiveRuntime* rt,
     }
     config.SystemPrompt = nextPrompt.SystemPrompt;
   }
-  const ProviderSpec* targetSpec = rt->Spec;
+  const ProviderEntry* targetProvider = rt->ProviderInfo;
   Model targetModel = rt->CurrentModel;
   ModelRequestProfile targetProfile = config.Stream.Profile;
   if (targetInfo->CurrentProvider.Length && targetInfo->CurrentModel.Length) {
-    {
-      targetSpec = ProviderRegistry_Find(targetInfo->CurrentProvider);
-      if (!targetSpec || !targetSpec->CreateModel ||
-          !targetSpec->CreateProvider) {
-        SessionLog_Close(&target);
-        PromptContext_Release(&nextPrompt);
-        ArenaRelease(&scratch);
-        return SessionResult_Error(
-            SessionStatus::InvalidState,
-            SVL("the target session uses an unavailable provider"));
-      }
-      targetModel = ModelCache_CreateModel(rt->Mem, rt->AgentDirectory,
-                                           targetSpec, targetInfo->CurrentModel);
-      targetProfile = Model_ResolveRequestPreference(
-          &targetModel, rt->PreferredProfile);
-      config.ModelInfo = targetModel;
-      config.ProviderImpl = targetSpec->CreateProvider(rt->Mem, targetSpec);
-      config.Stream.Auth = {};
-      config.Stream.Profile = targetProfile;
+    if (!rt->ModelCatalog ||
+        !Catalog_ResolveModel(rt->ModelCatalog, rt->Mem,
+                              targetInfo->CurrentProvider,
+                              targetInfo->CurrentModel, &targetProvider,
+                              &targetModel)) {
+      SessionLog_Close(&target);
+      PromptContext_Release(&nextPrompt);
+      ArenaRelease(&scratch);
+      return SessionResult_Error(
+          SessionStatus::InvalidState,
+          SVL("the target session uses an unavailable provider"));
     }
+    targetProfile = Model_ResolveRequestPreference(
+        &targetModel, rt->PreferredProfile);
+    config.ModelInfo = targetModel;
+    config.ProviderImpl =
+        App_CreateProvider(rt->Mem, targetProvider, &targetModel, rt->Auth);
+    config.Stream.Auth = {};
+    config.Stream.Profile = targetProfile;
   }
-  if (!targetSpec || !targetSpec->CreateModel) {
+  if (!targetProvider) {
     SessionLog_Close(&target);
     PromptContext_Release(&nextPrompt);
     ArenaRelease(&scratch);
@@ -264,8 +262,8 @@ SessionResult RuntimeSwitchToLog(InteractiveRuntime* rt,
       StrView_Dup(rt->Mem, targetInfo->WorkingDirectory);
   config.PermissionMode = AgentHarness_GetPermissionMode(rt->Harness);
   config.PermissionReviewer = PermissionReviewer_ForProvider(
-      rt->Mem, rt->AgentDirectory, targetSpec,
-      ProviderModelChoice_Find(&rt->PermissionReviewerModels, targetSpec->Id),
+      rt->Mem, rt->ModelCatalog, targetProvider,
+      ProviderModelChoice_Find(&rt->PermissionReviewerModels, targetProvider->Id),
       config.ProviderImpl, config.AuthUser, config.ResolveAuth,
       &config.PermissionReviewerModel);
   if (!config.PermissionReviewerModel.Length) {
@@ -345,7 +343,7 @@ SessionResult RuntimeSwitchToLog(InteractiveRuntime* rt,
                      SVL("failed to watch the selected session and restore the previous session"));
   }
 
-  rt->Spec = targetSpec;
+  rt->ProviderInfo = targetProvider;
   rt->CurrentModel = targetModel;
   if (switchingProject) {
     PromptContext previousPrompt = *rt->Prompt;

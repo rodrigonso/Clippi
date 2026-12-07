@@ -322,12 +322,12 @@ bool RuntimeRebuildPrompt(InteractiveRuntime* rt, StrBuf* error) {
 }
 
 bool RuntimePersistSettings(InteractiveRuntime* rt) {
-  if (!rt || !rt->Harness || !rt->Spec || !rt->CurrentModel.Id.Length)
+  if (!rt || !rt->Harness || !rt->ProviderInfo || !rt->CurrentModel.Id.Length)
     return false;
 
   Arena scratch = ArenaCreate((usize)8 << 20);
   AppSettings settings = {};
-  settings.Provider = rt->Spec->Id;
+  settings.Provider = rt->ProviderInfo->Id;
   settings.Model = rt->CurrentModel.Id;
   settings.DefaultTrust = rt->DefaultTrust;
   settings.Profile = rt->PreferredProfile;
@@ -343,6 +343,7 @@ bool RuntimePersistSettings(InteractiveRuntime* rt) {
   settings.DreamModel = rt->DreamModel;
   settings.HasCacheIdleMinutes = rt->HasCacheIdleMinutes;
   settings.CacheIdleMinutes = rt->CacheIdleMinutes;
+  settings.ProvidersJson = rt->ProvidersJson;
   if (rt->Prompt) {
     settings.Skills = rt->Prompt->SettingsSkillPaths;
     settings.PromptTemplates = rt->Prompt->SettingsPromptTemplatePaths;
@@ -353,10 +354,10 @@ bool RuntimePersistSettings(InteractiveRuntime* rt) {
 }
 
 bool RuntimeRefreshPermissionReviewer(InteractiveRuntime* rt) {
-  if (!rt || !rt->Mem || !rt->Harness || !rt->Spec) return false;
+  if (!rt || !rt->Mem || !rt->Harness || !rt->ProviderInfo) return false;
   StrView modelId = {};
   rt->Harness->Config.PermissionReviewer = PermissionReviewer_ForProvider(
-      rt->Mem, rt->AgentDirectory, rt->Spec, RuntimeReviewerOverride(rt),
+      rt->Mem, rt->ModelCatalog, rt->ProviderInfo, RuntimeReviewerOverride(rt),
       rt->Harness->Config.ProviderImpl, rt->Harness->Config.AuthUser,
       rt->Harness->Config.ResolveAuth, &modelId);
   rt->Harness->Config.PermissionReviewerModel = modelId;

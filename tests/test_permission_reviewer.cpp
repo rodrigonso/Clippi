@@ -94,18 +94,25 @@ AgentPermissionReviewRequest Request() {
 }
 
 void TestModelSelection() {
-  const ProviderSpec* openrouter = ProviderRegistry_Find(SVL("openrouter"));
-  const ProviderSpec* chatgpt = ProviderRegistry_Find(SVL("openai-codex"));
+  Arena a = ArenaCreate();
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+  const ProviderEntry* openrouter = Catalog_FindProvider(&catalog, SVL("openrouter"));
+  const ProviderEntry* chatgpt = Catalog_FindProvider(&catalog, SVL("openai-codex"));
   CHECK(openrouter && chatgpt);
-  if (!openrouter || !chatgpt) return;
-  CHECK_ALL(StrView_Eq(PermissionReviewer_ModelId(openrouter, {}), openrouter->DefaultReviewerModel),
-            openrouter->DefaultReviewerModel.Length > 0,
-            chatgpt->DefaultReviewerModel.Length > 0,
+  if (!openrouter || !chatgpt) {
+    ArenaRelease(&a);
+    return;
+  }
+  StrView orDefault = PermissionReviewer_ModelId(openrouter, {});
+  StrView codexDefault = PermissionReviewer_ModelId(chatgpt, {});
+  CHECK_ALL(StrView_EqCStr(orDefault, "openai/gpt-6-luna"),
+            StrView_EqCStr(codexDefault, "gpt-6-luna"),
             StrView_EqCStr(PermissionReviewer_ModelId(chatgpt, SVL("my-model")), "my-model"),
-            StrView_Eq(PermissionReviewer_ModelId(chatgpt, SVL("jev-latest")),
-                       chatgpt->DefaultReviewerModel),
+            StrView_Eq(PermissionReviewer_ModelId(chatgpt, SVL("jev-latest")), codexDefault),
             PermissionReviewer_IsRetiredModel(SVL("jev-1.13.0")),
             !PermissionReviewer_IsRetiredModel(SVL("openai/gpt-6-luna")));
+  ArenaRelease(&a);
 }
 
 void TestDecisions(Arena* a) {
