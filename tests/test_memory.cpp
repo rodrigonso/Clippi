@@ -3,9 +3,15 @@
 #include <string.h>
 
 #include "agent/harness.h"
+#include "app/commands.h"
 #include "app/dream.h"
+#include "app/extensions.h"
+#include "app/freehand_context.h"
 #include "app/memory.h"
+#include "app/permission_reviewer.h"
 #include "app/prompt_context.h"
+#include "app/provider_registry.h"
+#include "app/runtime.h"
 #include "app/wiki.h"
 #include "base/config_file.h"
 #include "base/file_io.h"
@@ -538,6 +544,183 @@ void TestDreamWatchState() {
       Dream_WatchState(false, &earlier, 0, late) == DreamWatchState::Finished);
 }
 
+void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
+  StrView savedCwd = Sys_CurrentDir(a);
+  StrView work = Fs_Join(a, root, SVL("thread-repo"));
+  StrView store = Fs_Join(a, root, SVL("thread-memory"));
+  StrView dataRoot = Fs_Join(a, root, SVL("thread-sessions"));
+  StrView agentDir = Fs_Join(a, root, SVL("thread-agent"));
+  CHECK(Fs_MkdirP(a, work));
+  CHECK(Fs_MkdirP(a, agentDir));
+  StrView workReal = Fs_RealPath(a, work);
+
+  JsonlRepository jsonl = {};
+  JsonlRepository_Init(&jsonl, dataRoot);
+  SessionRepository sessions = JsonlRepository_AsRepository(&jsonl);
+
+  StrView projectKey = SessionProjectKey(a, workReal);
+  SessionCreateOptions create = {};
+  create.ProjectKey = projectKey;
+  create.WorkingDirectory = workReal;
+  SessionLog log = {};
+  SessionInfo info = {};
+  CHECK(SessionResult_IsOk(sessions.Create(sessions.Ctx, a, &create, &log, &info)));
+
+  const ProviderSpec* spec = ProviderRegistry_At(0);
+  CHECK(spec != nullptr);
+  Model model = spec->CreateModel(a, spec, spec->DefaultModel);
+
+  ScriptStep firstThreadSteps[1] = {};
+  firstThreadSteps[0].Text = SVL("Noted the build command.");
+  firstThreadSteps[0].Stop = StopReason::Stop;
+  ScriptProvider firstThreadScript = {firstThreadSteps, 1, 0};
+
+  Tool tools[] = {ShellTool()};
+  PromptContextOptions promptOptions = {};
+  promptOptions.WorkingDirectory = workReal;
+  promptOptions.AgentDirectory = agentDir;
+  promptOptions.Tools = tools;
+  promptOptions.ToolCount = 1;
+  promptOptions.NoContextFiles = true;
+  promptOptions.NoSkills = true;
+  promptOptions.NoPromptTemplates = true;
+  promptOptions.ProjectTrusted = true;
+  promptOptions.MemoryStore = store;
+
+  PromptContext prompt = {};
+  StrBuf promptError = StrBuf_Make(a, 160);
+  CHECK(PromptContext_Build(&promptOptions, &prompt, &promptError));
+  CHECK_ALL(StrView_Contains(prompt.SystemPrompt, "(currently empty)"),
+            prompt.MemoryPageCount == 0);
+
+  AgentHarnessConfig config = {};
+  config.SystemPrompt = prompt.SystemPrompt;
+  config.ModelInfo = model;
+  config.Tools = tools;
+  config.ToolCount = 1;
+  config.ProviderImpl = ScriptProvider_Make(&firstThreadScript);
+  config.WorkingDirectory = workReal;
+  config.PermissionReviewer = PermissionReviewer_ForProvider(
+      a, agentDir, spec, {}, config.ProviderImpl, nullptr, nullptr,
+      &config.PermissionReviewerModel);
+  AgentHarness harness = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
+
+  InteractiveRuntime rt = {};
+  InteractiveRuntime_Init(&rt, a);
+  rt.Spec = spec;
+  rt.CurrentModel = model;
+  rt.Harness = &harness;
+  rt.Sessions = &sessions;
+  rt.JsonlSessions = &jsonl;
+  rt.ProjectKey = projectKey;
+  rt.WorkingDirectory = workReal;
+  rt.AgentDirectory = agentDir;
+  rt.SettingsPath = Fs_Join(a, agentDir, SVL("settings.json"));
+  rt.ProjectTrusted = true;
+  rt.TrustOverride = ProjectTrustOverride::Trusted;
+  rt.Prompt = &prompt;
+  RuntimeSetPromptOptions(&rt, &promptOptions);
+
+  AppExtensions extensions = {};
+  MemoryExtension memory = {};
+  MemoryExtension_Init(&memory, &harness, store, true);
+  AppExtension memExt = MemoryExtension_Make(&memory);
+  AppExtensions_Add(&extensions, &memExt);
+  rt.Memory = &memory;
+  rt.MemoryEnabled = true;
+
+  FreehandContextExtension freehand = {};
+  FreehandContext_Init(&freehand);
+  AppExtension freehandExt = FreehandContext_Make(&freehand);
+  AppExtensions_Add(&extensions, &freehandExt);
+  rt.FreehandContext = &freehand;
+
+  harness.Config.Hooks = AppExtensions_Hooks(&extensions);
+  rt.Extensions = &extensions;
+  RuntimeAnnounceSession(&rt, info.ProjectKey, info.SessionId);
+
+  StrView firstContextPath = StrView_Dup(a, Fs_ToPosix(a, freehand.ContextPath));
+  CHECK_ALL(firstContextPath.Length > 0,
+            rt.PromptOptions.ContextPath.Length == 0,
+            StrView_Contains(harness.Config.SystemPrompt, "(currently empty)"),
+            StrView_Contains(harness.Config.SystemPrompt, StrView_DupCStr(a, firstContextPath)));
+
+  CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("Remember to use tools/build.ps1"))));
+
+#if defined(_WIN32)
+  ScriptToolCall dreamCalls[] = {
+      {SVL("shell"), SVL("d1"),
+       SVL("{\"command\":\"Set-Content -NoNewline -Path pages/INDEX.md -Value "
+           "\\\"# Project Memory`n- build.md: build commands`n\\\"; "
+           "Set-Content -NoNewline -Path pages/build.md -Value "
+           "\\\"Use tools/build.ps1.`n\\\"\"}")}};
+#else
+  ScriptToolCall dreamCalls[] = {
+      {SVL("shell"), SVL("d1"),
+       SVL("{\"command\":\"printf '%s\\n' '# Project Memory' '- build.md: build commands' > pages/INDEX.md && "
+           "printf '%s\\n' 'Use tools/build.ps1.' > pages/build.md\"}")}};
+#endif
+  ScriptStep dreamSteps[2] = {};
+  dreamSteps[0].Tools = dreamCalls;
+  dreamSteps[0].ToolCount = 1;
+  dreamSteps[1].Text = SVL("Wrote INDEX.md and build.md.");
+  dreamSteps[1].Stop = StopReason::Stop;
+  ScriptProvider dreamScript = {dreamSteps, 2, 0};
+
+  WikiLocation location = {};
+  CHECK(Wiki_Locate(a, store, workReal, &location));
+  DreamRun dreamRun = {};
+  dreamRun.Location = location;
+  dreamRun.Sources = &sessions;
+  dreamRun.Sessions = &sessions;
+  dreamRun.ProviderImpl = ScriptProvider_Make(&dreamScript);
+  dreamRun.ModelInfo = model;
+  dreamRun.SystemPrompt = SVL("dream");
+  dreamRun.NowMs = NowMillis();
+
+  DreamResult dreamResult = {};
+  Dream_Execute(a, &dreamRun, &dreamResult);
+  CHECK_ALL(dreamResult.Outcome == DreamOutcome::Dreamed,
+            dreamResult.PagesChanged == 2,
+            Fs_Exists(Fs_Join(a, location.Pages, SVL("INDEX.md"))),
+            Fs_Exists(Fs_Join(a, location.Pages, SVL("build.md"))));
+
+  AppCommandUx ux = {};
+  CHECK(RuntimeResetSession(&rt, &ux));
+  StrView secondContextPath = StrView_Dup(a, Fs_ToPosix(a, freehand.ContextPath));
+  CHECK_ALL(secondContextPath.Length > 0,
+            !StrView_Eq(firstContextPath, secondContextPath),
+            rt.PromptOptions.ContextPath.Length == 0,
+            prompt.MemoryPageCount == 2,
+            !StrView_Contains(harness.Config.SystemPrompt, "(currently empty)"),
+            StrView_Contains(harness.Config.SystemPrompt, "- build.md: build commands"),
+            StrView_Contains(harness.Config.SystemPrompt, StrView_DupCStr(a, secondContextPath)),
+            !StrView_Contains(harness.Config.SystemPrompt, StrView_DupCStr(a, firstContextPath)));
+
+  PromptContextOptions restartedOptions = promptOptions;
+  restartedOptions.ContextPath = freehand.ContextPath;
+  PromptContext restarted = {};
+  StrBuf restartedError = StrBuf_Make(a, 160);
+  CHECK(PromptContext_Build(&restartedOptions, &restarted, &restartedError));
+  CHECK_ALL(StrView_Eq(prompt.MemoryBlock, restarted.MemoryBlock),
+            StrView_Eq(prompt.SystemPrompt, restarted.SystemPrompt));
+  PromptContext_Release(&restarted);
+
+  AppCommandHandlers handlers = RuntimeCommandHandlers(&rt);
+  RuntimeDispatchCommand(&rt, SVL("/reload"), &handlers, &ux);
+  CHECK_ALL(rt.PromptOptions.ContextPath.Length == 0,
+            StrView_Contains(harness.Config.SystemPrompt, "- build.md: build commands"),
+            StrView_Contains(harness.Config.SystemPrompt, StrView_DupCStr(a, secondContextPath)));
+
+  AppExtensions_Shutdown(&extensions);
+  CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
+  PromptContext_Release(&prompt);
+  InteractiveRuntime_Release(&rt);
+  JsonlRepository_Destroy(&jsonl);
+  if (savedCwd.Length) Sys_SetCurrentDir(savedCwd);
+}
+
 }
 
 void TestMemory() {
@@ -551,6 +734,7 @@ void TestMemory() {
   TestDreamExecute(&arena, root);
   TestDreamMessagesFromLiveLog(&arena, root);
   TestDreamWatchState();
+  TestSessionSwitchRefreshesMemoryAfterDream(&arena, root);
   CHECK(Fs_RemoveTree(&arena, root));
   CHECK(!Fs_Exists(root));
   ArenaRelease(&arena);

@@ -7,6 +7,7 @@
 
 #include "app/auth_flow.h"
 #include "app/event_pump.h"
+#include "app/freehand_context.h"
 #include "app/memory.h"
 #include "app/plain_select.h"
 #include "app/permission_reviewer.h"
@@ -715,6 +716,7 @@ static AppCommandHandlerResult HandleReloadCommand(
   options.SettingsPromptTemplatePaths = settings.PromptTemplates.Data;
   options.SettingsPromptTemplatePathCount = settings.PromptTemplates.Count;
   options.MemoryStore = RuntimeMemoryStore(rt, memory);
+  if (rt->FreehandContext) options.ContextPath = rt->FreehandContext->ContextPath;
   StrBuf error = StrBuf_Make(&scratch, 160);
   if (!PromptContext_Build(&options, &next, &error)) {
     AppCommandHandlerResult result =

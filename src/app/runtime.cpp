@@ -80,23 +80,24 @@ AppExtension ShellDirectoryExtension_Make(ShellDirectoryExtension* state,
 
 void RuntimeAnnounceSession(InteractiveRuntime* rt, StrView projectKey,
                             DurableId sessionId) {
-  if (rt) rt->SessionGeneration++;
-  if (!rt || !rt->Extensions) return;
+  if (!rt) return;
+  rt->SessionGeneration++;
   Arena scratch = ArenaCreate((usize)1 << 20);
-  AppSessionContext session = {};
-  session.ProjectKey = projectKey;
-  session.WorkingDirectory = rt->WorkingDirectory;
-  session.Interactive = rt->Interactive;
-  if (rt->JsonlSessions) {
-    session.SessionId = DurableId_View(&sessionId);
-    session.TranscriptPath = JsonlRepository_SessionPath(
-        &scratch, rt->JsonlSessions, projectKey, sessionId);
-    session.ArtifactDirectory = JsonlRepository_SessionDir(
-        &scratch, rt->JsonlSessions, projectKey, sessionId);
+  if (rt->Extensions) {
+    AppSessionContext session = {};
+    session.ProjectKey = projectKey;
+    session.WorkingDirectory = rt->WorkingDirectory;
+    session.Interactive = rt->Interactive;
+    if (rt->JsonlSessions) {
+      session.SessionId = DurableId_View(&sessionId);
+      session.TranscriptPath = JsonlRepository_SessionPath(
+          &scratch, rt->JsonlSessions, projectKey, sessionId);
+      session.ArtifactDirectory = JsonlRepository_SessionDir(
+          &scratch, rt->JsonlSessions, projectKey, sessionId);
+    }
+    AppExtensions_SessionChanged(rt->Extensions, &session);
   }
-  AppExtensions_SessionChanged(rt->Extensions, &session);
-  if (rt->FreehandContext &&
-      !StrView_Eq(rt->PromptOptions.ContextPath, rt->FreehandContext->ContextPath)) {
+  if (rt->Prompt && rt->Harness) {
     StrBuf promptError = StrBuf_Make(&scratch, 160);
     RuntimeRebuildPrompt(rt, &promptError);
   }
@@ -289,6 +290,7 @@ void RuntimeSetPromptOptions(InteractiveRuntime* rt,
                              const PromptContextOptions* options) {
   FFI(!rt || !options);
   rt->PromptOptions = *options;
+  rt->PromptOptions.ContextPath = {};
   if (!rt->Prompt) return;
   rt->PromptOptions.SettingsSkillPaths =
       rt->Prompt->SettingsSkillPaths.Data;
