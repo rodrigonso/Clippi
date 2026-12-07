@@ -6,6 +6,7 @@
 #include "base/config_file.h"
 #include "base/sysinfo.h"
 #include "json/json.h"
+#include "llm/catalog.h"
 
 namespace {
 
@@ -84,8 +85,39 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
   if (!Json_IsObject(root)) return AppSettingsLoadResult::Malformed;
   JsonValue* provider = Json_Get(root, "provider");
   JsonValue* model = Json_Get(root, "model");
-  if (!Json_IsString(provider) || !Json_IsString(model) || provider->Str.Length == 0 || model->Str.Length == 0) {
+  if (!Json_IsString(model) || model->Str.Length == 0)
     return AppSettingsLoadResult::Malformed;
+  StrView providerStr = {};
+  if (provider) {
+    if (!Json_IsString(provider) || provider->Str.Length == 0)
+      return AppSettingsLoadResult::Malformed;
+    providerStr = provider->Str;
+  } else {
+    bool hasSlash = false;
+    for (u32 i = 0; i < model->Str.Length; i++) {
+      if (model->Str.Data[i] == '/') {
+        hasSlash = true;
+        break;
+      }
+    }
+    if (!hasSlash) return AppSettingsLoadResult::Malformed;
+  }
+
+  StrView providersJson = {};
+  JsonValue* providersValue = Json_Get(root, "providers");
+  if (providersValue) {
+    if (!Json_IsObject(providersValue)) return AppSettingsLoadResult::Malformed;
+    Arena checkArena = ArenaCreate((usize)1 << 20);
+    Catalog checkCatalog = {};
+    Catalog_Init(&checkCatalog, &checkArena);
+    StrBuf err = StrBuf_Make(&checkArena, 128);
+    bool providersOk =
+        Catalog_LoadSettingsProviders(&checkCatalog, providersValue, &err);
+    ArenaRelease(&checkArena);
+    if (!providersOk) return AppSettingsLoadResult::Malformed;
+    StrBuf serialized = StrBuf_Make(a, 256);
+    Json_WriteValue(&serialized, providersValue);
+    providersJson = StrBuf_View(&serialized);
   }
   DefaultProjectTrust defaultTrust = DefaultProjectTrust::Ask;
   JsonValue* trust = Json_Get(root, "defaultProjectTrust");
@@ -226,7 +258,7 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
     yoloAcknowledged = yoloAcknowledgedValue->Bool;
   }
 
-  out->Provider = provider->Str;
+  out->Provider = providerStr;
   out->Model = model->Str;
   out->DefaultTrust = defaultTrust;
   out->Profile = profile;
@@ -242,6 +274,7 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
   out->CacheIdleMinutes = cacheIdleMinutes;
   out->Skills = skills;
   out->PromptTemplates = promptTemplates;
+  out->ProvidersJson = providersJson;
   return AppSettingsLoadResult::Success;
 }
 
@@ -256,9 +289,13 @@ bool AppSettings_Save(Arena* a, StrView path, const AppSettings* settings) {
   StrBuf content = StrBuf_Make(
       a, settings->Provider.Length + settings->Model.Length + trust.Length +
              effort.Length + 192);
-  StrBuf_AppendCStr(&content, "{\"provider\":");
-  Json_WriteString(&content, settings->Provider);
-  StrBuf_AppendCStr(&content, ",\"model\":");
+  StrBuf_AppendChar(&content, '{');
+  if (settings->Provider.Length) {
+    StrBuf_AppendCStr(&content, "\"provider\":");
+    Json_WriteString(&content, settings->Provider);
+    StrBuf_AppendChar(&content, ',');
+  }
+  StrBuf_AppendCStr(&content, "\"model\":");
   Json_WriteString(&content, settings->Model);
   StrBuf_AppendCStr(&content, ",\"defaultProjectTrust\":");
   Json_WriteString(&content, trust);
@@ -318,6 +355,10 @@ bool AppSettings_Save(Arena* a, StrView path, const AppSettings* settings) {
   }
   WriteStringArray(&content, "skills", &settings->Skills);
   WriteStringArray(&content, "promptTemplates", &settings->PromptTemplates);
+  if (settings->ProvidersJson.Length) {
+    StrBuf_AppendCStr(&content, ",\"providers\":");
+    StrBuf_Append(&content, settings->ProvidersJson);
+  }
   StrBuf_AppendChar(&content, '}');
   return ConfigFile_WriteAtomic(a, path, StrBuf_View(&content));
 }

@@ -1,9 +1,16 @@
 #include "auth/store.h"
 
+#include <stdlib.h>
+
 #if defined(_WIN32)
 #include <windows.h>
 #include <aclapi.h>
+#include <wincred.h>
 #include "base/win32_utf8.h"
+#else
+#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 #include "base/array.h"
@@ -284,5 +291,323 @@ bool AuthStore_Delete(Arena* a, StrView path, StrView providerId) {
     ok = WriteEntries(a, path, &kept);
   }
   AuthStore_Unlock(&lock);
+  return ok;
+}
+
+namespace {
+
+StrView KeychainFallbackKey(Arena* arena, StrView name) {
+  StrBuf key = StrBuf_Make(arena, name.Length + 12);
+  StrBuf_AppendCStr(&key, "keychain:");
+  StrBuf_Append(&key, name);
+  return StrBuf_View(&key);
+}
+
+StrView KeychainFileOverride(Arena* arena) {
+  const char* env = getenv("CLIPPI_KEYCHAIN_FILE");
+  if (!env || !*env) return {};
+  return StrView_Dup(arena, SV(env));
+}
+
+#if defined(_WIN32)
+wchar_t* KeychainTargetWide(Arena* arena, StrView name) {
+  StrBuf target = StrBuf_Make(arena, name.Length + 16);
+  StrBuf_AppendCStr(&target, "clippi:");
+  StrBuf_Append(&target, name);
+  StrView view = StrBuf_View(&target);
+  int needed = MultiByteToWideChar(CP_UTF8, 0, view.Data, (int)view.Length, nullptr, 0);
+  if (needed <= 0) return nullptr;
+  wchar_t* wide = ArenaPushArray(arena, wchar_t, (u32)needed + 1);
+  if (MultiByteToWideChar(CP_UTF8, 0, view.Data, (int)view.Length, wide, needed) != needed)
+    return nullptr;
+  wide[needed] = 0;
+  return wide;
+}
+#endif
+
+#if defined(__APPLE__) || defined(__linux__)
+bool ReadKeychainCommand(Arena* arena, const char* const* argv,
+                         StrView* outSecret) {
+  int pipefd[2];
+  if (pipe(pipefd) != 0) return false;
+  pid_t pid = fork();
+  if (pid == 0) {
+    close(pipefd[0]);
+    dup2(pipefd[1], STDOUT_FILENO);
+    close(pipefd[1]);
+    execvp(argv[0], (char* const*)argv);
+    _exit(127);
+  }
+  close(pipefd[1]);
+  if (pid < 0) {
+    close(pipefd[0]);
+    return false;
+  }
+  StrBuf buf = StrBuf_Make(arena, 256);
+  char tmp[256];
+  ssize_t n;
+  while ((n = read(pipefd[0], tmp, sizeof(tmp))) > 0)
+    StrBuf_Append(&buf, StrView{tmp, (u32)n});
+  close(pipefd[0]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+    StrView trimmed = StrView_Trim(StrBuf_View(&buf));
+    if (trimmed.Length) {
+      *outSecret = trimmed;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool RunKeychainCommand(const char* const* argv) {
+  pid_t pid = fork();
+  if (pid == 0) {
+    execvp(argv[0], (char* const*)argv);
+    _exit(127);
+  }
+  if (pid < 0) return false;
+  int status = 0;
+  waitpid(pid, &status, 0);
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+#endif
+
+}
+
+bool AuthStore_ReadKeychain(Arena* arena, StrView fallbackAuthPath, StrView name,
+                            StrView* outSecret) {
+  if (outSecret) *outSecret = {};
+  if (!arena || !name.Length || !outSecret) return false;
+
+  StrView overridePath = KeychainFileOverride(arena);
+  if (overridePath.Length) {
+    Credential c = {};
+    if (AuthStore_Read(arena, overridePath, KeychainFallbackKey(arena, name), &c) &&
+        c.Kind == CredentialKind::ApiKey && c.ApiKey.Length) {
+      *outSecret = c.ApiKey;
+      return true;
+    }
+    return false;
+  }
+
+#if defined(_WIN32)
+  wchar_t* target = KeychainTargetWide(arena, name);
+  if (target) {
+    PCREDENTIALW cred = nullptr;
+    if (CredReadW(target, CRED_TYPE_GENERIC, 0, &cred) && cred) {
+      if (cred->CredentialBlob && cred->CredentialBlobSize > 0) {
+        char* copy = ArenaPushArray(arena, char, cred->CredentialBlobSize + 1);
+        memcpy(copy, cred->CredentialBlob, cred->CredentialBlobSize);
+        copy[cred->CredentialBlobSize] = '\0';
+        *outSecret = {copy, cred->CredentialBlobSize};
+        CredFree(cred);
+        return true;
+      }
+      CredFree(cred);
+    }
+  }
+#elif defined(__APPLE__)
+  const char* acct = StrView_DupCStr(arena, name);
+  const char* argv[] = {"security", "find-generic-password", "-s", "clippi",
+                        "-a", acct, "-w", nullptr};
+  if (ReadKeychainCommand(arena, argv, outSecret)) return true;
+#elif defined(__linux__)
+  const char* acct = StrView_DupCStr(arena, name);
+  const char* argv[] = {"secret-tool", "lookup", "service", "clippi",
+                        "account", acct, nullptr};
+  if (ReadKeychainCommand(arena, argv, outSecret)) return true;
+#endif
+
+  if (fallbackAuthPath.Length) {
+    Credential c = {};
+    if (AuthStore_Read(arena, fallbackAuthPath, KeychainFallbackKey(arena, name), &c) &&
+        c.Kind == CredentialKind::ApiKey && c.ApiKey.Length) {
+      *outSecret = c.ApiKey;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AuthStore_WriteKeychain(Arena* arena, StrView fallbackAuthPath, StrView name,
+                             StrView secret) {
+  if (!arena || !name.Length || !secret.Length) return false;
+  StrView overridePath = KeychainFileOverride(arena);
+  if (overridePath.Length) {
+    Credential c = {};
+    c.Kind = CredentialKind::ApiKey;
+    c.ApiKey = secret;
+    return AuthStore_Write(arena, overridePath, KeychainFallbackKey(arena, name), &c);
+  }
+
+#if defined(_WIN32)
+  wchar_t* target = KeychainTargetWide(arena, name);
+  if (target && secret.Length <= CRED_MAX_CREDENTIAL_BLOB_SIZE) {
+    CREDENTIALW cred = {};
+    cred.Type = CRED_TYPE_GENERIC;
+    cred.TargetName = target;
+    cred.CredentialBlobSize = secret.Length;
+    cred.CredentialBlob = (LPBYTE)secret.Data;
+    cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
+    cred.UserName = target;
+    if (CredWriteW(&cred, 0)) return true;
+  }
+#elif defined(__APPLE__)
+  const char* acct = StrView_DupCStr(arena, name);
+  const char* val = StrView_DupCStr(arena, secret);
+  const char* argv[] = {"security", "add-generic-password", "-U", "-s",
+                        "clippi", "-a", acct, "-w", val, nullptr};
+  if (RunKeychainCommand(argv)) return true;
+#elif defined(__linux__)
+  int pipefd[2];
+  if (pipe(pipefd) == 0) {
+    pid_t pid = fork();
+    if (pid == 0) {
+      close(pipefd[1]);
+      dup2(pipefd[0], STDIN_FILENO);
+      close(pipefd[0]);
+      const char* acct = StrView_DupCStr(arena, name);
+      execlp("secret-tool", "secret-tool", "store", "--label", "clippi",
+             "service", "clippi", "account", acct, (char*)nullptr);
+      _exit(127);
+    }
+    close(pipefd[0]);
+    if (pid > 0) {
+      ssize_t ignored = write(pipefd[1], secret.Data, secret.Length);
+      (void)ignored;
+      close(pipefd[1]);
+      int status = 0;
+      waitpid(pid, &status, 0);
+      if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return true;
+    } else {
+      close(pipefd[1]);
+    }
+  }
+#endif
+
+  if (fallbackAuthPath.Length) {
+    Credential c = {};
+    c.Kind = CredentialKind::ApiKey;
+    c.ApiKey = secret;
+    return AuthStore_Write(arena, fallbackAuthPath, KeychainFallbackKey(arena, name), &c);
+  }
+  return false;
+}
+
+bool AuthStore_DeleteKeychain(Arena* arena, StrView fallbackAuthPath, StrView name) {
+  if (!arena || !name.Length) return false;
+  StrView overridePath = KeychainFileOverride(arena);
+  if (overridePath.Length) {
+    return AuthStore_Delete(arena, overridePath, KeychainFallbackKey(arena, name));
+  }
+
+  bool ok = false;
+#if defined(_WIN32)
+  wchar_t* target = KeychainTargetWide(arena, name);
+  if (target && CredDeleteW(target, CRED_TYPE_GENERIC, 0)) ok = true;
+#elif defined(__APPLE__)
+  const char* acct = StrView_DupCStr(arena, name);
+  const char* argv[] = {"security", "delete-generic-password", "-s", "clippi",
+                        "-a", acct, nullptr};
+  if (RunKeychainCommand(argv)) ok = true;
+#elif defined(__linux__)
+  const char* acct = StrView_DupCStr(arena, name);
+  const char* argv[] = {"secret-tool", "clear", "service", "clippi",
+                        "account", acct, nullptr};
+  if (RunKeychainCommand(argv)) ok = true;
+#endif
+  if (fallbackAuthPath.Length) {
+    if (AuthStore_Delete(arena, fallbackAuthPath, KeychainFallbackKey(arena, name)))
+      ok = true;
+  }
+  return ok;
+}
+
+namespace {
+
+bool UseKeychainForProvider(Arena* arena, StrView authPath) {
+  return !authPath.Length || StrView_Eq(authPath, AuthStore_DefaultPath(arena));
+}
+
+StrView OAuthKeychainName(Arena* arena, StrView providerId) {
+  StrBuf name = StrBuf_Make(arena, providerId.Length + 8);
+  StrBuf_AppendCStr(&name, "login:");
+  StrBuf_Append(&name, providerId);
+  return StrBuf_View(&name);
+}
+
+bool WriteProviderKeychain(Arena* arena, StrView authPath, StrView providerId,
+                           const Credential* cred) {
+  if (!UseKeychainForProvider(arena, authPath)) return false;
+  if (cred->Kind == CredentialKind::OAuth) {
+    StrBuf json = StrBuf_Make(arena, 256);
+    WriteCred(&json, cred);
+    return AuthStore_WriteKeychain(arena, StrView{},
+                                   OAuthKeychainName(arena, providerId),
+                                   StrBuf_View(&json));
+  }
+  return cred->ApiKey.Length &&
+         AuthStore_WriteKeychain(arena, StrView{}, providerId, cred->ApiKey);
+}
+
+}
+
+bool AuthStore_ReadProvider(Arena* arena, StrView authPath, StrView providerId,
+                            Credential* out) {
+  *out = {};
+  if (!arena || !providerId.Length) return false;
+  if (UseKeychainForProvider(arena, authPath)) {
+    StrView oauthJson = {};
+    if (AuthStore_ReadKeychain(arena, StrView{},
+                               OAuthKeychainName(arena, providerId),
+                               &oauthJson) &&
+        CompleteStoreDocument(oauthJson)) {
+      JsonValue* parsed = Json_Parse(arena, oauthJson);
+      if (ParseCred(parsed, out) && out->Kind == CredentialKind::OAuth)
+        return true;
+    }
+    StrView apiKey = {};
+    if (AuthStore_ReadKeychain(arena, StrView{}, providerId, &apiKey) &&
+        apiKey.Length) {
+      out->Kind = CredentialKind::ApiKey;
+      out->ApiKey = apiKey;
+      return true;
+    }
+  }
+  return authPath.Length && AuthStore_Read(arena, authPath, providerId, out);
+}
+
+bool AuthStore_WriteProvider(Arena* arena, StrView authPath, StrView providerId,
+                             const Credential* cred) {
+  if (!arena || !providerId.Length || !cred || !CredIsWritable(cred))
+    return false;
+  if (WriteProviderKeychain(arena, authPath, providerId, cred)) return true;
+  return authPath.Length && AuthStore_Write(arena, authPath, providerId, cred);
+}
+
+bool AuthStore_WriteProviderLocked(Arena* arena, const AuthStoreLock* held,
+                                   StrView authPath, StrView providerId,
+                                   const Credential* cred) {
+  if (!arena || !providerId.Length || !cred || !CredIsWritable(cred))
+    return false;
+  if (WriteProviderKeychain(arena, authPath, providerId, cred)) return true;
+  return authPath.Length &&
+         AuthStore_WriteLocked(arena, held, authPath, providerId, cred);
+}
+
+bool AuthStore_DeleteProvider(Arena* arena, StrView authPath,
+                              StrView providerId) {
+  if (!arena || !providerId.Length) return false;
+  bool ok = false;
+  if (UseKeychainForProvider(arena, authPath)) {
+    if (AuthStore_DeleteKeychain(arena, StrView{},
+                                 OAuthKeychainName(arena, providerId)))
+      ok = true;
+    if (AuthStore_DeleteKeychain(arena, StrView{}, providerId)) ok = true;
+  }
+  if (authPath.Length && AuthStore_Delete(arena, authPath, providerId))
+    ok = true;
   return ok;
 }

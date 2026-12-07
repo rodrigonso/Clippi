@@ -52,6 +52,29 @@ void TestSettings() {
   CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Malformed);
 
   CHECK(ConfigFile_WriteAtomic(
+      &a, SV(path), SVL("{\"model\":\"anthropic/claude-sonnet-4-5\"}")));
+  CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Success);
+  CHECK_ALL(loaded.Provider.Length == 0,
+            StrView_EqCStr(loaded.Model, "anthropic/claude-sonnet-4-5"));
+
+  CHECK(ConfigFile_WriteAtomic(
+      &a, SV(path),
+      SVL("{\"model\":\"custom/m\",\"providers\":{\"custom\":{\"api\":\"openai-completions\","
+          "\"baseUrl\":\"http://127.0.0.1:8080/v1\",\"apiKey\":\"sk-plaintext\"}}}")));
+  CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Malformed);
+
+  CHECK(ConfigFile_WriteAtomic(
+      &a, SV(path),
+      SVL("{\"model\":\"custom/m\",\"providers\":{\"custom\":{\"api\":\"openai-completions\","
+          "\"baseUrl\":\"http://127.0.0.1:8080/v1\",\"env\":[\"CUSTOM_KEY\"]}}}")));
+  CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Success);
+  CHECK(StrView_Contains(loaded.ProvidersJson, "\"custom\""));
+  CHECK(AppSettings_Save(&a, SV(path), &loaded));
+  AppSettings roundTripProviders = {};
+  CHECK(AppSettings_Load(&a, SV(path), &roundTripProviders) == AppSettingsLoadResult::Success);
+  CHECK(StrView_Contains(roundTripProviders.ProvidersJson, "http://127.0.0.1:8080/v1"));
+
+  CHECK(ConfigFile_WriteAtomic(
       &a, SV(path),
       SVL("{\"provider\":\"anthropic\",\"model\":\"legacy\"}")));
   CHECK(AppSettings_Load(&a, SV(path), &loaded) ==

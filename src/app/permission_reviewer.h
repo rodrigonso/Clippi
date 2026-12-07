@@ -2,7 +2,7 @@
 
 #include "agent/permissions.h"
 #include "agent/primitives.h"
-#include "app/provider_registry.h"
+#include "llm/catalog.h"
 
 struct ModelPermissionReviewerConfig {
   Provider ProviderImpl;
@@ -13,7 +13,8 @@ struct ModelPermissionReviewerConfig {
 
 constexpr StrView PERMISSION_REVIEWER_DECISION_TOOL = SVL("permission_decision");
 
-StrView PermissionReviewer_ModelId(const ProviderSpec* spec, StrView configured);
+StrView PermissionReviewer_ModelId(const ProviderEntry* provider,
+                                   StrView configured);
 
 bool PermissionReviewer_IsRetiredModel(StrView model);
 
@@ -21,6 +22,6 @@ AgentPermissionReviewer ModelPermissionReviewer_Make(
     Arena* arena, const ModelPermissionReviewerConfig* config);
 
 AgentPermissionReviewer PermissionReviewer_ForProvider(
-    Arena* arena, StrView agentDirectory, const ProviderSpec* spec, StrView configured,
-    Provider provider, void* authUser, AgentResolveAuthFn resolveAuth,
-    StrView* outModelId);
+    Arena* arena, const Catalog* catalog, const ProviderEntry* providerEntry,
+    StrView configured, Provider provider, void* authUser,
+    AgentResolveAuthFn resolveAuth, StrView* outModelId);

@@ -1,4 +1,5 @@
 #include "agent/permissions.h"
+#include "auth/secrets.h"
 #include "json/json.h"
 #include "base/file_io.h"
 #include "base/thread.h"
@@ -127,18 +128,24 @@ bool ShellCapture_Feed(ShellCapture* capture, StrView chunk) {
   FFI(capture->Finished);
   if (capture->Error.Length) return false;
   if (!chunk.Length) return true;
-  if (capture->TotalBytes > ~(u64)0 - chunk.Length) {
+  usize mark = capture->Mem->Used;
+  StrView safe = SecretRegistry_Redact(capture->Mem, chunk);
+  bool redacted = safe.Data != chunk.Data;
+  if (capture->TotalBytes > ~(u64)0 - safe.Length) {
+    if (redacted) ArenaRestore(capture->Mem, mark);
     capture->Error = SVL("shell output exceeded the supported byte count");
     return false;
   }
-  capture->TotalBytes += chunk.Length;
-  for (u32 i = 0; i < chunk.Length; i++)
-    if (chunk.Data[i] == '\n') capture->Newlines++;
-  capture->LastByte = chunk.Data[chunk.Length - 1];
+  capture->TotalBytes += safe.Length;
+  for (u32 i = 0; i < safe.Length; i++)
+    if (safe.Data[i] == '\n') capture->Newlines++;
+  capture->LastByte = safe.Data[safe.Length - 1];
 
+  bool openedNow = false;
   if (!capture->File &&
       (capture->TotalBytes > TRUNC_MAX_BYTES ||
        ShellCapture_LineCount(capture) > TRUNC_MAX_LINES)) {
+    openedNow = true;
     capture->File = capture->Io.Open(capture->Io.User, capture->Mem,
                                       capture->Directory, &capture->Path);
     if (!capture->File) {
@@ -150,24 +157,25 @@ bool ShellCapture_Feed(ShellCapture* capture, StrView chunk) {
     }
   }
   if (capture->File && !capture->Error.Length)
-    ShellCapture_Write(capture, chunk);
+    ShellCapture_Write(capture, safe);
 
-  if (chunk.Length >= SHELL_TAIL_CAPACITY) {
-    memcpy(capture->Tail, chunk.Data + chunk.Length - SHELL_TAIL_CAPACITY,
+  if (safe.Length >= SHELL_TAIL_CAPACITY) {
+    memcpy(capture->Tail, safe.Data + safe.Length - SHELL_TAIL_CAPACITY,
            SHELL_TAIL_CAPACITY);
     capture->Head = 0;
     capture->Count = SHELL_TAIL_CAPACITY;
   } else {
-    u32 dropped = capture->Count + chunk.Length > SHELL_TAIL_CAPACITY
-                      ? capture->Count + chunk.Length - SHELL_TAIL_CAPACITY : 0;
+    u32 dropped = capture->Count + safe.Length > SHELL_TAIL_CAPACITY
+                      ? capture->Count + safe.Length - SHELL_TAIL_CAPACITY : 0;
     capture->Head = (capture->Head + dropped) % SHELL_TAIL_CAPACITY;
     capture->Count -= dropped;
     u32 end = (capture->Head + capture->Count) % SHELL_TAIL_CAPACITY;
-    u32 first = ClippiMin(chunk.Length, SHELL_TAIL_CAPACITY - end);
-    memcpy(capture->Tail + end, chunk.Data, first);
-    memcpy(capture->Tail, chunk.Data + first, chunk.Length - first);
-    capture->Count += chunk.Length;
+    u32 first = ClippiMin(safe.Length, SHELL_TAIL_CAPACITY - end);
+    memcpy(capture->Tail + end, safe.Data, first);
+    memcpy(capture->Tail, safe.Data + first, safe.Length - first);
+    capture->Count += safe.Length;
   }
+  if (!openedNow && redacted) ArenaRestore(capture->Mem, mark);
   return !capture->Error.Length;
 }
 

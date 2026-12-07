@@ -204,6 +204,7 @@ void WriteUsage(StrBuf* out, const Usage* usage) {
   JsonWrite_U64(&w, "input", usage->Input);
   JsonWrite_U64(&w, "output", usage->Output);
   JsonWrite_U64(&w, "cacheRead", usage->CacheRead);
+  if (usage->CacheWrite) JsonWrite_U64(&w, "cacheWrite", usage->CacheWrite);
   JsonWrite_U64(&w, "reasoning", usage->Reasoning);
   JsonWrite_U64(&w, "totalTokens", usage->TotalTokens);
   JsonWrite_End(&w);
@@ -228,6 +229,8 @@ void WriteMessage(StrBuf* out, const Message* message) {
     JsonWrite_String(&w, "errorMessage", message->ErrorMessage);
     JsonWrite_String(&w, "model", message->Model);
     JsonWrite_String(&w, "provider", message->Provider);
+    StrView wire = WireApi_Name(message->Wire);
+    if (wire.Length) JsonWrite_String(&w, "wireApi", wire);
   } else if (message->Kind == Role::ToolResult) {
     JsonWrite_String(&w, "toolCallId", message->ToolCallId);
     JsonWrite_String(&w, "toolName", message->ToolName);
@@ -282,9 +285,17 @@ bool DecodeUsage(const JsonValue* object, Usage* out) {
       !ReadRequiredU64(object, "totalTokens", &total) || total > 0xFFFFFFFFull) {
     return false;
   }
+  u64 cacheWrite = 0;
+  if (Json_Get(object, "cacheWrite")) {
+    if (!ReadRequiredU64(object, "cacheWrite", &cacheWrite) ||
+        cacheWrite > 0xFFFFFFFFull) {
+      return false;
+    }
+  }
   out->Input = (u32)input;
   out->Output = (u32)output;
   out->CacheRead = (u32)cacheRead;
+  out->CacheWrite = (u32)cacheWrite;
   out->Reasoning = (u32)reasoning;
   out->TotalTokens = (u32)total;
   return true;
@@ -306,13 +317,16 @@ bool DecodeMessage(Arena* arena, const JsonValue* object, Message* out) {
   if (message.Kind == Role::User) {
     if (message.Content.Count == 0) return false;
   } else if (message.Kind == Role::Assistant) {
+    StrView wireApi = {};
     if (!ParseStopReason(Json_GetStr(object, "stopReason"), &message.Stop) ||
         !DecodeUsage(Json_Get(object, "usage"), &message.Use) ||
         !ReadRequiredString(object, "errorMessage", true, &message.ErrorMessage) ||
         !ReadRequiredString(object, "model", true, &message.Model) ||
-        !ReadRequiredString(object, "provider", true, &message.Provider)) {
+        !ReadRequiredString(object, "provider", true, &message.Provider) ||
+        !ReadOptionalString(object, "wireApi", &wireApi)) {
       return false;
     }
+    if (wireApi.Length && !WireApi_Parse(wireApi, &message.Wire)) return false;
   } else {
     if (message.Content.Count == 0 ||
         !ReadRequiredString(object, "toolCallId", false, &message.ToolCallId) ||

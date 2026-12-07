@@ -6,7 +6,27 @@
 
 namespace {
 
-const StrView ORIGINATOR = SVL("clippi");
+bool IsUnreserved(char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+         c == '-' || c == '.' || c == '_' || c == '~';
+}
+
+void AppendFormField(StrBuf* body, const char* name, StrView value) {
+  static const char* hex = "0123456789ABCDEF";
+  if (body->Length) StrBuf_AppendChar(body, '&');
+  StrBuf_AppendCStr(body, name);
+  StrBuf_AppendChar(body, '=');
+  for (u32 i = 0; i < value.Length; i++) {
+    char c = value.Data[i];
+    if (IsUnreserved(c)) {
+      StrBuf_AppendChar(body, c);
+    } else {
+      StrBuf_AppendChar(body, '%');
+      StrBuf_AppendChar(body, hex[((u8)c >> 4) & 15]);
+      StrBuf_AppendChar(body, hex[(u8)c & 15]);
+    }
+  }
+}
 
 u32 FindChar(StrView s, char c) {
   for (u32 i = 0; i < s.Length; i++)
@@ -62,37 +82,11 @@ OpenAICodexTokens PostTokenForm(Arena* arena, StrView body, StrView previousRefr
 
 }
 
-StrView OpenAICodexOAuth_AuthorizeUrl(Arena* arena, const OAuthPkce* pkce) {
-  StrBuf url = StrBuf_Make(arena, 512);
-  StrBuf_AppendCStr(&url, OPENAI_CODEX_OAUTH_AUTHORIZE_URL);
-  OAuthQuery_Append(&url, "response_type", SVL("code"));
-  OAuthQuery_Append(&url, "client_id", SVL(OPENAI_CODEX_OAUTH_CLIENT_ID));
-  OAuthQuery_Append(&url, "redirect_uri", SVL(OPENAI_CODEX_OAUTH_REDIRECT_URI));
-  OAuthQuery_Append(&url, "scope", SVL(OPENAI_CODEX_OAUTH_SCOPE));
-  OAuthQuery_Append(&url, "code_challenge", pkce->Challenge);
-  OAuthQuery_Append(&url, "code_challenge_method", SVL("S256"));
-  OAuthQuery_Append(&url, "state", pkce->State);
-  OAuthQuery_Append(&url, "id_token_add_organizations", SVL("true"));
-  OAuthQuery_Append(&url, "codex_cli_simplified_flow", SVL("true"));
-  OAuthQuery_Append(&url, "originator", ORIGINATOR);
-  return StrBuf_View(&url);
-}
-
-StrView OpenAICodexOAuth_ExchangeBody(Arena* arena, StrView code, StrView verifier) {
-  StrBuf body = StrBuf_Make(arena, 192 + (code.Length + verifier.Length) * 3);
-  OAuthForm_Append(&body, "grant_type", SVL("authorization_code"));
-  OAuthForm_Append(&body, "client_id", SVL(OPENAI_CODEX_OAUTH_CLIENT_ID));
-  OAuthForm_Append(&body, "code", code);
-  OAuthForm_Append(&body, "code_verifier", verifier);
-  OAuthForm_Append(&body, "redirect_uri", SVL(OPENAI_CODEX_OAUTH_REDIRECT_URI));
-  return StrBuf_View(&body);
-}
-
 StrView OpenAICodexOAuth_RefreshBody(Arena* arena, StrView refreshToken) {
   StrBuf body = StrBuf_Make(arena, 96 + refreshToken.Length * 3);
-  OAuthForm_Append(&body, "grant_type", SVL("refresh_token"));
-  OAuthForm_Append(&body, "refresh_token", refreshToken);
-  OAuthForm_Append(&body, "client_id", SVL(OPENAI_CODEX_OAUTH_CLIENT_ID));
+  AppendFormField(&body, "grant_type", SVL("refresh_token"));
+  AppendFormField(&body, "refresh_token", refreshToken);
+  AppendFormField(&body, "client_id", SVL(OPENAI_CODEX_OAUTH_CLIENT_ID));
   return StrBuf_View(&body);
 }
 
@@ -150,73 +144,171 @@ OpenAICodexTokens OpenAICodexOAuth_ParseTokens(Arena* arena, i32 status, StrView
   return result;
 }
 
-bool OpenAICodexOAuth_ParsePastedInput(Arena* arena, StrView input, StrView expectedState,
-                                       StrView* code, StrView* error) {
-  *code = {};
-  *error = {};
-  StrView value = StrView_Trim(input);
-  StrView state = {};
-  bool hasState = false;
-  StrView query = {};
-  bool isQuery = false;
-  if (StrView_Contains(value, "://")) {
-    u32 q = FindChar(value, '?');
-    StrView afterQuery = q < value.Length
-                             ? StrView{value.Data + q + 1, value.Length - q - 1}
-                             : StrView{};
-    query = StrView{afterQuery.Data, FindChar(afterQuery, '#')};
-    isQuery = true;
-  } else if (FindChar(value, '#') < value.Length) {
-    u32 hash = FindChar(value, '#');
-    *code = StrView{value.Data, hash};
-    state = StrView{value.Data + hash + 1, value.Length - hash - 1};
-    hasState = true;
-  } else if (StrView_Contains(value, "code=")) {
-    query = value.Length && value.Data[0] == '?'
-                ? StrView{value.Data + 1, value.Length - 1}
-                : value;
-    isQuery = true;
-  } else {
-    *code = value;
-  }
-
-  if (isQuery) {
-    StrView denied = {};
-    StrView description = {};
-    if (OAuthQuery_Find(arena, query, "error", &denied) && denied.Length) {
-      OAuthQuery_Find(arena, query, "error_description", &description);
-      StrView reason = description.Length ? description : denied;
-      StrBuf message = StrBuf_Make(arena, reason.Length + 32);
-      StrBuf_AppendCStr(&message, "sign-in was denied: ");
-      StrBuf_Append(&message, reason);
-      *error = StrBuf_View(&message);
-      *code = {};
-      return false;
-    }
-    OAuthQuery_Find(arena, query, "code", code);
-    hasState = OAuthQuery_Find(arena, query, "state", &state);
-  }
-
-  if (hasState && !StrView_Eq(state, expectedState)) {
-    *code = {};
-    *error = SVL("this authorization belongs to a different sign-in attempt");
-    return false;
-  }
-  if (!code->Length) {
-    *error = SVL("no authorization code was found");
-    return false;
-  }
-  return true;
-}
-
-OpenAICodexTokens OpenAICodexOAuth_Exchange(Arena* arena, StrView code, StrView verifier,
-                                            volatile i32* abort) {
-  return PostTokenForm(arena, OpenAICodexOAuth_ExchangeBody(arena, code, verifier),
-                       StrView{}, abort);
-}
-
 OpenAICodexTokens OpenAICodexOAuth_Refresh(Arena* arena, StrView refreshToken,
                                            volatile i32* abort) {
   return PostTokenForm(arena, OpenAICodexOAuth_RefreshBody(arena, refreshToken),
                        refreshToken, abort);
+}
+
+OpenAICodexDeviceCode OpenAICodexOAuth_ParseDeviceCode(Arena* arena, i32 status,
+                                                       StrView body,
+                                                       StrView transportError) {
+  OpenAICodexDeviceCode result = {};
+  if (status < 0) {
+    result.Error = transportError.Length ? transportError : SVL("the request failed");
+    return result;
+  }
+  JsonValue* root = Json_ParseCopy(arena, body);
+  if (status < 200 || status >= 300) {
+    StrView detail = TokenErrorDetail(root);
+    StrBuf msg = StrBuf_Make(arena, detail.Length + 32);
+    StrBuf_AppendCStr(&msg, "HTTP ");
+    StrBuf_AppendI64(&msg, status);
+    if (detail.Length) {
+      StrBuf_AppendCStr(&msg, ": ");
+      StrBuf_Append(&msg, detail);
+    }
+    result.Error = StrBuf_View(&msg);
+    return result;
+  }
+  StrView deviceAuthId = Json_GetStr(root, "device_auth_id");
+  StrView userCode = Json_GetStr(root, "user_code");
+  if (!deviceAuthId.Length || !userCode.Length) {
+    result.Error = SVL("device authorization response was incomplete");
+    return result;
+  }
+  i64 interval = 5;
+  JsonValue* intervalVal = Json_Get(root, "interval");
+  if (intervalVal) {
+    if (intervalVal->Kind == JsonKind::Number) {
+      interval = (i64)intervalVal->Number;
+    } else if (intervalVal->Kind == JsonKind::String && intervalVal->Str.Length) {
+      i64 parsed = 0;
+      bool valid = true;
+      for (u32 i = 0; i < intervalVal->Str.Length; i++) {
+        char c = intervalVal->Str.Data[i];
+        if (c < '0' || c > '9') {
+          valid = false;
+          break;
+        }
+        parsed = parsed * 10 + (c - '0');
+        if (parsed > 3600) break;
+      }
+      if (valid && parsed > 0) interval = parsed;
+    }
+  }
+  if (interval < 1) interval = 5;
+  if (interval > 60) interval = 60;
+  result.Ok = true;
+  result.DeviceAuthId = StrView_Dup(arena, deviceAuthId);
+  result.UserCode = StrView_Dup(arena, userCode);
+  result.VerificationUrl = SVL(OPENAI_CODEX_OAUTH_DEVICE_VERIFY_URL);
+  result.IntervalSeconds = (u32)interval;
+  return result;
+}
+
+OpenAICodexDevicePoll OpenAICodexOAuth_ParseDevicePoll(Arena* arena, i32 status,
+                                                       StrView body,
+                                                       StrView transportError) {
+  OpenAICodexDevicePoll result = {};
+  result.Status = OpenAICodexDevicePollStatus::Failed;
+  if (status < 0) {
+    result.Error = transportError.Length ? transportError : SVL("the request failed");
+    return result;
+  }
+  if (status == 403 || status == 404) {
+    result.Status = OpenAICodexDevicePollStatus::Pending;
+    return result;
+  }
+  JsonValue* root = Json_ParseCopy(arena, body);
+  if (status < 200 || status >= 300) {
+    StrView detail = TokenErrorDetail(root);
+    if (StrView_EqCStr(detail, "authorization_pending") ||
+        StrView_EqCStr(detail, "slow_down")) {
+      result.Status = OpenAICodexDevicePollStatus::Pending;
+      return result;
+    }
+    StrBuf msg = StrBuf_Make(arena, detail.Length + 32);
+    StrBuf_AppendCStr(&msg, "HTTP ");
+    StrBuf_AppendI64(&msg, status);
+    if (detail.Length) {
+      StrBuf_AppendCStr(&msg, ": ");
+      StrBuf_Append(&msg, detail);
+    }
+    result.Error = StrBuf_View(&msg);
+    return result;
+  }
+  StrView code = Json_GetStr(root, "authorization_code");
+  StrView verifier = Json_GetStr(root, "code_verifier");
+  if (!code.Length || !verifier.Length) {
+    result.Error = SVL("device token response was incomplete");
+    return result;
+  }
+  result.Status = OpenAICodexDevicePollStatus::Ready;
+  result.AuthorizationCode = StrView_Dup(arena, code);
+  result.CodeVerifier = StrView_Dup(arena, verifier);
+  return result;
+}
+
+OpenAICodexDeviceCode OpenAICodexOAuth_StartDeviceCode(Arena* arena,
+                                                       volatile i32* abort) {
+  StrBuf body = StrBuf_Make(arena, 96);
+  StrBuf_AppendCStr(&body, "{\"client_id\":\"");
+  StrBuf_AppendCStr(&body, OPENAI_CODEX_OAUTH_CLIENT_ID);
+  StrBuf_AppendCStr(&body, "\"}");
+  HttpHeader headers[] = {
+      {SVL("content-type"), SVL("application/json")},
+      {SVL("accept"), SVL("application/json")},
+  };
+  HttpRequest req = {};
+  req.Method = SVL("POST");
+  req.Url = SVL(OPENAI_CODEX_OAUTH_DEVICE_USERCODE_URL);
+  req.Headers = headers;
+  req.HeaderCount = 2;
+  req.Body = StrBuf_View(&body);
+  req.TimeoutMs = 30 * 1000;
+  req.MaxResponseBytes = 1u << 20;
+  HttpResponse resp = Http_Fetch(arena, &req, abort);
+  return OpenAICodexOAuth_ParseDeviceCode(arena, resp.Status, resp.Body,
+                                          resp.Error);
+}
+
+OpenAICodexDevicePoll OpenAICodexOAuth_PollDeviceCode(Arena* arena,
+                                                      StrView deviceAuthId,
+                                                      StrView userCode,
+                                                      volatile i32* abort) {
+  StrBuf body = StrBuf_Make(arena, deviceAuthId.Length + userCode.Length + 64);
+  StrBuf_AppendCStr(&body, "{\"device_auth_id\":");
+  Json_WriteString(&body, deviceAuthId);
+  StrBuf_AppendCStr(&body, ",\"user_code\":");
+  Json_WriteString(&body, userCode);
+  StrBuf_AppendChar(&body, '}');
+  HttpHeader headers[] = {
+      {SVL("content-type"), SVL("application/json")},
+      {SVL("accept"), SVL("application/json")},
+  };
+  HttpRequest req = {};
+  req.Method = SVL("POST");
+  req.Url = SVL(OPENAI_CODEX_OAUTH_DEVICE_TOKEN_URL);
+  req.Headers = headers;
+  req.HeaderCount = 2;
+  req.Body = StrBuf_View(&body);
+  req.TimeoutMs = 30 * 1000;
+  req.MaxResponseBytes = 1u << 20;
+  HttpResponse resp = Http_Fetch(arena, &req, abort);
+  return OpenAICodexOAuth_ParseDevicePoll(arena, resp.Status, resp.Body,
+                                          resp.Error);
+}
+
+OpenAICodexTokens OpenAICodexOAuth_ExchangeDevice(Arena* arena, StrView code,
+                                                  StrView verifier,
+                                                  volatile i32* abort) {
+  StrBuf body = StrBuf_Make(arena, 192 + (code.Length + verifier.Length) * 3);
+  AppendFormField(&body, "grant_type", SVL("authorization_code"));
+  AppendFormField(&body, "client_id", SVL(OPENAI_CODEX_OAUTH_CLIENT_ID));
+  AppendFormField(&body, "code", code);
+  AppendFormField(&body, "code_verifier", verifier);
+  AppendFormField(&body, "redirect_uri",
+                  SVL(OPENAI_CODEX_OAUTH_DEVICE_REDIRECT_URI));
+  return PostTokenForm(arena, StrBuf_View(&body), StrView{}, abort);
 }

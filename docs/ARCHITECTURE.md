@@ -10,9 +10,9 @@ src/
   session/  append-only v2 JSONL/memory session tree + reducer
   agent/    AgentHarness, turn driver, permissions, AgentHookChain, event JSON
   prompts/  {{placeholder}} expansion for embedded prompts/*.md
-  llm/      model types, OpenAI Responses builder + SSE parser, retry policy
-  net/      libcurl streaming/fetch HTTP client, OAuth loopback server
-  auth/     auth.json store, OAuth PKCE (OpenRouter & ChatGPT)
+  llm/      model types, 3-layer catalog, 4 wire adapters (wire/), retry policy, LlmClient
+  net/      libcurl streaming/fetch HTTP client
+  auth/     OS keychain + auth.json fallback, secret registry, auth resolver, ChatGPT device-code OAuth
   tools/    shell, persistent_shell, ask_user, process exec + OS sandbox, fs/glob/truncate
   term/     raw terminal (Win32/POSIX), keys, cells, screen diff, sanitizer
   ui/       immediate-mode arena layout/canvas/widgets/LineEdit
@@ -34,13 +34,17 @@ tests/      offline-by-default test runner (tests/suites.txt)
 - **Sessions & hooks:** v2 append-only JSONL tree (`--no-session` uses the same
   in-memory repository). Parallel tool execution on isolated worker arenas;
   features attach as app extensions via `AgentHookChain`.
-- **Single wire protocol:** OpenAI Responses API with `ResponsesDialect` for
-  backend differences (ChatGPT Codex).
+- **Four wire protocols & 3-layer catalog:** `openai-responses` (including
+  ChatGPT Codex), `openai-completions`, `anthropic-messages`, and
+  `google-gemini` share one `LlmClient` transport. Providers and models come
+  from built-ins, a cached `models.dev` catalog, and custom `settings.json`
+  `"providers"`.
 
 ## Core SDK
 
 `clippi_core` packages `base`, `json`, `crypto`, `session`, `agent`, `prompts`,
-and `llm/retry` with zero third-party or network dependencies.
+and `llm` (`types`, `catalog`, `retry`, `wire/*`) with zero third-party or
+network dependencies.
 
 ```powershell
 .\tools\build.ps1 -CoreOnly -Examples -Test -InstallPrefix .\out\sdk

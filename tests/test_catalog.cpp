@@ -1,0 +1,262 @@
+#include <stdio.h>
+#include <stdlib.h>
+
+#if defined(_WIN32)
+#include <direct.h>
+#else
+#include <unistd.h>
+#endif
+
+#include "base/arena.h"
+#include "base/str.h"
+#include "check.h"
+#include "json/json.h"
+#include "llm/catalog.h"
+
+namespace {
+
+void TestBuiltinsAndLookup() {
+  Arena a = ArenaCreate();
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+
+  CHECK(catalog.Providers.Count >= 10);
+  const ProviderEntry* openrouter = Catalog_FindProvider(&catalog, SVL("openrouter"));
+  const ProviderEntry* openai = Catalog_FindProvider(&catalog, SVL("openai"));
+  const ProviderEntry* codex = Catalog_FindProvider(&catalog, SVL("openai-codex"));
+  const ProviderEntry* anthropic = Catalog_FindProvider(&catalog, SVL("anthropic"));
+  const ProviderEntry* google = Catalog_FindProvider(&catalog, SVL("google"));
+  const ProviderEntry* ollama = Catalog_FindProvider(&catalog, SVL("ollama"));
+  CHECK_ALL(openrouter != nullptr, openai != nullptr, codex != nullptr,
+            anthropic != nullptr, google != nullptr, ollama != nullptr);
+  if (openrouter && openai && codex && anthropic && google && ollama) {
+    CHECK_ALL(openrouter->Api == WireApi::OpenAIResponses,
+              openai->Api == WireApi::OpenAIResponses,
+              codex->Api == WireApi::OpenAIResponses,
+              anthropic->Api == WireApi::AnthropicMessages,
+              google->Api == WireApi::GoogleGemini,
+              ollama->Api == WireApi::OpenAICompletions,
+              ollama->AuthKind == ProviderAuthKind::None, ollama->Local,
+              codex->AuthKind == ProviderAuthKind::OAuthChatGpt,
+              openrouter->AuthKind == ProviderAuthKind::ApiKey,
+              openai->DefaultModel.Length > 0, anthropic->DefaultModel.Length > 0);
+  }
+  ArenaRelease(&a);
+}
+
+void TestSplitAndResolve() {
+  Arena a = ArenaCreate();
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+
+  StrView provider = {};
+  StrView modelId = {};
+  CHECK(Catalog_SplitModelRef(&catalog, SVL("anthropic/claude-sonnet-4-5"),
+                              &provider, &modelId));
+  CHECK_ALL(StrView_EqCStr(provider, "anthropic"),
+            StrView_EqCStr(modelId, "claude-sonnet-4-5"));
+
+  CHECK(Catalog_SplitModelRef(&catalog, SVL("openrouter/openai/gpt-5.4"),
+                              &provider, &modelId));
+  CHECK_ALL(StrView_EqCStr(provider, "openrouter"),
+            StrView_EqCStr(modelId, "openai/gpt-5.4"));
+
+  CHECK(!Catalog_SplitModelRef(&catalog, SVL("unknown-vendor/model-x"),
+                               &provider, &modelId));
+  CHECK(!Catalog_SplitModelRef(&catalog, SVL("bare-model"), &provider, &modelId));
+
+  const ProviderEntry* resolvedProvider = nullptr;
+  Model resolvedModel = {};
+  CHECK(Catalog_ResolveModel(&catalog, &a, {}, SVL("anthropic/claude-sonnet-4-5"),
+                             &resolvedProvider, &resolvedModel));
+  CHECK_ALL(resolvedProvider != nullptr,
+            StrView_EqCStr(resolvedProvider->Id, "anthropic"),
+            StrView_EqCStr(resolvedModel.Provider, "anthropic"),
+            StrView_EqCStr(resolvedModel.Id, "claude-sonnet-4-5"),
+            resolvedModel.Api == WireApi::AnthropicMessages,
+            resolvedModel.ContextWindow > 0);
+
+  CHECK(Catalog_ResolveModel(&catalog, &a, SVL("openrouter"), SVL("openai/gpt-5.4"),
+                             &resolvedProvider, &resolvedModel));
+  CHECK_ALL(StrView_EqCStr(resolvedProvider->Id, "openrouter"),
+            StrView_EqCStr(resolvedModel.Id, "openai/gpt-5.4"));
+
+  CHECK(!Catalog_ResolveModel(&catalog, &a, SVL("no-such-provider"), SVL("m"),
+                              &resolvedProvider, &resolvedModel));
+  ArenaRelease(&a);
+}
+
+void TestModelsDevOverlay() {
+  Arena a = ArenaCreate();
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+
+  StrView json = SVL(
+      "{"
+      "  \"acme\": {"
+      "    \"id\": \"acme\","
+      "    \"name\": \"Acme AI\","
+      "    \"api\": \"https://api.acme.example/v1\","
+      "    \"npm\": \"@ai-sdk/openai-compatible\","
+      "    \"env\": [\"ACME_API_KEY\"],"
+      "    \"models\": {"
+      "      \"acme-coder\": {"
+      "        \"id\": \"acme-coder\","
+      "        \"name\": \"Acme Coder\","
+      "        \"tool_call\": true,"
+      "        \"reasoning\": true,"
+      "        \"modalities\": {\"input\": [\"text\", \"image\"]},"
+      "        \"limit\": {\"context\": 256000, \"output\": 16384}"
+      "      },"
+      "      \"acme-embed\": {"
+      "        \"id\": \"acme-embed\","
+      "        \"name\": \"Acme Embed\","
+      "        \"tool_call\": false,"
+      "        \"limit\": {\"context\": 8192, \"output\": 0}"
+      "      }"
+      "    }"
+      "  }"
+      "}");
+  CHECK(Catalog_LoadModelsDevJson(&catalog, json));
+  const ProviderEntry* acme = Catalog_FindProvider(&catalog, SVL("acme"));
+  CHECK(acme != nullptr);
+  if (acme) {
+    CHECK_ALL(StrView_EqCStr(acme->Name, "Acme AI"),
+              acme->Api == WireApi::OpenAICompletions,
+              StrView_EqCStr(acme->BaseUrl, "https://api.acme.example/v1"),
+              acme->EnvVarCount == 1, StrView_EqCStr(acme->EnvVars[0], "ACME_API_KEY"));
+    const Model* coder = Catalog_FindModelInProvider(acme, SVL("acme-coder"));
+    const Model* embed = Catalog_FindModelInProvider(acme, SVL("acme-embed"));
+    CHECK_ALL(coder != nullptr, embed == nullptr);
+    if (coder) {
+      CHECK_ALL(coder->ContextWindow == 256000, coder->MaxTokens == 16384,
+                coder->Reasoning);
+    }
+  }
+  CHECK(!Catalog_LoadModelsDevJson(&catalog, SVL("not json")));
+  ArenaRelease(&a);
+}
+
+void TestSettingsProvidersAndValidation() {
+  Arena a = ArenaCreate();
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+
+  StrBuf err = StrBuf_Make(&a, 128);
+  JsonValue* badKey = Json_Parse(
+      &a, SVL("{\"myprov\":{\"api\":\"openai-completions\","
+              "\"baseUrl\":\"http://127.0.0.1:8080/v1\",\"apiKey\":\"sk-inline\"}}"));
+  CHECK(badKey != nullptr);
+  CHECK(!Catalog_LoadSettingsProviders(&catalog, badKey, &err));
+  CHECK(StrView_Contains(StrBuf_View(&err), "apiKey"));
+
+  StrBuf_Clear(&err);
+  JsonValue* good = Json_Parse(
+      &a, SVL("{"
+              "  \"vllm\": {"
+              "    \"name\": \"Local vLLM\","
+              "    \"api\": \"openai-completions\","
+              "    \"baseUrl\": \"http://127.0.0.1:8000/v1\","
+              "    \"auth\": \"none\","
+              "    \"headers\": {\"X-Tenant\": \"dev\"},"
+              "    \"defaultModel\": \"qwen-32b\","
+              "    \"models\": ["
+              "      {\"id\": \"qwen-32b\", \"contextWindow\": 131072, \"maxTokens\": 8192, \"reasoning\": true}"
+              "    ]"
+              "  },"
+              "  \"corp\": {"
+              "    \"api\": \"anthropic-messages\","
+              "    \"baseUrl\": \"https://gw.corp.example/v1\","
+              "    \"apiKey\": {\"env\": \"CORP_ANTHROPIC_KEY\"}"
+              "  }"
+              "}"));
+  CHECK(good != nullptr);
+  CHECK(Catalog_LoadSettingsProviders(&catalog, good, &err));
+
+  const ProviderEntry* vllm = Catalog_FindProvider(&catalog, SVL("vllm"));
+  const ProviderEntry* corp = Catalog_FindProvider(&catalog, SVL("corp"));
+  CHECK_ALL(vllm != nullptr, corp != nullptr);
+  if (vllm) {
+    CHECK_ALL(vllm->Configured, vllm->AuthKind == ProviderAuthKind::None,
+              vllm->Api == WireApi::OpenAICompletions,
+              StrView_EqCStr(vllm->DefaultModel, "qwen-32b"),
+              vllm->Headers.Count == 1,
+              StrView_EqCStr(vllm->Headers.Data[0].Name, "X-Tenant"),
+              StrView_EqCStr(vllm->Headers.Data[0].Value, "dev"));
+    const Model* qwen = Catalog_FindModelInProvider(vllm, SVL("qwen-32b"));
+    CHECK_ALL(qwen != nullptr, qwen && qwen->ContextWindow == 131072,
+              qwen && qwen->MaxTokens == 8192, qwen && qwen->Reasoning);
+  }
+  if (corp) {
+    CHECK_ALL(corp->Api == WireApi::AnthropicMessages,
+              corp->ApiKeyRef.Kind == KeyRefKind::Env,
+              StrView_EqCStr(corp->ApiKeyRef.Name, "CORP_ANTHROPIC_KEY"));
+  }
+
+  CHECK_ALL(Catalog_IsLoopbackUrl(SVL("http://127.0.0.1:11434/v1")),
+            Catalog_IsLoopbackUrl(SVL("http://localhost:1234/v1")),
+            Catalog_IsLoopbackUrl(SVL("http://[::1]:8080/v1")),
+            !Catalog_IsLoopbackUrl(SVL("https://api.openai.com/v1")),
+            !Catalog_IsLoopbackUrl(SVL("http://localhost.evil.com/v1")));
+  ArenaRelease(&a);
+}
+
+void TestProviderCacheRoundTrip() {
+  Arena a = ArenaCreate();
+  const char* root = "clippi_catalog_cache_test";
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+
+  Model models[2] = {};
+  models[0].Id = SVL("live-model-1");
+  models[0].Name = SVL("Live Model 1");
+  models[0].Provider = SVL("openai");
+  models[0].Api = WireApi::OpenAIResponses;
+  models[0].ContextWindow = 200000;
+  models[0].MaxTokens = 16384;
+  models[0].Reasoning = true;
+  models[0].EffortMask = ModelEffort_Bit(ModelEffort::Low) | ModelEffort_Bit(ModelEffort::High);
+  models[0].DefaultEffort = ModelEffort::High;
+
+  models[1].Id = SVL("live-model-2");
+  models[1].Name = SVL("Live Model 2");
+  models[1].Provider = SVL("openai");
+  models[1].Api = WireApi::OpenAIResponses;
+  models[1].ContextWindow = 64000;
+  models[1].MaxTokens = 4096;
+
+  CHECK(Catalog_SaveProviderCache(SV(root), SVL("openai"), models, 2));
+
+  Catalog reloaded = {};
+  Catalog_Init(&reloaded, &a);
+  Catalog_LoadCachedOverlays(&reloaded, SV(root));
+  const ProviderEntry* openai = Catalog_FindProvider(&reloaded, SVL("openai"));
+  CHECK(openai != nullptr);
+  const Model* m1 = openai ? Catalog_FindModelInProvider(openai, SVL("live-model-1")) : nullptr;
+  CHECK(m1 != nullptr);
+  if (m1) {
+    CHECK_ALL(m1->ContextWindow == 200000, m1->MaxTokens == 16384, m1->Reasoning,
+              m1->DefaultEffort == ModelEffort::High,
+              (m1->EffortMask & ModelEffort_Bit(ModelEffort::Low)) != 0);
+  }
+
+  remove("clippi_catalog_cache_test/models/openai.json");
+#if defined(_WIN32)
+  _rmdir("clippi_catalog_cache_test/models");
+  _rmdir(root);
+#else
+  rmdir("clippi_catalog_cache_test/models");
+  rmdir(root);
+#endif
+  ArenaRelease(&a);
+}
+
+}
+
+void TestCatalog() {
+  TestBuiltinsAndLookup();
+  TestSplitAndResolve();
+  TestModelsDevOverlay();
+  TestSettingsProvidersAndValidation();
+  TestProviderCacheRoundTrip();
+}

@@ -86,12 +86,56 @@ struct Usage {
   u32 CacheRead;
   u32 Reasoning;
   u32 TotalTokens;
+  u32 CacheWrite;
 };
 
 inline u64 Usage_TotalTokens(const Usage* use) {
   if (!use) return 0;
   if (use->TotalTokens) return use->TotalTokens;
-  return (u64)use->Input + (u64)use->CacheRead + (u64)use->Output;
+  return (u64)use->Input + (u64)use->CacheRead + (u64)use->CacheWrite +
+         (u64)use->Output;
+}
+
+enum class WireApi : u8 {
+  None,
+  OpenAIResponses,
+  OpenAICompletions,
+  AnthropicMessages,
+  GoogleGemini,
+};
+
+inline StrView WireApi_Name(WireApi api) {
+  switch (api) {
+    case WireApi::OpenAIResponses: return SVL("openai-responses");
+    case WireApi::OpenAICompletions: return SVL("openai-completions");
+    case WireApi::AnthropicMessages: return SVL("anthropic-messages");
+    case WireApi::GoogleGemini: return SVL("google-gemini");
+    case WireApi::None: return {};
+  }
+  return {};
+}
+
+inline bool WireApi_Parse(StrView text, WireApi* out) {
+  if (!out) return false;
+  if (StrView_EqCStr(text, "openai-responses") || StrView_EqCStr(text, "responses")) {
+    *out = WireApi::OpenAIResponses;
+    return true;
+  }
+  if (StrView_EqCStr(text, "openai-completions") || StrView_EqCStr(text, "completions") ||
+      StrView_EqCStr(text, "openai")) {
+    *out = WireApi::OpenAICompletions;
+    return true;
+  }
+  if (StrView_EqCStr(text, "anthropic-messages") || StrView_EqCStr(text, "anthropic")) {
+    *out = WireApi::AnthropicMessages;
+    return true;
+  }
+  if (StrView_EqCStr(text, "google-gemini") || StrView_EqCStr(text, "google") ||
+      StrView_EqCStr(text, "gemini")) {
+    *out = WireApi::GoogleGemini;
+    return true;
+  }
+  return false;
 }
 
 enum class StopReason : u8 { Stop, Length, ToolUse, Error, Aborted };
@@ -165,6 +209,7 @@ struct Message {
   StrView ErrorMessage;
   StrView Model;
   StrView Provider;
+  WireApi Wire;
 
   StrView ToolCallId;
   StrView ToolName;
@@ -223,6 +268,7 @@ struct Model {
   StrView Name;
   StrView Provider;
   StrView BaseUrl;
+  WireApi Api;
   u32 ContextWindow;
   u32 MaxTokens;
   bool Reasoning;
@@ -230,6 +276,19 @@ struct Model {
   ModelEffort DefaultEffort;
   u32 ContextWindowOptions[MODEL_CONTEXT_WINDOW_OPTION_CAPACITY];
   u8 ContextWindowOptionCount;
+};
+
+enum class ProviderModelListStatus : u8 {
+  Success,
+  Unavailable,
+  Failed,
+};
+
+struct ProviderModelList {
+  ProviderModelListStatus Status;
+  Model* Models;
+  u32 Count;
+  StrView Error;
 };
 
 inline bool Model_SupportsEffort(const Model* model, ModelEffort effort) {
