@@ -237,10 +237,10 @@ void TestRunStream(Arena* arena) {
   steps[0].Text = SVL("working");
   steps[0].Tools = calls;
   steps[0].ToolCount = 1;
-  steps[0].Use = {120, 30, 80, 15, 230};
+  steps[0].Use = {120, 30, 80, 15, 230, 0};
   steps[1].Text = SVL("done");
   steps[1].Stop = StopReason::Stop;
-  steps[1].Use = {50, 20, 100, 5, 0};
+  steps[1].Use = {50, 20, 100, 5, 0, 0};
   ScriptProvider script = {steps, 2, 0};
 
   AgentHarnessConfig config = {};

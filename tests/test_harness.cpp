@@ -582,11 +582,11 @@ bool UsageRetryProviderStream(void* context, Arena* arena, const Model* model, c
   if (state->Calls++ == 0) {
     out->Stop = StopReason::Error;
     out->ErrorMessage = SVL("provider overloaded; please retry");
-    out->Use = Usage{3, 2, 1, 0, 9};
+    out->Use = Usage{3, 2, 1, 0, 9, 0};
     return false;
   }
   out->Stop = StopReason::Stop;
-  out->Use = Usage{5, 4, 2, 3, 0};
+  out->Use = Usage{5, 4, 2, 3, 0, 0};
   Array_Push(&out->Content, Content_Text(SVL("completed")));
   return true;
 }
@@ -1378,7 +1378,7 @@ static void TestHarnessTranscriptOwnership() {
   Array_Push(&expected[0].Content, Content_Image(SVL("dXNlcg=="), SVL("image/png")));
   expected[1] = Message_AssistantEmpty(&arena);
   expected[1].Stop = StopReason::ToolUse;
-  expected[1].Use = Usage{7, 5, 3, 2, 17};
+  expected[1].Use = Usage{7, 5, 3, 2, 17, 0};
   expected[1].Model = SVL("owned-model");
   expected[1].Provider = SVL("owned-provider");
   expected[1].ErrorMessage = SVL("owned diagnostic");
