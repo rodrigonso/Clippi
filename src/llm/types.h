@@ -86,7 +86,7 @@ struct Usage {
   u32 CacheRead;
   u32 Reasoning;
   u32 TotalTokens;
-  u32 CacheWrite;
+  u32 CacheWrite = 0;
 };
 
 inline u64 Usage_TotalTokens(const Usage* use) {

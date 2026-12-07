@@ -10,7 +10,6 @@
 #include "app/memory.h"
 #include "app/permission_reviewer.h"
 #include "app/prompt_context.h"
-#include "app/provider_registry.h"
 #include "app/runtime.h"
 #include "app/wiki.h"
 #include "base/config_file.h"
@@ -19,6 +18,7 @@
 #include "base/sysinfo.h"
 #include "check.h"
 #include "json/json.h"
+#include "llm/catalog.h"
 #include "script_provider.h"
 #include "session/jsonl_repository.h"
 #include "session/memory_repository.h"
@@ -566,9 +566,13 @@ void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
   SessionInfo info = {};
   CHECK(SessionResult_IsOk(sessions.Create(sessions.Ctx, a, &create, &log, &info)));
 
-  const ProviderSpec* spec = ProviderRegistry_At(0);
-  CHECK(spec != nullptr);
-  Model model = spec->CreateModel(a, spec, spec->DefaultModel);
+  Catalog catalog = {};
+  Catalog_Init(&catalog, a);
+  CHECK(catalog.Providers.Count > 0);
+  const ProviderEntry* provider = &catalog.Providers.Data[0];
+  Model model = {};
+  CHECK(Catalog_ResolveModel(&catalog, a, provider->Id, provider->DefaultModel,
+                             &provider, &model));
 
   ScriptStep firstThreadSteps[1] = {};
   firstThreadSteps[0].Text = SVL("Noted the build command.");
@@ -601,14 +605,15 @@ void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
   config.ProviderImpl = ScriptProvider_Make(&firstThreadScript);
   config.WorkingDirectory = workReal;
   config.PermissionReviewer = PermissionReviewer_ForProvider(
-      a, agentDir, spec, {}, config.ProviderImpl, nullptr, nullptr,
+      a, &catalog, provider, {}, config.ProviderImpl, nullptr, nullptr,
       &config.PermissionReviewerModel);
   AgentHarness harness = {};
   CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
 
   InteractiveRuntime rt = {};
   InteractiveRuntime_Init(&rt, a);
-  rt.Spec = spec;
+  rt.ModelCatalog = &catalog;
+  rt.ProviderInfo = provider;
   rt.CurrentModel = model;
   rt.Harness = &harness;
   rt.Sessions = &sessions;
