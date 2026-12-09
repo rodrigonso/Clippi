@@ -23,6 +23,7 @@ struct ExecSandbox {
 };
 
 StrView Exec_BuildMacOSSandboxProfile(Arena* arena, const ExecSandbox* sandbox);
+StrView Exec_ShellLabel();
 
 ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
                              volatile i32* abort, ExecChunkFn onData,

@@ -83,9 +83,10 @@ session switch.
 
 Prompt prose lives in `prompts/*.md`, embedded at build time as
 `PROMPT_<STEM>` (`prompts/prompt_text.h`); code fills in `{{placeholders}}`.
-The agent exposes `shell` (PowerShell on Windows, `/bin/bash -lc` on
-macOS/Linux), `persistent_shell` (piped cross-turn sessions), and `ask_user`,
-keeping the system prompt short and unconstrained.
+The agent exposes `shell` (Git Bash on Windows with PowerShell fallback and
+`CLIPPI_SHELL` override; `/bin/bash -lc` on macOS/Linux), `persistent_shell`
+(piped cross-turn sessions), and `ask_user`, keeping the system prompt short and
+unconstrained.
 
 `FreehandContextExtension` (`src/app/freehand_context.{h,cpp}`) appends a
 per-turn `[meter]` usage footer to the last tool result of each turn and

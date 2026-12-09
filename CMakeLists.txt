@@ -212,6 +212,16 @@ if(CLIPPI_BUILD_CLI)
   if(WIN32)
     target_sources(clippi_cli PRIVATE src/term/term_win.cpp)
     target_link_libraries(clippi_cli PUBLIC ws2_32 crypt32 advapi32 user32 shell32)
+    if(MSVC)
+      target_link_libraries(clippi_cli INTERFACE delayimp)
+      target_link_options(clippi_cli INTERFACE
+        /DELAYLOAD:SHELL32.dll
+        /DELAYLOAD:USER32.dll
+        /DELAYLOAD:CRYPT32.dll
+        /DELAYLOAD:WS2_32.dll
+        /DELAYLOAD:bcrypt.dll
+        /DELAYLOAD:ADVAPI32.dll)
+    endif()
   else()
     target_sources(clippi_cli PRIVATE src/term/term_posix.cpp)
     if(APPLE)

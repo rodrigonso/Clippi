@@ -4,6 +4,7 @@
 #include "app/wiki.h"
 #include "base/config_file.h"
 #include "prompts/prompts.h"
+#include "tools/exec.h"
 #include "tools/fs.h"
 
 namespace {
@@ -342,13 +343,7 @@ bool AppendToolList(const PromptContextOptions* options, StrBuf* prompt) {
 }
 
 StrView RuntimeShellLabel() {
-#if defined(_WIN32)
-  return SVL("Windows (PowerShell)");
-#elif defined(__APPLE__)
-  return SVL("macOS (bash)");
-#else
-  return SVL("Linux (bash)");
-#endif
+  return Exec_ShellLabel();
 }
 
 bool BuildDefaultPrompt(PromptContext* context,

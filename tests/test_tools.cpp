@@ -358,16 +358,22 @@ static void TestShellCapture() {
   ArenaRelease(&source);
 }
 
+static bool TestUsesPowerShell() {
+  return StrView_Contains(Exec_ShellLabel(), "PowerShell");
+}
+
 static StrView ShellTestCommand(Arena* arena, const char* subcommand,
                                 const char* argument) {
   StrView exe = Fs_RealPath(arena, SV(g_test_executable));
   StrBuf command = StrBuf_Make(arena, exe.Length + 64);
-#if defined(_WIN32)
-  StrBuf_AppendCStr(&command, "& \"");
-#else
-  StrBuf_AppendChar(&command, '"');
-#endif
-  StrBuf_Append(&command, exe);
+  if (TestUsesPowerShell()) {
+    StrBuf_AppendCStr(&command, "& \"");
+    StrBuf_Append(&command, exe);
+  } else {
+    StrBuf_AppendChar(&command, '"');
+    for (u32 i = 0; i < exe.Length; i++)
+      StrBuf_AppendChar(&command, exe.Data[i] == '\\' ? '/' : exe.Data[i]);
+  }
   StrBuf_AppendCStr(&command, "\" ");
   StrBuf_AppendCStr(&command, subcommand);
   StrBuf_AppendChar(&command, ' ');
@@ -542,11 +548,9 @@ static void TestShellOverflow(Arena* a) {
     for (u32 i = 0; i < 3000; i++) fprintf(f, "line %u padding padding\n", i);
     fclose(f);
   }
-#if defined(_WIN32)
-  StrView command = SVL("{\"command\":\"type clippi_tool_shell_big.txt\"}");
-#else
-  StrView command = SVL("{\"command\":\"cat clippi_tool_shell_big.txt\"}");
-#endif
+  StrView command = TestUsesPowerShell()
+                        ? SVL("{\"command\":\"type clippi_tool_shell_big.txt\"}")
+                        : SVL("{\"command\":\"cat clippi_tool_shell_big.txt\"}");
 
   const char* sessionDir = "clippi_tool_shell_session";
   ShellToolContext context = {};
@@ -661,11 +665,10 @@ static void TestShell(Arena* a) {
 
     ToolResult toOut = {};
     StrBuf toErr = StrBuf_Make(a, 64);
-#if defined(_WIN32)
-    StrView sleepCmd = SVL("{\"command\":\"Start-Sleep -Seconds 10\",\"timeout_ms\":500}");
-#else
-    StrView sleepCmd = SVL("{\"command\":\"sleep 10\",\"timeout_ms\":500}");
-#endif
+    StrView sleepCmd =
+        TestUsesPowerShell()
+            ? SVL("{\"command\":\"Start-Sleep -Seconds 10\",\"timeout_ms\":500}")
+            : SVL("{\"command\":\"sleep 10\",\"timeout_ms\":500}");
     bool toOk = RunTool(shell, a, sleepCmd, &toOut, &toErr);
     CHECK_ALL(!toOk, StrView_Contains(StrBuf_View(&toErr), "timed out after 500 ms"));
   }
@@ -680,19 +683,56 @@ static void TestShell(Arena* a) {
 
     ToolResult recovered = {};
     StrBuf recoveredErr = StrBuf_Make(a, 64);
-    bool recoveredOk = RunTool(
-        shell, a, SVL("{\"command\":\"cmd /c exit 7; Write-Output recovered\"}"),
-        &recovered, &recoveredErr);
+    StrView recoveredCmd =
+        TestUsesPowerShell()
+            ? SVL("{\"command\":\"cmd /c exit 7; Write-Output recovered\"}")
+            : SVL("{\"command\":\"cmd /c exit 7; echo recovered\"}");
+    bool recoveredOk = RunTool(shell, a, recoveredCmd, &recovered, &recoveredErr);
     CHECK_ALL(recoveredOk, recovered.Content.Count == 1,
               StrView_Contains(recovered.Content.Data[0].Text, "recovered"));
 
     ToolResult utf8 = {};
     StrBuf utf8Err = StrBuf_Make(a, 64);
-    bool utf8Ok = RunTool(
-        shell, a, SVL("{\"command\":\"Write-Output 'caf\\u00e9 \\u4e2d\\u6587'\"}"),
-        &utf8, &utf8Err);
+    StrView utf8Cmd =
+        TestUsesPowerShell()
+            ? SVL("{\"command\":\"Write-Output 'caf\\u00e9 \\u4e2d\\u6587'\"}")
+            : SVL("{\"command\":\"printf '%s\\n' 'caf\\u00e9 \\u4e2d\\u6587'\"}");
+    bool utf8Ok = RunTool(shell, a, utf8Cmd, &utf8, &utf8Err);
     CHECK_ALL(utf8Ok, utf8.Content.Count == 1,
               StrView_Contains(utf8.Content.Data[0].Text, "caf\xc3\xa9 \xe4\xb8\xad\xe6\x96\x87"));
+
+    if (!TestUsesPowerShell()) {
+      ToolResult multi = {};
+      StrBuf multiErr = StrBuf_Make(a, 64);
+      CHECK(RunTool(shell, a,
+                    SVL("{\"command\":\"x=alpha\\ny=beta\\necho $x-$y\"}"),
+                    &multi, &multiErr));
+      CHECK(multi.Content.Count == 1 &&
+            StrView_Contains(multi.Content.Data[0].Text, "alpha-beta"));
+
+      StrBuf hugeCmd = StrBuf_Make(a, 10000);
+      StrBuf_AppendCStr(&hugeCmd, "{\"command\":\"# ");
+      for (u32 i = 0; i < 8500; i++) StrBuf_AppendChar(&hugeCmd, 'a');
+      StrBuf_AppendCStr(&hugeCmd, "\\necho huge_script_ok\"}");
+      ToolResult huge = {};
+      StrBuf hugeErr = StrBuf_Make(a, 64);
+      CHECK(RunTool(shell, a, StrBuf_View(&hugeCmd), &huge, &hugeErr));
+      CHECK(huge.Content.Count == 1 &&
+            StrView_Contains(huge.Content.Data[0].Text, "huge_script_ok"));
+    }
+
+    wchar_t savedShell[MAX_PATH];
+    DWORD savedLen = GetEnvironmentVariableW(L"CLIPPI_SHELL", savedShell, MAX_PATH);
+    bool hadSaved = savedLen > 0 && savedLen < MAX_PATH;
+    SetEnvironmentVariableW(L"CLIPPI_SHELL", L"powershell");
+    CHECK(StrView_Eq(Exec_ShellLabel(), SVL("Windows (PowerShell)")));
+    ToolResult psOut = {};
+    StrBuf psErr = StrBuf_Make(a, 64);
+    CHECK(RunTool(shell, a, SVL("{\"command\":\"Write-Output 'ps_override_ok'\"}"),
+                  &psOut, &psErr));
+    CHECK(psOut.Content.Count == 1 &&
+          StrView_Contains(psOut.Content.Data[0].Text, "ps_override_ok"));
+    SetEnvironmentVariableW(L"CLIPPI_SHELL", hadSaved ? savedShell : nullptr);
   }
 #endif
 
@@ -920,11 +960,10 @@ static void TestExecSandbox(Arena* arena) {
   Tool shell = ShellTool(&ctx);
   ToolResult out = {};
   StrBuf err = StrBuf_Make(arena, 256);
-#if defined(_WIN32)
-  StrView probeCmd = SVL("{\"command\":\"Write-Output \\\"sb=$env:CLIPPI_SANDBOX\\\"\"}");
-#else
-  StrView probeCmd = SVL("{\"command\":\"echo sb=$CLIPPI_SANDBOX\"}");
-#endif
+  StrView probeCmd =
+      TestUsesPowerShell()
+          ? SVL("{\"command\":\"Write-Output \\\"sb=$env:CLIPPI_SANDBOX\\\"\"}")
+          : SVL("{\"command\":\"echo sb=$CLIPPI_SANDBOX\"}");
   CHECK(RunTool(shell, arena, probeCmd, &out, &err));
   CHECK(out.Content.Count == 1 &&
         StrView_Contains(out.Content.Data[0].Text, "sb=1"));
@@ -1058,13 +1097,11 @@ static void TestPersistentShell(Arena* a) {
     StrBuf setArgs = StrBuf_Make(a, 128);
     StrBuf_AppendCStr(&setArgs, "{\"action\":\"write\",\"session_id\":\"");
     StrBuf_Append(&setArgs, sid);
-#if defined(_WIN32)
-    StrBuf_AppendCStr(&setArgs,
-                      "\",\"input\":\"$clippi_var = 'stateful42'\\n\",\"wait_ms\":500}");
-#else
-    StrBuf_AppendCStr(&setArgs,
-                      "\",\"input\":\"CLIPPI_VAR=stateful42\\n\",\"wait_ms\":500}");
-#endif
+    StrBuf_AppendCStr(
+        &setArgs,
+        TestUsesPowerShell()
+            ? "\",\"input\":\"$clippi_var = 'stateful42'\\n\",\"wait_ms\":500}"
+            : "\",\"input\":\"CLIPPI_VAR=stateful42\\n\",\"wait_ms\":500}");
     ToolResult setOut = {};
     StrBuf setErr = StrBuf_Make(a, 128);
     CHECK(RunTool(tool, a, StrBuf_View(&setArgs), &setOut, &setErr));
@@ -1072,13 +1109,11 @@ static void TestPersistentShell(Arena* a) {
     StrBuf echoArgs = StrBuf_Make(a, 128);
     StrBuf_AppendCStr(&echoArgs, "{\"action\":\"write\",\"session_id\":\"");
     StrBuf_Append(&echoArgs, sid);
-#if defined(_WIN32)
-    StrBuf_AppendCStr(&echoArgs,
-                      "\",\"input\":\"Write-Output $clippi_var\\n\",\"wait_ms\":3000}");
-#else
-    StrBuf_AppendCStr(&echoArgs,
-                      "\",\"input\":\"echo $CLIPPI_VAR\\n\",\"wait_ms\":3000}");
-#endif
+    StrBuf_AppendCStr(
+        &echoArgs,
+        TestUsesPowerShell()
+            ? "\",\"input\":\"Write-Output $clippi_var\\n\",\"wait_ms\":3000}"
+            : "\",\"input\":\"echo $CLIPPI_VAR\\n\",\"wait_ms\":3000}");
     ToolResult echoOut = {};
     StrBuf echoErr = StrBuf_Make(a, 128);
     CHECK(RunTool(tool, a, StrBuf_View(&echoArgs), &echoOut, &echoErr));
@@ -1099,15 +1134,12 @@ static void TestPersistentShell(Arena* a) {
   {
     ToolResult bg = {};
     StrBuf bgErr = StrBuf_Make(a, 128);
-#if defined(_WIN32)
-    StrView bgStart = SVL(
-        "{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 400; "
-        "Write-Output bg_done\",\"wait_ms\":50}");
-#else
-    StrView bgStart = SVL(
-        "{\"action\":\"start\",\"command\":\"sleep 0.4; echo bg_done\","
-        "\"wait_ms\":50}");
-#endif
+    StrView bgStart =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 400; "
+                  "Write-Output bg_done\",\"wait_ms\":50}")
+            : SVL("{\"action\":\"start\",\"command\":\"sleep 0.4; echo bg_done\","
+                  "\"wait_ms\":50}");
     CHECK(RunTool(tool, a, bgStart, &bg, &bgErr));
     CHECK(bg.Content.Count == 1);
     CHECK(StrView_Contains(bg.Content.Data[0].Text, "status: running"));
@@ -1141,15 +1173,12 @@ static void TestPersistentShell(Arena* a) {
   {
     ToolResult st = {};
     StrBuf stErr = StrBuf_Make(a, 128);
-#if defined(_WIN32)
-    StrView multiStart = SVL(
-        "{\"action\":\"start\",\"command\":\"Write-Output chunk1; "
-        "Start-Sleep -Milliseconds 350; Write-Output chunk2\",\"wait_ms\":0}");
-#else
-    StrView multiStart = SVL(
-        "{\"action\":\"start\",\"command\":\"echo chunk1; sleep 0.35; "
-        "echo chunk2\",\"wait_ms\":0}");
-#endif
+    StrView multiStart =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"Write-Output chunk1; "
+                  "Start-Sleep -Milliseconds 350; Write-Output chunk2\",\"wait_ms\":0}")
+            : SVL("{\"action\":\"start\",\"command\":\"echo chunk1; sleep 0.35; "
+                  "echo chunk2\",\"wait_ms\":0}");
     CHECK(RunTool(tool, a, multiStart, &st, &stErr));
     CHECK(st.Content.Count == 1);
     StrView sid = ExtractSessionId(st.Content.Data[0].Text);
@@ -1173,15 +1202,12 @@ static void TestPersistentShell(Arena* a) {
   {
     ToolResult st = {};
     StrBuf stErr = StrBuf_Make(a, 128);
-#if defined(_WIN32)
-    StrView eofStart = SVL(
-        "{\"action\":\"start\",\"command\":\"$t = [Console]::In.ReadToEnd(); "
-        "Write-Output ('got:' + $t.Trim())\",\"wait_ms\":100}");
-#else
-    StrView eofStart = SVL(
-        "{\"action\":\"start\",\"command\":\"read line; echo got:$line\","
-        "\"wait_ms\":100}");
-#endif
+    StrView eofStart =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"$t = [Console]::In.ReadToEnd(); "
+                  "Write-Output ('got:' + $t.Trim())\",\"wait_ms\":100}")
+            : SVL("{\"action\":\"start\",\"command\":\"read line; echo got:$line\","
+                  "\"wait_ms\":100}");
     CHECK(RunTool(tool, a, eofStart, &st, &stErr));
     StrView sid = ExtractSessionId(st.Content.Data[0].Text);
     CHECK(sid.Length > 0);
@@ -1213,13 +1239,10 @@ static void TestPersistentShell(Arena* a) {
     CHECK(!RunTool(tool, a, SVL("{\"action\":\"write\",\"session_id\":\"ps-1\"}"),
                    &out, &err3));
 
-#if defined(_WIN32)
-    StrView sleepStart = SVL(
-        "{\"action\":\"start\",\"command\":\"Start-Sleep -Seconds 30\",\"wait_ms\":50}");
-#else
-    StrView sleepStart = SVL(
-        "{\"action\":\"start\",\"command\":\"sleep 30\",\"wait_ms\":50}");
-#endif
+    StrView sleepStart =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"Start-Sleep -Seconds 30\",\"wait_ms\":50}")
+            : SVL("{\"action\":\"start\",\"command\":\"sleep 30\",\"wait_ms\":50}");
     ToolResult s1 = {};
     StrBuf e1 = StrBuf_Make(a, 128);
     CHECK(RunTool(tool, a, sleepStart, &s1, &e1));
@@ -1283,16 +1306,13 @@ static void TestPersistentShellWaitAndUntil(Arena* a) {
     u64 t0 = MonotonicMillis();
     ToolResult out = {};
     StrBuf err = StrBuf_Make(a, 128);
-#if defined(_WIN32)
-    StrView cmd = SVL(
-        "{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 150; "
-        "Write-Output READY_NOW; Start-Sleep -Seconds 20\","
-        "\"until\":\"READY_NOW\",\"wait_ms\":15000}");
-#else
-    StrView cmd = SVL(
-        "{\"action\":\"start\",\"command\":\"sleep 0.15; echo READY_NOW; "
-        "sleep 20\",\"until\":\"READY_NOW\",\"wait_ms\":15000}");
-#endif
+    StrView cmd =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 150; "
+                  "Write-Output READY_NOW; Start-Sleep -Seconds 20\","
+                  "\"until\":\"READY_NOW\",\"wait_ms\":15000}")
+            : SVL("{\"action\":\"start\",\"command\":\"sleep 0.15; echo READY_NOW; "
+                  "sleep 20\",\"until\":\"READY_NOW\",\"wait_ms\":15000}");
     CHECK(RunTool(tool, a, cmd, &out, &err));
     u64 elapsed = MonotonicMillis() - t0;
     CHECK(out.Content.Count == 1);
@@ -1307,17 +1327,14 @@ static void TestPersistentShellWaitAndUntil(Arena* a) {
   {
     ToolResult st = {};
     StrBuf err = StrBuf_Make(a, 128);
-#if defined(_WIN32)
-    StrView startCmd = SVL(
-        "{\"action\":\"start\",\"command\":\"[Console]::Out.Write('REA'); "
-        "[Console]::Out.Flush(); Start-Sleep -Milliseconds 200; "
-        "[Console]::Out.WriteLine('DY_SPLIT'); Start-Sleep -Seconds 20\","
-        "\"wait_ms\":0}");
-#else
-    StrView startCmd = SVL(
-        "{\"action\":\"start\",\"command\":\"printf REA; sleep 0.2; "
-        "printf 'DY_SPLIT\\n'; sleep 20\",\"wait_ms\":0}");
-#endif
+    StrView startCmd =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"[Console]::Out.Write('REA'); "
+                  "[Console]::Out.Flush(); Start-Sleep -Milliseconds 200; "
+                  "[Console]::Out.WriteLine('DY_SPLIT'); Start-Sleep -Seconds 20\","
+                  "\"wait_ms\":0}")
+            : SVL("{\"action\":\"start\",\"command\":\"printf REA; sleep 0.2; "
+                  "printf 'DY_SPLIT\\n'; sleep 20\",\"wait_ms\":0}");
     CHECK(RunTool(tool, a, startCmd, &st, &err));
     StrView sid = ExtractSessionId(st.Content.Data[0].Text);
     CHECK(sid.Length > 0);
@@ -1352,17 +1369,13 @@ static void TestPersistentShellWaitAndUntil(Arena* a) {
     StrBuf wrArgs = StrBuf_Make(a, 256);
     StrBuf_AppendCStr(&wrArgs, "{\"action\":\"write\",\"session_id\":\"");
     StrBuf_Append(&wrArgs, sid);
-#if defined(_WIN32)
     StrBuf_AppendCStr(
         &wrArgs,
-        "\",\"input\":\"Write-Output step1; Start-Sleep -Milliseconds 300; "
-        "Write-Output STEP_DONE\\n\",\"until\":\"STEP_DONE\",\"wait_ms\":10000}");
-#else
-    StrBuf_AppendCStr(
-        &wrArgs,
-        "\",\"input\":\"echo step1; sleep 0.3; echo STEP_DONE\\n\","
-        "\"until\":\"STEP_DONE\",\"wait_ms\":10000}");
-#endif
+        TestUsesPowerShell()
+            ? "\",\"input\":\"Write-Output step1; Start-Sleep -Milliseconds 300; "
+              "Write-Output STEP_DONE\\n\",\"until\":\"STEP_DONE\",\"wait_ms\":10000}"
+            : "\",\"input\":\"echo step1; sleep 0.3; echo STEP_DONE\\n\","
+              "\"until\":\"STEP_DONE\",\"wait_ms\":10000}");
     ToolResult wr = {};
     StrBuf wrErr = StrBuf_Make(a, 128);
     CHECK(RunTool(tool, a, StrBuf_View(&wrArgs), &wr, &wrErr));
@@ -1378,19 +1391,16 @@ static void TestPersistentShellWaitAndUntil(Arena* a) {
     ToolResult slow = {};
     ToolResult fast = {};
     StrBuf err = StrBuf_Make(a, 128);
-#if defined(_WIN32)
-    StrView slowCmd = SVL(
-        "{\"action\":\"start\",\"command\":\"Start-Sleep -Seconds 20\",\"wait_ms\":0}");
-    StrView fastCmd = SVL(
-        "{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 250; "
-        "Write-Output fast_finished\",\"wait_ms\":0}");
-#else
-    StrView slowCmd = SVL(
-        "{\"action\":\"start\",\"command\":\"sleep 20\",\"wait_ms\":0}");
-    StrView fastCmd = SVL(
-        "{\"action\":\"start\",\"command\":\"sleep 0.25; echo fast_finished\","
-        "\"wait_ms\":0}");
-#endif
+    StrView slowCmd =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"Start-Sleep -Seconds 20\",\"wait_ms\":0}")
+            : SVL("{\"action\":\"start\",\"command\":\"sleep 20\",\"wait_ms\":0}");
+    StrView fastCmd =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 250; "
+                  "Write-Output fast_finished\",\"wait_ms\":0}")
+            : SVL("{\"action\":\"start\",\"command\":\"sleep 0.25; echo fast_finished\","
+                  "\"wait_ms\":0}");
     CHECK(RunTool(tool, a, slowCmd, &slow, &err));
     StrView slowSid = ExtractSessionId(slow.Content.Data[0].Text);
     CHECK(RunTool(tool, a, fastCmd, &fast, &err));
@@ -1430,21 +1440,18 @@ static void TestPersistentShellWaitAndUntil(Arena* a) {
     ToolResult sa = {};
     ToolResult sb = {};
     StrBuf err = StrBuf_Make(a, 128);
-#if defined(_WIN32)
-    StrView cmdA = SVL(
-        "{\"action\":\"start\",\"command\":\"Write-Output alpha_buffered; "
-        "Start-Sleep -Seconds 20\",\"wait_ms\":0}");
-    StrView cmdB = SVL(
-        "{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 300; "
-        "Write-Output SERVER_READY; Start-Sleep -Seconds 20\",\"wait_ms\":0}");
-#else
-    StrView cmdA = SVL(
-        "{\"action\":\"start\",\"command\":\"echo alpha_buffered; sleep 20\","
-        "\"wait_ms\":0}");
-    StrView cmdB = SVL(
-        "{\"action\":\"start\",\"command\":\"sleep 0.3; echo SERVER_READY; "
-        "sleep 20\",\"wait_ms\":0}");
-#endif
+    StrView cmdA =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"Write-Output alpha_buffered; "
+                  "Start-Sleep -Seconds 20\",\"wait_ms\":0}")
+            : SVL("{\"action\":\"start\",\"command\":\"echo alpha_buffered; sleep 20\","
+                  "\"wait_ms\":0}");
+    StrView cmdB =
+        TestUsesPowerShell()
+            ? SVL("{\"action\":\"start\",\"command\":\"Start-Sleep -Milliseconds 300; "
+                  "Write-Output SERVER_READY; Start-Sleep -Seconds 20\",\"wait_ms\":0}")
+            : SVL("{\"action\":\"start\",\"command\":\"sleep 0.3; echo SERVER_READY; "
+                  "sleep 20\",\"wait_ms\":0}");
     CHECK(RunTool(tool, a, cmdA, &sa, &err));
     StrView sidA = ExtractSessionId(sa.Content.Data[0].Text);
     CHECK(RunTool(tool, a, cmdB, &sb, &err));

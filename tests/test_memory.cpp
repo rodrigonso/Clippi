@@ -23,6 +23,7 @@
 #include "session/jsonl_repository.h"
 #include "session/memory_repository.h"
 #include "session/metadata.h"
+#include "tools/exec.h"
 #include "tools/fs.h"
 #include "tools/tools.h"
 
@@ -343,16 +344,12 @@ void TestDreamExecute(Arena* a, StrView root) {
   journaled.TranscriptPath = SVL("C:/sessions/dream-src.jsonl");
   CHECK(WikiJournal_Append(a, location.Journal, &journaled));
 
-#if defined(_WIN32)
   ScriptToolCall firstCalls[] = {
       {SVL("shell"), SVL("d1"),
-       SVL("{\"command\":\"Set-Content -NoNewline -Path pages/INDEX.md -Value "
-           "\\\"# Memory`n- Always use build.bat.`n\\\"\"}")}};
-#else
-  ScriptToolCall firstCalls[] = {
-      {SVL("shell"), SVL("d1"),
-       SVL("{\"command\":\"printf '%s\\n' '# Memory' '- Always use build.bat.' > pages/INDEX.md\"}")}};
-#endif
+       StrView_Contains(Exec_ShellLabel(), "PowerShell")
+           ? SVL("{\"command\":\"Set-Content -NoNewline -Path pages/INDEX.md -Value "
+                 "\\\"# Memory`n- Always use build.bat.`n\\\"\"}")
+           : SVL("{\"command\":\"printf '%s\\n' '# Memory' '- Always use build.bat.' > pages/INDEX.md\"}")}};
   ScriptStep steps[2] = {};
   steps[0].Tools = firstCalls;
   steps[0].ToolCount = 1;
@@ -653,19 +650,15 @@ void TestSessionSwitchRefreshesMemoryAfterDream(Arena* a, StrView root) {
 
   CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("Remember to use tools/build.ps1"))));
 
-#if defined(_WIN32)
   ScriptToolCall dreamCalls[] = {
       {SVL("shell"), SVL("d1"),
-       SVL("{\"command\":\"Set-Content -NoNewline -Path pages/INDEX.md -Value "
-           "\\\"# Project Memory`n- build.md: build commands`n\\\"; "
-           "Set-Content -NoNewline -Path pages/build.md -Value "
-           "\\\"Use tools/build.ps1.`n\\\"\"}")}};
-#else
-  ScriptToolCall dreamCalls[] = {
-      {SVL("shell"), SVL("d1"),
-       SVL("{\"command\":\"printf '%s\\n' '# Project Memory' '- build.md: build commands' > pages/INDEX.md && "
-           "printf '%s\\n' 'Use tools/build.ps1.' > pages/build.md\"}")}};
-#endif
+       StrView_Contains(Exec_ShellLabel(), "PowerShell")
+           ? SVL("{\"command\":\"Set-Content -NoNewline -Path pages/INDEX.md -Value "
+                 "\\\"# Project Memory`n- build.md: build commands`n\\\"; "
+                 "Set-Content -NoNewline -Path pages/build.md -Value "
+                 "\\\"Use tools/build.ps1.`n\\\"\"}")
+           : SVL("{\"command\":\"printf '%s\\n' '# Project Memory' '- build.md: build commands' > pages/INDEX.md && "
+                 "printf '%s\\n' 'Use tools/build.ps1.' > pages/build.md\"}")}};
   ScriptStep dreamSteps[2] = {};
   dreamSteps[0].Tools = dreamCalls;
   dreamSteps[0].ToolCount = 1;

@@ -29,7 +29,9 @@ Set `CLIPPI_PRINT_MEM=1` to print peak RSS on exit. Honors `NO_COLOR`.
 
 Built-in tools: `shell`, `persistent_shell`, and `ask_user`.
 
-- **`shell`:** Runs PowerShell (Windows) or `/bin/bash -lc` (macOS/Linux).
+- **`shell`:** Runs Git Bash on Windows (falling back to PowerShell, or
+  overridable via `CLIPPI_SHELL=powershell|bash|<path>`) and `/bin/bash -lc` on
+  macOS/Linux.
   Keeps the tail up to **2,000 lines / 50 KiB**; overflow spills to
   `shell-<hex>.log` in the session artifact directory (or OS temp under
   `--no-session`). Optional `timeout_ms` per call (max 3,600,000 ms; no default timeout).

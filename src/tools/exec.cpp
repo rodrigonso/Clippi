@@ -128,27 +128,40 @@ static bool Exec_SystemCmdPath(wchar_t* out, u32 capacity) {
   return true;
 }
 
-static wchar_t* Exec_ShellEnvironment(Arena* arena, bool sandboxed = false) {
-  static const wchar_t kEntry[] = L"NoDefaultCurrentDirectoryInExePath=1";
+static wchar_t* Exec_ShellEnvironment(Arena* arena, bool sandboxed = false,
+                                      bool gitBash = false,
+                                      const wchar_t* pathPrefix = nullptr) {
   static const wchar_t kSandboxEntry[] = L"CLIPPI_SANDBOX=1";
-  const int nameLength = 34;
+  static const wchar_t kMsysEntry[] = L"MSYS_NO_PATHCONV=1";
+  static const wchar_t kEntry[] = L"NoDefaultCurrentDirectoryInExePath=1";
+  static const wchar_t kPathName[] = L"PATH";
   const int sandboxNameLength = 14;
-  const u32 entryLength = (u32)(sizeof(kEntry) / sizeof(kEntry[0]));
+  const int msysNameLength = 16;
+  const int nameLength = 34;
+  const int pathNameLength = 4;
   const u32 sandboxLength = (u32)(sizeof(kSandboxEntry) / sizeof(kSandboxEntry[0]));
+  const u32 msysLength = (u32)(sizeof(kMsysEntry) / sizeof(kMsysEntry[0]));
+  const u32 entryLength = (u32)(sizeof(kEntry) / sizeof(kEntry[0]));
+  const usize pathPrefixLen = pathPrefix ? wcslen(pathPrefix) : 0;
   wchar_t* parent = GetEnvironmentStringsW();
   if (!parent) return nullptr;
   usize parentLength = 0;
   while (parent[parentLength]) parentLength += wcslen(parent + parentLength) + 1;
-  wchar_t* block = ArenaPushArray(arena, wchar_t,
-                                  parentLength + entryLength + sandboxLength + 1);
+  wchar_t* block = ArenaPushArray(
+      arena, wchar_t,
+      parentLength + sandboxLength + msysLength + entryLength + pathPrefixLen + 8);
   usize at = 0;
-  bool inserted = false;
   bool insertedSandbox = !sandboxed;
+  bool insertedMsys = !gitBash;
+  bool inserted = false;
+  bool sawPath = false;
   for (const wchar_t* entry = parent; *entry;) {
     usize length = wcslen(entry) + 1;
     const wchar_t* equals = entry[0] == L'=' ? nullptr : wcschr(entry, L'=');
-    int order = CSTR_LESS_THAN;
     int sandboxOrder = CSTR_LESS_THAN;
+    int msysOrder = CSTR_LESS_THAN;
+    int order = CSTR_LESS_THAN;
+    int pathOrder = CSTR_LESS_THAN;
     if (equals) {
       StrView envName = {};
       if (Win32_Utf8(arena, entry, (u32)(equals - entry), &envName) &&
@@ -156,22 +169,50 @@ static wchar_t* Exec_ShellEnvironment(Arena* arena, bool sandboxed = false) {
         entry += length;
         continue;
       }
-      order = CompareStringOrdinal(entry, (int)(equals - entry), kEntry,
-                                   nameLength, TRUE);
-      sandboxOrder = CompareStringOrdinal(entry, (int)(equals - entry),
-                                          kSandboxEntry, sandboxNameLength, TRUE);
+      int keyLen = (int)(equals - entry);
+      sandboxOrder = CompareStringOrdinal(entry, keyLen, kSandboxEntry,
+                                          sandboxNameLength, TRUE);
+      msysOrder = CompareStringOrdinal(entry, keyLen, kMsysEntry,
+                                       msysNameLength, TRUE);
+      order = CompareStringOrdinal(entry, keyLen, kEntry, nameLength, TRUE);
+      pathOrder =
+          CompareStringOrdinal(entry, keyLen, kPathName, pathNameLength, TRUE);
     }
     if (!insertedSandbox && sandboxOrder != CSTR_LESS_THAN) {
       memcpy(block + at, kSandboxEntry, sandboxLength * sizeof(wchar_t));
       at += sandboxLength;
       insertedSandbox = true;
     }
+    if (!insertedMsys && msysOrder != CSTR_LESS_THAN) {
+      if (msysOrder != CSTR_EQUAL) {
+        memcpy(block + at, kMsysEntry, msysLength * sizeof(wchar_t));
+        at += msysLength;
+      }
+      insertedMsys = true;
+    }
     if (!inserted && order != CSTR_LESS_THAN) {
       memcpy(block + at, kEntry, entryLength * sizeof(wchar_t));
       at += entryLength;
       inserted = true;
     }
-    if (order != CSTR_EQUAL && (!sandboxed || sandboxOrder != CSTR_EQUAL)) {
+    if (pathPrefixLen && !sawPath && pathOrder == CSTR_EQUAL && equals) {
+      sawPath = true;
+      usize keyEqLen = (usize)(equals - entry) + 1;
+      const wchar_t* val = equals + 1;
+      usize valLen = length - keyEqLen;
+      bool alreadyPrefixed =
+          valLen >= pathPrefixLen &&
+          CompareStringOrdinal(val, (int)pathPrefixLen, pathPrefix,
+                               (int)pathPrefixLen, TRUE) == CSTR_EQUAL;
+      memcpy(block + at, entry, keyEqLen * sizeof(wchar_t));
+      at += keyEqLen;
+      if (!alreadyPrefixed) {
+        memcpy(block + at, pathPrefix, pathPrefixLen * sizeof(wchar_t));
+        at += pathPrefixLen;
+      }
+      memcpy(block + at, val, valLen * sizeof(wchar_t));
+      at += valLen;
+    } else if (order != CSTR_EQUAL && (!sandboxed || sandboxOrder != CSTR_EQUAL)) {
       memcpy(block + at, entry, length * sizeof(wchar_t));
       at += length;
     }
@@ -181,9 +222,20 @@ static wchar_t* Exec_ShellEnvironment(Arena* arena, bool sandboxed = false) {
     memcpy(block + at, kSandboxEntry, sandboxLength * sizeof(wchar_t));
     at += sandboxLength;
   }
+  if (!insertedMsys) {
+    memcpy(block + at, kMsysEntry, msysLength * sizeof(wchar_t));
+    at += msysLength;
+  }
   if (!inserted) {
     memcpy(block + at, kEntry, entryLength * sizeof(wchar_t));
     at += entryLength;
+  }
+  if (pathPrefixLen && !sawPath) {
+    memcpy(block + at, L"PATH=", 5 * sizeof(wchar_t));
+    at += 5;
+    memcpy(block + at, pathPrefix, pathPrefixLen * sizeof(wchar_t));
+    at += pathPrefixLen;
+    block[at++] = 0;
   }
   block[at] = 0;
   FreeEnvironmentStringsW(parent);
@@ -204,42 +256,271 @@ static bool Exec_IsExistingFileW(const wchar_t* path) {
   return attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-static wchar_t* Exec_ResolvePowerShell(Arena* arena) {
-  static const wchar_t kExe[] = L"\\pwsh.exe";
-  const u32 exeLen = (u32)(sizeof(kExe) / sizeof(kExe[0])) - 1;
-  DWORD pathLen = GetEnvironmentVariableW(L"PATH", nullptr, 0);
-  if (pathLen > 1 && pathLen < 32768) {
-    wchar_t* pathEnv = ArenaPushArray(arena, wchar_t, pathLen);
-    DWORD got = GetEnvironmentVariableW(L"PATH", pathEnv, pathLen);
-    if (got > 0 && got < pathLen) {
-      wchar_t* p = pathEnv;
-      while (*p) {
-        wchar_t* start = p;
-        while (*p && *p != L';') p++;
-        u32 len = (u32)(p - start);
-        if (*p == L';') p++;
-        while (len && (start[0] == L' ' || start[0] == L'"')) {
-          start++;
-          len--;
-        }
-        while (len && (start[len - 1] == L' ' || start[len - 1] == L'"' ||
-                       start[len - 1] == L'\\' || start[len - 1] == L'/'))
-          len--;
-        if (!len) continue;
-        bool absolute =
-            (len >= 2 && start[1] == L':') ||
-            (len >= 2 && start[0] == L'\\' && start[1] == L'\\');
-        if (!absolute) continue;
-        wchar_t* candidate = ArenaPushArray(arena, wchar_t, len + exeLen + 1);
-        memcpy(candidate, start, len * sizeof(wchar_t));
-        memcpy(candidate + len, kExe, (exeLen + 1) * sizeof(wchar_t));
-        if (Exec_IsExistingFileW(candidate)) return candidate;
+static bool Exec_IsDirW(const wchar_t* path) {
+  DWORD attr = GetFileAttributesW(path);
+  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+enum class WinShellKind : u8 {
+  PowerShell,
+  GitBash,
+};
+
+struct WinShellSpec {
+  WinShellKind Kind;
+  wchar_t* Path;
+  wchar_t* PathPrefix;
+};
+
+static bool Exec_WcsEqI(const wchar_t* a, u32 aLen, const wchar_t* b) {
+  return CompareStringOrdinal(a, (int)aLen, b, -1, TRUE) == CSTR_EQUAL;
+}
+
+static bool Exec_WcsEndsWithI(const wchar_t* s, u32 sLen, const wchar_t* suffix) {
+  u32 sufLen = (u32)wcslen(suffix);
+  if (sLen < sufLen) return false;
+  return CompareStringOrdinal(s + (sLen - sufLen), (int)sufLen, suffix,
+                              (int)sufLen, TRUE) == CSTR_EQUAL;
+}
+
+static bool Exec_WcsContainsI(const wchar_t* s, u32 sLen, const wchar_t* sub) {
+  u32 subLen = (u32)wcslen(sub);
+  if (!subLen || sLen < subLen) return false;
+  for (u32 i = 0; i + subLen <= sLen; i++) {
+    if (CompareStringOrdinal(s + i, (int)subLen, sub, (int)subLen, TRUE) ==
+        CSTR_EQUAL)
+      return true;
+  }
+  return false;
+}
+
+static wchar_t* Exec_JoinW(Arena* arena, const wchar_t* base, u32 baseLen,
+                           const wchar_t* suffix) {
+  u32 sufLen = (u32)wcslen(suffix);
+  wchar_t* out = ArenaPushArray(arena, wchar_t, baseLen + sufLen + 1);
+  if (baseLen) memcpy(out, base, baseLen * sizeof(wchar_t));
+  memcpy(out + baseLen, suffix, (sufLen + 1) * sizeof(wchar_t));
+  return out;
+}
+
+static bool Exec_IsWslBashPath(const wchar_t* path, u32 len) {
+  return Exec_WcsContainsI(path, len, L"\\System32\\") ||
+         Exec_WcsContainsI(path, len, L"\\SysWOW64\\") ||
+         Exec_WcsContainsI(path, len, L"\\WindowsApps\\") ||
+         Exec_WcsContainsI(path, len, L"/System32/") ||
+         Exec_WcsContainsI(path, len, L"/SysWOW64/") ||
+         Exec_WcsContainsI(path, len, L"/WindowsApps/");
+}
+
+static bool Exec_TryGitRoot(Arena* arena, const wchar_t* root, u32 rootLen,
+                            WinShellSpec* out) {
+  while (rootLen && (root[rootLen - 1] == L'\\' || root[rootLen - 1] == L'/'))
+    rootLen--;
+  if (!rootLen) return false;
+
+  wchar_t* usrBash = Exec_JoinW(arena, root, rootLen, L"\\usr\\bin\\bash.exe");
+  if (Exec_IsExistingFileW(usrBash)) {
+    static const wchar_t* const kSubdirs[] = {
+        L"\\mingw64\\bin", L"\\mingw32\\bin", L"\\clangarm64\\bin",
+        L"\\usr\\bin"};
+    wchar_t* dirs[4] = {};
+    u32 lens[4] = {};
+    u32 dirCount = 0;
+    u32 total = 0;
+    for (u32 i = 0; i < 4; i++) {
+      wchar_t* d = Exec_JoinW(arena, root, rootLen, kSubdirs[i]);
+      if (Exec_IsDirW(d)) {
+        dirs[dirCount] = d;
+        lens[dirCount] = (u32)wcslen(d);
+        total += lens[dirCount] + 1;
+        dirCount++;
       }
     }
+    wchar_t* prefix = nullptr;
+    if (dirCount) {
+      prefix = ArenaPushArray(arena, wchar_t, total + 1);
+      u32 at = 0;
+      for (u32 i = 0; i < dirCount; i++) {
+        memcpy(prefix + at, dirs[i], lens[i] * sizeof(wchar_t));
+        at += lens[i];
+        prefix[at++] = L';';
+      }
+      prefix[at] = 0;
+    }
+    out->Kind = WinShellKind::GitBash;
+    out->Path = usrBash;
+    out->PathPrefix = prefix;
+    return true;
   }
+
+  wchar_t* binBash = Exec_JoinW(arena, root, rootLen, L"\\bin\\bash.exe");
+  if (Exec_IsExistingFileW(binBash)) {
+    out->Kind = WinShellKind::GitBash;
+    out->Path = binBash;
+    out->PathPrefix = nullptr;
+    return true;
+  }
+  return false;
+}
+
+static bool Exec_TryGitSubdir(Arena* arena, const wchar_t* dir, u32 len,
+                              WinShellSpec* out) {
+  static const wchar_t* const kSuffixes[] = {
+      L"\\cmd",         L"\\bin",         L"\\usr\\bin",
+      L"\\mingw64\\bin", L"\\mingw32\\bin", L"\\clangarm64\\bin"};
+  for (u32 i = 0; i < sizeof(kSuffixes) / sizeof(kSuffixes[0]); i++) {
+    u32 sufLen = (u32)wcslen(kSuffixes[i]);
+    if (len > sufLen && Exec_WcsEndsWithI(dir, len, kSuffixes[i])) {
+      if (Exec_TryGitRoot(arena, dir, len - sufLen, out)) return true;
+    }
+  }
+  return Exec_TryGitRoot(arena, dir, len, out);
+}
+
+static bool Exec_ForEachPathDir(Arena* arena,
+                                bool (*visit)(Arena*, const wchar_t*, u32,
+                                              void*),
+                                void* user) {
+  DWORD pathLen = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+  if (pathLen <= 1 || pathLen >= 32768) return false;
+  wchar_t* pathEnv = ArenaPushArray(arena, wchar_t, pathLen);
+  DWORD got = GetEnvironmentVariableW(L"PATH", pathEnv, pathLen);
+  if (!got || got >= pathLen) return false;
+  wchar_t* p = pathEnv;
+  while (*p) {
+    wchar_t* start = p;
+    while (*p && *p != L';') p++;
+    u32 len = (u32)(p - start);
+    if (*p == L';') p++;
+    while (len && (start[0] == L' ' || start[0] == L'"')) {
+      start++;
+      len--;
+    }
+    while (len && (start[len - 1] == L' ' || start[len - 1] == L'"' ||
+                   start[len - 1] == L'\\' || start[len - 1] == L'/'))
+      len--;
+    if (!len) continue;
+    bool absolute = (len >= 2 && start[1] == L':') ||
+                    (len >= 2 && start[0] == L'\\' && start[1] == L'\\');
+    if (absolute && visit(arena, start, len, user)) return true;
+  }
+  return false;
+}
+
+static bool Exec_VisitGitBashDir(Arena* arena, const wchar_t* dir, u32 len,
+                                 void* user) {
+  WinShellSpec* out = (WinShellSpec*)user;
+  wchar_t* gitExe = Exec_JoinW(arena, dir, len, L"\\git.exe");
+  if (Exec_IsExistingFileW(gitExe) && Exec_TryGitSubdir(arena, dir, len, out))
+    return true;
+  wchar_t* bashExe = Exec_JoinW(arena, dir, len, L"\\bash.exe");
+  if (Exec_IsExistingFileW(bashExe) && !Exec_IsWslBashPath(bashExe, len + 9)) {
+    if (Exec_TryGitSubdir(arena, dir, len, out)) return true;
+    out->Kind = WinShellKind::GitBash;
+    out->Path = bashExe;
+    out->PathPrefix = nullptr;
+    return true;
+  }
+  return false;
+}
+
+static bool Exec_ResolveGitBash(Arena* arena, WinShellSpec* out) {
+  if (Exec_ForEachPathDir(arena, Exec_VisitGitBashDir, out)) return true;
+
+  static const struct {
+    const wchar_t* EnvVar;
+    const wchar_t* Suffix;
+  } kDefaults[] = {
+      {L"ProgramFiles", L"\\Git"},
+      {L"ProgramFiles(x86)", L"\\Git"},
+      {L"LocalAppData", L"\\Programs\\Git"},
+  };
+  wchar_t base[MAX_PATH];
+  for (u32 i = 0; i < sizeof(kDefaults) / sizeof(kDefaults[0]); i++) {
+    DWORD got = GetEnvironmentVariableW(kDefaults[i].EnvVar, base, MAX_PATH);
+    if (got > 0 && got < MAX_PATH) {
+      wchar_t* root = Exec_JoinW(arena, base, (u32)got, kDefaults[i].Suffix);
+      if (Exec_TryGitRoot(arena, root, (u32)wcslen(root), out)) return true;
+    }
+  }
+  return false;
+}
+
+static bool Exec_VisitPwshDir(Arena* arena, const wchar_t* dir, u32 len,
+                              void* user) {
+  wchar_t* candidate = Exec_JoinW(arena, dir, len, L"\\pwsh.exe");
+  if (!Exec_IsExistingFileW(candidate)) return false;
+  *(wchar_t**)user = candidate;
+  return true;
+}
+
+static wchar_t* Exec_ResolvePowerShell(Arena* arena) {
+  wchar_t* found = nullptr;
+  if (Exec_ForEachPathDir(arena, Exec_VisitPwshDir, &found)) return found;
   wchar_t* fallback = ArenaPushArray(arena, wchar_t, MAX_PATH);
   if (!Exec_SystemPowerShellPath(fallback, MAX_PATH)) return nullptr;
   return fallback;
+}
+
+static bool Exec_ResolveWindowsShell(Arena* arena, WinShellSpec* out) {
+  *out = {};
+  wchar_t overrideBuf[MAX_PATH];
+  DWORD overrideLen =
+      GetEnvironmentVariableW(L"CLIPPI_SHELL", overrideBuf, MAX_PATH);
+  if (overrideLen > 0 && overrideLen < MAX_PATH) {
+    const wchar_t* s = overrideBuf;
+    u32 len = (u32)overrideLen;
+    while (len && (s[0] == L' ' || s[0] == L'"')) {
+      s++;
+      len--;
+    }
+    while (len && (s[len - 1] == L' ' || s[len - 1] == L'"')) len--;
+    if (len) {
+      if (Exec_WcsEqI(s, len, L"powershell") || Exec_WcsEqI(s, len, L"pwsh")) {
+        out->Kind = WinShellKind::PowerShell;
+        out->Path = Exec_ResolvePowerShell(arena);
+        return out->Path != nullptr;
+      }
+      if (Exec_WcsEqI(s, len, L"bash") || Exec_WcsEqI(s, len, L"git-bash") ||
+          Exec_WcsEqI(s, len, L"gitbash")) {
+        if (Exec_ResolveGitBash(arena, out)) return true;
+        out->Kind = WinShellKind::PowerShell;
+        out->Path = Exec_ResolvePowerShell(arena);
+        return out->Path != nullptr;
+      }
+      wchar_t* explicitPath = Exec_JoinW(arena, s, len, L"");
+      if (Exec_IsExistingFileW(explicitPath)) {
+        if (Exec_WcsEndsWithI(s, len, L"powershell.exe") ||
+            Exec_WcsEndsWithI(s, len, L"pwsh.exe")) {
+          out->Kind = WinShellKind::PowerShell;
+          out->Path = explicitPath;
+          return true;
+        }
+        if (Exec_WcsEndsWithI(s, len, L"\\usr\\bin\\bash.exe") ||
+            Exec_WcsEndsWithI(s, len, L"/usr/bin/bash.exe")) {
+          if (Exec_TryGitRoot(arena, s, len - 17, out)) return true;
+        }
+        out->Kind = WinShellKind::GitBash;
+        out->Path = explicitPath;
+        out->PathPrefix = nullptr;
+        return true;
+      }
+    }
+  }
+
+  if (Exec_ResolveGitBash(arena, out)) return true;
+  out->Kind = WinShellKind::PowerShell;
+  out->Path = Exec_ResolvePowerShell(arena);
+  return out->Path != nullptr;
+}
+
+StrView Exec_ShellLabel() {
+  Arena scratch = ArenaCreate((usize)16 << 10);
+  WinShellSpec spec = {};
+  bool resolved = Exec_ResolveWindowsShell(&scratch, &spec);
+  bool isBash = resolved && spec.Kind == WinShellKind::GitBash;
+  ArenaRelease(&scratch);
+  return isBash ? SVL("Windows (Git Bash)") : SVL("Windows (PowerShell)");
 }
 
 static bool Exec_WriteAllWin32(HANDLE h, const char* data, u32 length) {
@@ -252,58 +533,63 @@ static bool Exec_WriteAllWin32(HANDLE h, const char* data, u32 length) {
   return true;
 }
 
-static wchar_t* Exec_WritePowerShellTempScript(Arena* arena, StrView command,
-                                               StrView* outUtf8Path) {
+static wchar_t* Exec_WriteTempScript(Arena* arena, const wchar_t* prefix,
+                                     const wchar_t* ext, StrView prologue,
+                                     StrView body, StrView epilogue,
+                                     StrView* outUtf8Path) {
   wchar_t tempDir[MAX_PATH + 1];
   DWORD tempLen = GetTempPathW(MAX_PATH + 1, tempDir);
   if (!tempLen || tempLen > MAX_PATH) return nullptr;
-  static const char kPrologue[] =
-      "\xEF\xBB\xBF"
-      "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n"
-      "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n"
-      "$LASTEXITCODE = 0\r\n";
-  static const char kEpilogue[] =
-      "\r\n$__clippi_ok = $?\r\n"
-      "if (-not $__clippi_ok) { if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { "
-      "exit $LASTEXITCODE }; exit 1 }\r\n";
   static const wchar_t kHex[] = L"0123456789abcdef";
+  u32 prefixLen = (u32)wcslen(prefix);
+  u32 extLen = (u32)wcslen(ext);
 
   for (u32 attempt = 0; attempt < 8; attempt++) {
     u64 unique = 0;
     RandomBytes((byte*)&unique, sizeof(unique));
-    wchar_t* path = ArenaPushArray(arena, wchar_t, tempLen + 36);
+    wchar_t* path =
+        ArenaPushArray(arena, wchar_t, tempLen + prefixLen + 16 + extLen + 2);
     u32 at = 0;
     memcpy(path, tempDir, tempLen * sizeof(wchar_t));
     at += tempLen;
     if (at && path[at - 1] != L'\\' && path[at - 1] != L'/') path[at++] = L'\\';
-    static const wchar_t kPrefix[] = L"clippi-ps-";
-    memcpy(path + at, kPrefix, (sizeof(kPrefix) / sizeof(kPrefix[0]) - 1) * sizeof(wchar_t));
-    at += (u32)(sizeof(kPrefix) / sizeof(kPrefix[0]) - 1);
+    memcpy(path + at, prefix, prefixLen * sizeof(wchar_t));
+    at += prefixLen;
     for (i32 i = 15; i >= 0; --i)
       path[at++] = kHex[(unique >> ((u32)i * 4u)) & 0xFu];
-    static const wchar_t kExt[] = L".ps1";
-    memcpy(path + at, kExt, sizeof(kExt));
-    at += (u32)(sizeof(kExt) / sizeof(kExt[0]) - 1);
+    memcpy(path + at, ext, (extLen + 1) * sizeof(wchar_t));
+    at += extLen;
 
     HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                            FILE_ATTRIBUTE_TEMPORARY, nullptr);
     if (h == INVALID_HANDLE_VALUE) continue;
     bool ok =
-        Exec_WriteAllWin32(h, kPrologue, (u32)(sizeof(kPrologue) - 1)) &&
-        Exec_WriteAllWin32(h, command.Data, command.Length) &&
-        Exec_WriteAllWin32(h, kEpilogue, (u32)(sizeof(kEpilogue) - 1));
+        (!prologue.Length || Exec_WriteAllWin32(h, prologue.Data, prologue.Length)) &&
+        (!body.Length || Exec_WriteAllWin32(h, body.Data, body.Length)) &&
+        (!epilogue.Length || Exec_WriteAllWin32(h, epilogue.Data, epilogue.Length));
     CloseHandle(h);
-    if (!ok) {
-      DeleteFileW(path);
-      return nullptr;
-    }
-    if (!Win32_Utf8(arena, path, at, outUtf8Path)) {
+    if (!ok || !Win32_Utf8(arena, path, at, outUtf8Path)) {
       DeleteFileW(path);
       return nullptr;
     }
     return path;
   }
   return nullptr;
+}
+
+static wchar_t* Exec_WritePowerShellTempScript(Arena* arena, StrView command,
+                                               StrView* outUtf8Path) {
+  static const StrView kPrologue = SVL(
+      "\xEF\xBB\xBF"
+      "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n"
+      "$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n"
+      "$LASTEXITCODE = 0\r\n");
+  static const StrView kEpilogue = SVL(
+      "\r\n$__clippi_ok = $?\r\n"
+      "if (-not $__clippi_ok) { if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { "
+      "exit $LASTEXITCODE }; exit 1 }\r\n");
+  return Exec_WriteTempScript(arena, L"clippi-ps-", L".ps1", kPrologue, command,
+                              kEpilogue, outUtf8Path);
 }
 
 static bool Exec_TokenCanAccessUserObject(Arena* scratch, HANDLE obj,
@@ -365,14 +651,18 @@ static HANDLE Exec_CreateRestrictedToken(Arena* scratch) {
 
 static bool Exec_StartProcess(StrView application, StrView commandLine,
                               STARTUPINFOW* startup, PROCESS_INFORMATION* out,
-                              bool useShellEnv = false, bool sandboxed = false) {
+                              bool useShellEnv = false, bool sandboxed = false,
+                              bool gitBash = false,
+                              const wchar_t* pathPrefix = nullptr) {
   Arena scratch = ArenaCreate();
   wchar_t* command = Exec_Wide(&scratch, commandLine);
   wchar_t* program = nullptr;
   wchar_t* environment = nullptr;
   if (application.Length) {
     program = Exec_Wide(&scratch, application);
-    if (useShellEnv) environment = Exec_ShellEnvironment(&scratch, sandboxed);
+    if (useShellEnv)
+      environment =
+          Exec_ShellEnvironment(&scratch, sandboxed, gitBash, pathPrefix);
   } else {
     program = ArenaPushArray(&scratch, wchar_t, MAX_PATH);
     if (!Exec_SystemCmdPath(program, MAX_PATH)) program = nullptr;
@@ -488,6 +778,72 @@ static void Exec_DrainWindowsPipeToBuf(HANDLE pipe, StrBuf* out, u32 limit, u32 
   }
 }
 
+struct WinShellLaunch {
+  WinShellSpec Shell;
+  StrView ShellPath;
+  StrView CommandLine;
+  wchar_t* ScriptWide;
+};
+
+static bool Exec_PrepareWindowsShellCommand(Arena* arena, StrView command,
+                                            bool allowInteractive,
+                                            WinShellLaunch* out, StrView* err) {
+  *out = {};
+  if (!Exec_ResolveWindowsShell(arena, &out->Shell) ||
+      !Win32_Utf8(arena, out->Shell.Path, (u32)wcslen(out->Shell.Path),
+                  &out->ShellPath)) {
+    *err = SV("failed to resolve shell executable");
+    return false;
+  }
+
+  bool isGitBash = out->Shell.Kind == WinShellKind::GitBash;
+  StrView scriptUtf8 = {};
+  if (!allowInteractive || command.Length) {
+    if (isGitBash) {
+      if (command.Length > 8192) {
+        out->ScriptWide = Exec_WriteTempScript(
+            arena, L"clippi-sh-", L".sh", {}, command, {}, &scriptUtf8);
+        if (!out->ScriptWide) {
+          *err = SV("failed to create temporary shell script");
+          return false;
+        }
+      }
+    } else {
+      out->ScriptWide =
+          Exec_WritePowerShellTempScript(arena, command, &scriptUtf8);
+      if (!out->ScriptWide) {
+        *err = SV("failed to create temporary PowerShell script");
+        return false;
+      }
+    }
+  }
+
+  StrBuf cmd = StrBuf_Make(
+      arena, out->ShellPath.Length +
+                 (out->ScriptWide ? scriptUtf8.Length : command.Length) + 128);
+  Exec_AppendWindowsArg(&cmd, out->ShellPath);
+  if (isGitBash) {
+    if (out->ScriptWide) {
+      StrBuf_AppendChar(&cmd, ' ');
+      Exec_AppendWindowsArg(&cmd, scriptUtf8);
+    } else if (!allowInteractive || command.Length) {
+      StrBuf_AppendCStr(&cmd, " -c ");
+      Exec_AppendWindowsArg(&cmd, command);
+    } else {
+      StrBuf_AppendCStr(&cmd, " -s");
+    }
+  } else if (out->ScriptWide) {
+    StrBuf_AppendCStr(
+        &cmd, " -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ");
+    Exec_AppendWindowsArg(&cmd, scriptUtf8);
+  } else {
+    StrBuf_AppendCStr(
+        &cmd, " -NoLogo -NoProfile -ExecutionPolicy Bypass -Command -");
+  }
+  out->CommandLine = StrBuf_View(&cmd);
+  return true;
+}
+
 ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
                              volatile i32* abort, ExecChunkFn onData,
                              void* user, const ExecSandbox* sandbox) {
@@ -495,20 +851,10 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   res.ExitCode = -1;
   bool sandboxed = sandbox && sandbox->Enabled;
 
-  wchar_t* shellWide = Exec_ResolvePowerShell(arena);
-  StrView shellPath = {};
-  if (!shellWide ||
-      !Win32_Utf8(arena, shellWide, (u32)wcslen(shellWide), &shellPath)) {
-    res.Output = SV("failed to resolve PowerShell executable");
+  WinShellLaunch launch = {};
+  if (!Exec_PrepareWindowsShellCommand(arena, command, false, &launch,
+                                       &res.Output))
     return res;
-  }
-
-  StrView scriptUtf8 = {};
-  wchar_t* scriptWide = Exec_WritePowerShellTempScript(arena, command, &scriptUtf8);
-  if (!scriptWide) {
-    res.Output = SV("failed to create temporary PowerShell script");
-    return res;
-  }
 
   SECURITY_ATTRIBUTES sa = {};
   sa.nLength = sizeof(sa);
@@ -516,7 +862,7 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   HANDLE rd = nullptr, wr = nullptr;
   ExecSpawnGuard spawning;
   if (!CreatePipe(&rd, &wr, &sa, 0)) {
-    DeleteFileW(scriptWide);
+    if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
     res.Output = SV("failed to create pipe");
     return res;
   }
@@ -528,23 +874,17 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   if (nul == INVALID_HANDLE_VALUE) {
     CloseHandle(rd);
     CloseHandle(wr);
-    DeleteFileW(scriptWide);
+    if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
     res.Output = SV("failed to open the null device");
     return res;
   }
-
-  StrBuf cmd = StrBuf_Make(arena, shellPath.Length + scriptUtf8.Length + 128);
-  Exec_AppendWindowsArg(&cmd, shellPath);
-  StrBuf_AppendCStr(
-      &cmd, " -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ");
-  Exec_AppendWindowsArg(&cmd, scriptUtf8);
 
   HANDLE job = Exec_CreateKillOnCloseJob(sandboxed);
   if (!job) {
     CloseHandle(nul);
     CloseHandle(rd);
     CloseHandle(wr);
-    DeleteFileW(scriptWide);
+    if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
     res.Output = SV("failed to configure job object");
     return res;
   }
@@ -557,15 +897,17 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   si.hStdInput = nul;
 
   PROCESS_INFORMATION pinfo = {};
-  bool ok = Exec_StartProcess(shellPath, StrBuf_View(&cmd), &si, &pinfo, true,
-                              sandboxed);
+  bool ok = Exec_StartProcess(launch.ShellPath, launch.CommandLine, &si, &pinfo,
+                              true, sandboxed,
+                              launch.Shell.Kind == WinShellKind::GitBash,
+                              launch.Shell.PathPrefix);
   CloseHandle(nul);
   CloseHandle(wr);
   spawning.Release();
   if (!ok) {
     CloseHandle(job);
     CloseHandle(rd);
-    DeleteFileW(scriptWide);
+    if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
     res.Output = SV("failed to start process");
     return res;
   }
@@ -575,7 +917,7 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
     CloseHandle(pinfo.hThread);
     CloseHandle(job);
     CloseHandle(rd);
-    DeleteFileW(scriptWide);
+    if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
     res.Output = SV("failed to start process in job object");
     return res;
   }
@@ -650,7 +992,7 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   CloseHandle(pinfo.hProcess);
   CloseHandle(pinfo.hThread);
   CloseHandle(job);
-  DeleteFileW(scriptWide);
+  if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
   return res;
 }
 
@@ -895,24 +1237,12 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
   bool sandboxed = sandbox && sandbox->Enabled;
   Arena mem = ArenaCreate((usize)16 << 10);
 
-  wchar_t* shellWide = Exec_ResolvePowerShell(&mem);
-  StrView shellPath = {};
-  if (!shellWide ||
-      !Win32_Utf8(&mem, shellWide, (u32)wcslen(shellWide), &shellPath)) {
-    if (err) StrBuf_AppendCStr(err, "failed to resolve PowerShell executable");
+  WinShellLaunch launch = {};
+  StrView prepErr = {};
+  if (!Exec_PrepareWindowsShellCommand(&mem, command, true, &launch, &prepErr)) {
+    if (err) StrBuf_Append(err, prepErr);
     ArenaRelease(&mem);
     return nullptr;
-  }
-
-  wchar_t* scriptWide = nullptr;
-  StrView scriptUtf8 = {};
-  if (command.Length) {
-    scriptWide = Exec_WritePowerShellTempScript(&mem, command, &scriptUtf8);
-    if (!scriptWide) {
-      if (err) StrBuf_AppendCStr(err, "failed to create temporary PowerShell script");
-      ArenaRelease(&mem);
-      return nullptr;
-    }
   }
 
   SECURITY_ATTRIBUTES sa = {};
@@ -927,7 +1257,7 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
     if (inWrite) CloseHandle(inWrite);
     if (outRead) CloseHandle(outRead);
     if (outWrite) CloseHandle(outWrite);
-    if (scriptWide) DeleteFileW(scriptWide);
+    if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
     if (err) StrBuf_AppendCStr(err, "failed to create pipes");
     ArenaRelease(&mem);
     return nullptr;
@@ -935,24 +1265,13 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
   SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
   SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
 
-  StrBuf cmd = StrBuf_Make(&mem, shellPath.Length + scriptUtf8.Length + 128);
-  Exec_AppendWindowsArg(&cmd, shellPath);
-  if (scriptWide) {
-    StrBuf_AppendCStr(
-        &cmd, " -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ");
-    Exec_AppendWindowsArg(&cmd, scriptUtf8);
-  } else {
-    StrBuf_AppendCStr(
-        &cmd, " -NoLogo -NoProfile -ExecutionPolicy Bypass -Command -");
-  }
-
   HANDLE job = Exec_CreateKillOnCloseJob(sandboxed);
   if (!job) {
     CloseHandle(inRead);
     CloseHandle(inWrite);
     CloseHandle(outRead);
     CloseHandle(outWrite);
-    if (scriptWide) DeleteFileW(scriptWide);
+    if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
     if (err) StrBuf_AppendCStr(err, "failed to configure job object");
     ArenaRelease(&mem);
     return nullptr;
@@ -966,8 +1285,10 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
   si.hStdError = outWrite;
 
   PROCESS_INFORMATION pinfo = {};
-  bool ok = Exec_StartProcess(shellPath, StrBuf_View(&cmd), &si, &pinfo, true,
-                              sandboxed);
+  bool ok = Exec_StartProcess(launch.ShellPath, launch.CommandLine, &si, &pinfo,
+                              true, sandboxed,
+                              launch.Shell.Kind == WinShellKind::GitBash,
+                              launch.Shell.PathPrefix);
   CloseHandle(inRead);
   CloseHandle(outWrite);
   spawning.Release();
@@ -975,7 +1296,7 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
     CloseHandle(job);
     CloseHandle(inWrite);
     CloseHandle(outRead);
-    if (scriptWide) DeleteFileW(scriptWide);
+    if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
     if (err) StrBuf_AppendCStr(err, "failed to start process");
     ArenaRelease(&mem);
     return nullptr;
@@ -988,7 +1309,7 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
     CloseHandle(job);
     CloseHandle(inWrite);
     CloseHandle(outRead);
-    if (scriptWide) DeleteFileW(scriptWide);
+    if (launch.ScriptWide) DeleteFileW(launch.ScriptWide);
     if (err) StrBuf_AppendCStr(err, "failed to start process in job object");
     ArenaRelease(&mem);
     return nullptr;
@@ -1003,7 +1324,7 @@ ExecProcess* Exec_ProcessStart(StrView command, const ExecSandbox* sandbox,
   proc->Job = job;
   proc->InWrite = inWrite;
   proc->OutRead = outRead;
-  proc->TempScript = scriptWide;
+  proc->TempScript = launch.ScriptWide;
   proc->ExitCode = -1;
   return proc;
 }
@@ -1098,6 +1419,14 @@ void Exec_ProcessDestroy(ExecProcess* proc) {
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+StrView Exec_ShellLabel() {
+#if defined(__APPLE__)
+  return SVL("macOS (bash)");
+#else
+  return SVL("Linux (bash)");
+#endif
+}
 
 static pthread_mutex_t g_execSpawnLock = PTHREAD_MUTEX_INITIALIZER;
 

@@ -247,12 +247,9 @@ void TestSecretsRedactionAndEnvScrub() {
   SetEnvVar("CLIPPI_SCRUB_TEST_SECRET", "top-secret-env-9999");
   SecretRegistry_RegisterEnvName(SVL("CLIPPI_SCRUB_TEST_SECRET"));
 
-  StrView cmd =
-#if defined(_WIN32)
-      SVL("Write-Output \"val=$env:CLIPPI_SCRUB_TEST_SECRET\"");
-#else
-      SVL("echo \"val=$CLIPPI_SCRUB_TEST_SECRET\"");
-#endif
+  StrView cmd = StrView_Contains(Exec_ShellLabel(), "PowerShell")
+                    ? SVL("Write-Output \"val=$env:CLIPPI_SCRUB_TEST_SECRET\"")
+                    : SVL("echo \"val=$CLIPPI_SCRUB_TEST_SECRET\"");
   StrBuf execOut = StrBuf_Make(&a, 256);
   ExecResult execRes = Exec_RunStreaming(
       &a, cmd, 15000, nullptr,

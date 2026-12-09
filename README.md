@@ -21,9 +21,10 @@ session peaks at **16.7 MB RSS** (**3.2 MB** private memory).
 ## Highlights
 
 - **Single native binary** — no runtime, package manager, or helper tools.
-- **Minimal Freehand toolset** — `shell` (PowerShell on Windows, `/bin/bash -lc`
-  on macOS/Linux, with model-controlled `timeout_ms`), `persistent_shell`
-  (long-lived piped sessions), and `ask_user`, executed in parallel per turn.
+- **Minimal Freehand toolset** — `shell` (Git Bash on Windows with PowerShell
+  fallback, `/bin/bash -lc` on macOS/Linux, with model-controlled `timeout_ms`),
+  `persistent_shell` (long-lived piped sessions), and `ask_user`, executed in
+  parallel per turn.
 - **Self-editable context & `[meter]`** — per-turn `[meter]` usage footer plus
   an editable `context.json` so the model can prune turns or attach images on
   demand without breaking prompt caching when left unmodified.
