@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "auth/openai_codex_oauth.h"
 #include "auth/resolve.h"
@@ -296,6 +297,69 @@ void TestCodexDeviceCodeParsers() {
   ArenaRelease(&a);
 }
 
+void TestLargeImageRequest() {
+  Arena a = ArenaCreate((usize)64 << 20);
+  Catalog catalog = {};
+  Catalog_Init(&catalog, &a);
+  const ProviderEntry* openai = Catalog_FindProvider(&catalog, SVL("openai"));
+  CHECK(openai != nullptr);
+
+  struct CaptureState {
+    u64 RequestBodyBytes;
+  } st = {};
+
+  HttpRetryDeps deps = {};
+  deps.TransportUser = &st;
+  deps.Transport = [](void* user, Arena*, const HttpRequest* req,
+                      HttpStreamSink sink, volatile i32*) -> HttpResult {
+    CaptureState* cap = (CaptureState*)user;
+    cap->RequestBodyBytes = req->Body.Length;
+    HttpResult res = {};
+    res.Status = 200;
+    res.BodyStarted = true;
+    StrView sse = SVL(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"seen\"},\"finish_reason\":\"stop\"}]}\n\n"
+        "data: [DONE]\n\n");
+    if (sink.OnData) sink.OnData(sink.User, sse);
+    return res;
+  };
+
+  LlmClient client = {};
+  LlmClient_Init(&client, openai, SVL("https://router.huggingface.co/v1"),
+                 {SVL("sk-test"), {}});
+  client.Retry.MaxRetries = 0;
+  client.RetryDeps = &deps;
+
+  Model model = {};
+  model.Id = SVL("test-vision");
+  model.Provider = SVL("custom");
+  model.Api = WireApi::OpenAICompletions;
+
+  const u32 imgB64Len = 4u << 20;
+  char* b64 = ArenaPushArray(&a, char, imgB64Len);
+  memset(b64, 'A', imgB64Len);
+  StrView imgData = {b64, imgB64Len};
+
+  Message userMsg = {};
+  userMsg.Kind = Role::User;
+  userMsg.Content = Array_Make<Content>(&a, 4);
+  Array_Push(&userMsg.Content, Content_Text(SVL("inspect three montages")));
+  Array_Push(&userMsg.Content, Content_Image(imgData, SVL("image/png")));
+  Array_Push(&userMsg.Content, Content_Image(imgData, SVL("image/png")));
+  Array_Push(&userMsg.Content, Content_Image(imgData, SVL("image/png")));
+
+  LlmContext ctx = {};
+  ctx.Messages = &userMsg;
+  ctx.MessageCount = 1;
+
+  Message out = {};
+  bool ok = LlmClient_Stream(&client, &a, &model, &ctx, nullptr, {}, &out);
+  CHECK_ALL(ok, st.RequestBodyBytes > (12u << 20),
+            out.Content.Count == 1,
+            StrView_EqCStr(out.Content.Data[0].Text, "seen"));
+  ArenaRelease(&a);
+}
+
 }
 
 void TestLlmClient() {
@@ -303,4 +367,5 @@ void TestLlmClient() {
   TestAuthPrecedenceAndKeychain();
   TestSecretsRedactionAndEnvScrub();
   TestCodexDeviceCodeParsers();
+  TestLargeImageRequest();
 }

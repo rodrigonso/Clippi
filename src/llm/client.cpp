@@ -72,7 +72,7 @@ bool RunStreamAttempt(const LlmClient* client, const WireAdapter* adapter,
   *outBodyStarted = false;
   *outErr = {};
 
-  Arena scratch = ArenaCreate((usize)8 << 20);
+  Arena scratch = ArenaCreate((usize)256 << 20);
   StrView baseUrl = model->BaseUrl.Length ? model->BaseUrl : client->BaseUrl;
   WireRequest wireReq =
       adapter->BuildRequest(&scratch, model, ctx, opts, baseUrl, auth);

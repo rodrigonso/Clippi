@@ -671,7 +671,33 @@ static void TestShell(Arena* a) {
             : SVL("{\"command\":\"sleep 10\",\"timeout_ms\":500}");
     bool toOk = RunTool(shell, a, sleepCmd, &toOut, &toErr);
     CHECK_ALL(!toOk, StrView_Contains(StrBuf_View(&toErr), "timed out after 500 ms"));
+
+    ToolResult zeroOut = {};
+    StrBuf zeroErr = StrBuf_Make(a, 64);
+    CHECK(RunTool(shell, a, SVL("{\"command\":\"echo no_timeout_ok\",\"timeout_ms\":0}"),
+                  &zeroOut, &zeroErr));
+    CHECK(zeroOut.Content.Count == 1 &&
+          StrView_Contains(zeroOut.Content.Data[0].Text, "no_timeout_ok"));
+
+    ToolResult badTypeOut = {};
+    StrBuf badTypeErr = StrBuf_Make(a, 64);
+    CHECK(!RunTool(shell, a, SVL("{\"command\":\"echo hi\",\"timeout_ms\":\"bad\"}"),
+                   &badTypeOut, &badTypeErr));
+    CHECK(StrView_Contains(StrBuf_View(&badTypeErr), "timeout_ms"));
   }
+
+#if !defined(_WIN32)
+  {
+    ToolResult bgOut = {};
+    StrBuf bgErr = StrBuf_Make(a, 64);
+    bool bgOk = RunTool(
+        shell, a,
+        SVL("{\"command\":\"(sleep 5 &) && echo daemon_done\",\"timeout_ms\":2000}"),
+        &bgOut, &bgErr);
+    CHECK_ALL(bgOk, bgOut.Content.Count == 1,
+              StrView_Contains(bgOut.Content.Data[0].Text, "daemon_done"));
+  }
+#endif
 
 #if defined(_WIN32)
   {

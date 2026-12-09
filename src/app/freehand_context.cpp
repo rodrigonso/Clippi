@@ -23,6 +23,8 @@ namespace {
 
 constexpr u64 MAX_CONTEXT_FILE_BYTES = 64ull * 1024ull * 1024ull;
 constexpr u64 MAX_IMAGE_FILE_BYTES = 20ull * 1024ull * 1024ull;
+constexpr u64 MAX_TOTAL_IMAGE_B64_BYTES = 48ull * 1024ull * 1024ull;
+constexpr usize CONTEXT_ARENA_RESERVE = (usize)256 << 20;
 
 void AppendHex16(StrBuf* out, u64 value) {
   static const char* hex = "0123456789abcdef";
@@ -229,11 +231,28 @@ u32 UnchangedPrefixCount(const Array<Message>& before,
   return count;
 }
 
+u32 EstimateSerializedBytes(const Message* messages, u32 count) {
+  u64 total = 4096;
+  for (u32 i = 0; i < count; i++) {
+    const Message& m = messages[i];
+    total += 160 + m.ToolCallId.Length + m.ToolName.Length;
+    for (u32 j = 0; j < m.Content.Count; j++) {
+      const Content& c = m.Content.Data[j];
+      if (c.Kind == ContentKind::Thinking) continue;
+      total += 96 + (u64)c.Text.Length * 2u + c.ToolId.Length +
+               c.ToolName.Length + c.ToolArgsJson.Length +
+               c.ImageMimeType.Length + c.ImageData.Length;
+    }
+  }
+  return total > (u64)MAX_CONTEXT_FILE_BYTES ? (u32)MAX_CONTEXT_FILE_BYTES
+                                             : (u32)total;
+}
+
 StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
                           const Message* messages, u32 count,
                           u32 warmPrefixCount) {
-  Arena scratch = ArenaCreate((usize)4 << 20);
-  StrBuf out = StrBuf_Make(outArena, 4096);
+  Arena scratch = ArenaCreate((usize)16 << 20);
+  StrBuf out = StrBuf_Make(outArena, EstimateSerializedBytes(messages, count));
   StrBuf_AppendCStr(&out, "[\n");
   u64 prefixTokens = 0;
   for (u32 i = 0; i < count; i++) {
@@ -293,7 +312,7 @@ StrView SerializeMessages(FreehandContextExtension* state, Arena* outArena,
 bool WriteSnapshot(FreehandContextExtension* state, const Message* messages,
                    u32 count, u32 warmPrefixCount) {
   if (!state->ContextPath.Length) return false;
-  Arena scratch = ArenaCreate((usize)MAX_CONTEXT_FILE_BYTES);
+  Arena scratch = ArenaCreate(CONTEXT_ARENA_RESERVE);
   StrView json =
       SerializeMessages(state, &scratch, messages, count, warmPrefixCount);
   bool ok = ConfigFile_EnsureParentDir(&scratch, state->ContextPath) &&
@@ -319,7 +338,7 @@ void ClearOverride(FreehandContextExtension* state) {
 void StoreOverride(FreehandContextExtension* state, const Message* messages,
                    u32 count, u32 durableCount) {
   if (!state->OverrideMem.Base)
-    state->OverrideMem = ArenaCreate((usize)16 << 20);
+    state->OverrideMem = ArenaCreate(CONTEXT_ARENA_RESERVE);
   ArenaReset(&state->OverrideMem);
   state->ActiveOverride = CloneMessages(&state->OverrideMem, messages, count);
   ArenaTrim(&state->OverrideMem, state->OverrideMem.Used);
@@ -329,7 +348,7 @@ void StoreOverride(FreehandContextExtension* state, const Message* messages,
 
 void StoreLastSent(FreehandContextExtension* state, const Message* messages,
                    u32 count) {
-  if (!state->SentMem.Base) state->SentMem = ArenaCreate((usize)16 << 20);
+  if (!state->SentMem.Base) state->SentMem = ArenaCreate(CONTEXT_ARENA_RESERVE);
   ArenaReset(&state->SentMem);
   state->LastSentMessages = CloneMessages(&state->SentMem, messages, count);
   ArenaTrim(&state->SentMem, state->SentMem.Used);
@@ -441,7 +460,7 @@ bool ParseAndValidateContext(const FreehandContextExtension* state,
                              Arena* outArena, StrView jsonText,
                              const Array<Message>* turnToolResults,
                              Array<Message>* outMessages, StrBuf* error) {
-  Arena scratch = ArenaCreate((usize)8 << 20);
+  Arena scratch = ArenaCreate(CONTEXT_ARENA_RESERVE);
   JsonValue* root = Json_ParseCopy(&scratch, jsonText);
   if (!Json_IsArray(root) || root->Count == 0) {
     StrBuf_AppendCStr(error, "context.json must be a non-empty JSON array");
@@ -449,6 +468,7 @@ bool ParseAndValidateContext(const FreehandContextExtension* state,
     return false;
   }
 
+  u64 totalImageBytes = 0;
   Array<Message> parsed = Array_Make<Message>(outArena, root->Count + 4);
   for (u32 i = 0; i < root->Count; i++) {
     const JsonValue* elem = root->Items[i];
@@ -483,6 +503,14 @@ bool ParseAndValidateContext(const FreehandContextExtension* state,
                               state->WorkingDirectory, &part, error)) {
           ArenaRelease(&scratch);
           return false;
+        }
+        if (part.Kind == ContentKind::Image) {
+          totalImageBytes += part.ImageData.Length;
+          if (totalImageBytes > MAX_TOTAL_IMAGE_B64_BYTES) {
+            StrBuf_AppendCStr(error, "total image payload exceeds 48 MiB limit");
+            ArenaRelease(&scratch);
+            return false;
+          }
         }
         Array_Push(&msg.Content, part);
       }
@@ -978,7 +1006,7 @@ void ExtensionShutdown(void* user) {
 
 void FreehandContext_Init(FreehandContextExtension* state) {
   *state = {};
-  state->SessionMem = ArenaCreate((usize)16 << 20);
+  state->SessionMem = ArenaCreate((usize)64 << 20);
   state->Signatures = Array<FreehandSigEntry>{nullptr, 0, 0, &state->SessionMem};
   state->StartedMs = NowMillis();
 }

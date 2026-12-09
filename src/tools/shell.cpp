@@ -24,6 +24,7 @@
 #include <unistd.h>
 #endif
 
+static constexpr u32 SHELL_DEFAULT_TIMEOUT_MS = 120000;
 static constexpr u32 SHELL_MAX_TIMEOUT_MS = 3600000;
 
 static void Shell_AppendHex16(StrBuf* b, u64 v) {
@@ -464,13 +465,17 @@ static bool ShellExec(void* ctx, Arena* arena, StrView id,
     StrBuf_AppendCStr(err, "missing 'command' argument");
     return false;
   }
-  f64 rawTimeout = args ? Json_GetNum(args->Root, "timeout_ms", 0.0) : 0.0;
-  if (!(rawTimeout >= 0.0) || rawTimeout > (f64)SHELL_MAX_TIMEOUT_MS) {
-    StrBuf_AppendCStr(err, "timeout_ms must be between 0 and 3600000 ms");
-    return false;
+  const JsonValue* timeoutVal = args ? Json_Get(args->Root, "timeout_ms") : nullptr;
+  u32 ms = SHELL_DEFAULT_TIMEOUT_MS;
+  if (timeoutVal && timeoutVal->Kind != JsonKind::Null) {
+    f64 rawTimeout = Json_GetNum(args->Root, "timeout_ms", -1.0);
+    if (!(rawTimeout >= 0.0) || rawTimeout > (f64)SHELL_MAX_TIMEOUT_MS) {
+      StrBuf_AppendCStr(err, "timeout_ms must be between 0 and 3600000 ms");
+      return false;
+    }
+    ms = (u32)rawTimeout;
+    if (rawTimeout > 0.0 && ms == 0) ms = 1;
   }
-  u32 ms = (u32)rawTimeout;
-  if (rawTimeout > 0.0 && ms == 0) ms = 1;
 
   ToolResult initial = {};
   initial.Content = Array_Make<Content>(arena, 1);
@@ -578,7 +583,7 @@ Tool ShellTool(ShellToolContext* context) {
   t.ParamsJsonSchema = SVL(
       "{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Shell "
       "command to execute\"},\"timeout_ms\":{\"type\":\"number\",\"minimum\":0,\"maximum\":3600000,"
-      "\"description\":\"Timeout in milliseconds (optional, max 3600000; 0 or omitted means no "
+      "\"description\":\"Timeout in milliseconds (optional, default 120000, max 3600000; 0 means no "
       "timeout)\"}},\"required\":[\"command\"]}");
   t.Ctx = context;
   t.PermissionEffect = ToolPermissionEffect::Sensitive;

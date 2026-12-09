@@ -429,12 +429,117 @@ void TestValidationRollback(Arena* arena) {
   CHECK(File_ReadAll(arena, tempPath, &unused) == FileIoResult::Missing);
 }
 
+void TestLargeMultiImagePayload(Arena* arena) {
+  StrView dir = MakeTempDir(arena, "freehand_bigimg");
+  StrView artifacts = JoinPath(arena, dir, "art");
+  CHECK(Fs_MkdirP(arena, artifacts));
+
+  const u32 imgSize = 5u << 20;
+  byte* raw = ArenaPushArray(arena, byte, imgSize);
+  static const byte kPngHdr[] = {
+      0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+      0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'};
+  memcpy(raw, kPngHdr, sizeof(kPngHdr));
+  memset(raw + sizeof(kPngHdr), 0x5A, imgSize - sizeof(kPngHdr));
+
+  const char* names[3] = {"m1.png", "m2.png", "m3.png"};
+  for (u32 i = 0; i < 3; i++) {
+    StrView p = JoinPath(arena, dir, names[i]);
+    CHECK(File_WriteAtomic(arena, p, StrView{(const char*)raw, imgSize}) ==
+          FileIoResult::Success);
+  }
+
+  FreehandContextExtension ext = {};
+  FreehandContext_Init(&ext);
+  AppExtension app = FreehandContext_Make(&ext);
+
+  AppSessionContext session = {};
+  session.ArtifactDirectory = artifacts;
+  session.WorkingDirectory = dir;
+  app.SessionChanged(app.User, &session);
+
+  Array<Message> msgs = Array_Make<Message>(arena, 2);
+  Array_Push(&msgs, Message_User(arena, SVL("analyze frames")));
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeRun(app.Hooks.User, arena, &msgs.Data[0])));
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+      app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &msgs)));
+
+  Message assistant = Message_AssistantEmpty(arena);
+  Array_Push(&assistant.Content,
+             Content_ToolCall(SVL("c1"), SVL("shell"), SVL("{\"command\":\"attach\"}")));
+  CHECK(SessionResult_IsOk(app.Hooks.AfterProvider(
+      app.Hooks.User, arena, AgentTurnKind::Run, 0, &assistant)));
+
+  WriteText(arena, ext.ContextPath,
+            SVL("["
+                "{\"role\":\"user\",\"content\":["
+                "{\"type\":\"text\",\"text\":\"frames\"},"
+                "{\"type\":\"image\",\"path\":\"m1.png\"},"
+                "{\"type\":\"image\",\"path\":\"m2.png\"},"
+                "{\"type\":\"image\",\"path\":\"m3.png\"}"
+                "]},"
+                "{\"role\":\"assistant\",\"content\":["
+                "{\"type\":\"tool_call\",\"id\":\"c1\",\"name\":\"shell\",\"args\":{\"command\":\"attach\"}}"
+                "]}"
+                "]"));
+
+  Message tr = Message_ToolResult(arena, SVL("c1"), SVL("shell"), SVL("ok"), false);
+  AgentTurnContext tc = {};
+  tc.Turn = AgentTurnKind::Run;
+  tc.Assistant = &assistant;
+  tc.ToolResults = Array_Make<Message>(arena, 1);
+  Array_Push(&tc.ToolResults, tr);
+  tc.Context = Array_Make<Message>(arena, 3);
+  Array_Push(&tc.Context, msgs.Data[0]);
+  Array_Push(&tc.Context, assistant);
+  Array_Push(&tc.Context, tr);
+
+  AgentNextTurnUpdate upd = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc, &upd)));
+  CHECK_ALL(upd.HasContext, upd.Context.Count == 3,
+            upd.Context.Data[0].Content.Count == 4,
+            upd.Context.Data[0].Content.Data[3].Kind == ContentKind::Image,
+            upd.Context.Data[0].Content.Data[3].ImageData.Length > (6u << 20));
+
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeContext(
+      app.Hooks.User, arena, AgentTurnKind::Run, DurableId{}, &upd.Context)));
+  CHECK(ext.LastSentMessages.Count == 3);
+
+  WriteText(arena, ext.ContextPath,
+            SVL("["
+                "{\"role\":\"user\",\"content\":["
+                "{\"type\":\"image\",\"path\":\"m1.png\"},"
+                "{\"type\":\"image\",\"path\":\"m2.png\"},"
+                "{\"type\":\"image\",\"path\":\"m3.png\"},"
+                "{\"type\":\"image\",\"path\":\"m1.png\"},"
+                "{\"type\":\"image\",\"path\":\"m2.png\"},"
+                "{\"type\":\"image\",\"path\":\"m3.png\"},"
+                "{\"type\":\"image\",\"path\":\"m1.png\"},"
+                "{\"type\":\"image\",\"path\":\"m2.png\"}"
+                "]},"
+                "{\"role\":\"assistant\",\"content\":["
+                "{\"type\":\"tool_call\",\"id\":\"c1\",\"name\":\"shell\",\"args\":{\"command\":\"attach\"}}"
+                "]}"
+                "]"));
+
+  AgentNextTurnUpdate over = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc, &over)));
+  CHECK(over.HasContext);
+  CHECK(Contains(over.Context.Data[over.Context.Count - 1].Content.Data[0].Text,
+                 "total image payload exceeds 48 MiB limit"));
+
+  app.Shutdown(app.User);
+}
+
 }
 
 void TestFreehandContext() {
-  Arena arena = ArenaCreate((usize)16 << 20);
+  Arena arena = ArenaCreate((usize)128 << 20);
   TestMeterAndBatchFooter(&arena);
   TestSnapshotNoOpEditAndPersistence(&arena);
   TestValidationRollback(&arena);
+  TestLargeMultiImagePayload(&arena);
   ArenaRelease(&arena);
 }

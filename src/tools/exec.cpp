@@ -1653,6 +1653,8 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
   struct timespec t0;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   char buf[4096];
+  bool childExited = false;
+  int status = 0;
   for (;;) {
     struct pollfd p = {fds[0], POLLIN, 0};
     int pr = poll(&p, 1, 50);
@@ -1676,6 +1678,26 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
         break;
       }
     }
+    pid_t waited = waitpid(pid, &status, WNOHANG);
+    if (waited == pid) {
+      childExited = true;
+      // Drain buffered output without blocking on detached daemons that inherited stdio.
+      for (u32 drained = 0; drained < (256u << 10);) {
+        struct pollfd dp = {fds[0], POLLIN, 0};
+        int dr = poll(&dp, 1, 0);
+        if (dr <= 0 || !(dp.revents & POLLIN)) break;
+        ssize_t n = read(fds[0], buf, sizeof(buf));
+        if (n > 0) {
+          drained += (u32)n;
+          if (onData && !onData(user, StrView{buf, (u32)n})) break;
+        } else if (n < 0 && errno == EINTR) {
+          continue;
+        } else {
+          break;
+        }
+      }
+      break;
+    }
     struct timespec t1;
     clock_gettime(CLOCK_MONOTONIC, &t1);
     u64 elapsed = Exec_ElapsedMillis(&t0, &t1);
@@ -1686,23 +1708,24 @@ ExecResult Exec_RunStreaming(Arena* arena, StrView command, u32 timeoutMs,
     }
   }
   close(fds[0]);
-  int status = 0;
-  for (;;) {
-    pid_t waited = waitpid(pid, &status, WNOHANG);
-    if (waited == pid) break;
-    if (waited < 0) {
-      if (errno == EINTR) continue;
-      res.Output = SVL("failed to wait for process");
-      return res;
+  if (!childExited) {
+    for (;;) {
+      pid_t waited = waitpid(pid, &status, WNOHANG);
+      if (waited == pid) break;
+      if (waited < 0) {
+        if (errno == EINTR) continue;
+        res.Output = SVL("failed to wait for process");
+        return res;
+      }
+      struct timespec now;
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      bool cancelled = abort && Atomic_LoadI32(abort);
+      if (cancelled || (timeoutMs && Exec_ElapsedMillis(&t0, &now) > timeoutMs)) {
+        kill(-pid, SIGKILL);
+        res.TimedOut = !cancelled;
+      }
+      Sleep_Ms(10);
     }
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    bool cancelled = abort && Atomic_LoadI32(abort);
-    if (cancelled || (timeoutMs && Exec_ElapsedMillis(&t0, &now) > timeoutMs)) {
-      kill(-pid, SIGKILL);
-      res.TimedOut = !cancelled;
-    }
-    Sleep_Ms(10);
   }
   res.ExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
   return res;
