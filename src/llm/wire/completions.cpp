@@ -14,7 +14,7 @@ struct CompletionsCompat {
   bool UseMaxCompletionTokens;
   bool UseDeveloperRole;
   bool OpenRouter;
-  bool DeepSeek;
+  bool ReplayReasoningContent;
   bool SupportsReasoningEffort;
   bool SupportsStreamUsage;
   u32 MaxToolIdLen;
@@ -44,10 +44,11 @@ CompletionsCompat DetectCompat(StrView providerId, StrView baseUrl,
       StrView_ContainsInsensitiveAscii(baseUrl, SVL("api.mistral.ai"));
 
   c.OpenRouter = isOpenRouter;
-  c.DeepSeek = isDeepSeek;
+  c.ReplayReasoningContent =
+      !isOpenAI && !isOpenRouter && !isXai && !isGroq && !isMistral;
   c.UseMaxCompletionTokens = isOpenAI || isXai || isGroq;
   c.UseDeveloperRole = isOpenAI && modelReasoning;
-  c.SupportsReasoningEffort = isOpenAI || isXai || isGroq;
+  c.SupportsReasoningEffort = !isDeepSeek && !isMistral;
   if (isOpenAI) c.MaxToolIdLen = 40;
   if (isMistral) {
     c.SupportsStreamUsage = false;
@@ -120,7 +121,7 @@ void WriteAssistantMessage(StrBuf* out, Arena* arena, const Model* model,
       if (text.Length) StrBuf_AppendChar(&text, '\n');
       StrBuf_Append(&text, c->Text);
     } else if (c->Kind == ContentKind::Thinking && replayable &&
-               compat->DeepSeek && c->Text.Length) {
+               compat->ReplayReasoningContent && c->Text.Length) {
       if (thinking.Length) StrBuf_AppendChar(&thinking, '\n');
       StrBuf_Append(&thinking, c->Text);
     } else if (c->Kind == ContentKind::ToolCall) {

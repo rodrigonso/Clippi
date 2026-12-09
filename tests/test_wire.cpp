@@ -299,6 +299,25 @@ void TestCompletionsAdapter() {
         StrView_EqCStr(c.ToolArgsJson, "{\"command\":\"id\"}")) sawTool = true;
   }
   CHECK(sawTool);
+
+  Model hfModel = {};
+  hfModel.Id = SVL("zai-org/GLM-5.3-Flash:zai-org");
+  hfModel.Provider = SVL("huggingface");
+  hfModel.Api = WireApi::OpenAICompletions;
+  hfModel.Reasoning = true;
+  hfModel.EffortMask = MODEL_EFFORT_STANDARD_MASK;
+  hfModel.DefaultEffort = ModelEffort::High;
+  LlmContext hfCtx = MakeSampleContext(&a, WireApi::OpenAICompletions,
+                                       hfModel.Provider, hfModel.Id, {});
+  StreamOptions hfOpts = {};
+  hfOpts.Profile.Effort = ModelEffort::High;
+  ProviderAuth hfAuth = {SVL("hf_test"), {}};
+  WireRequest hfReq = adapter->BuildRequest(
+      &a, &hfModel, &hfCtx, &hfOpts, SVL("https://router.huggingface.co/v1"),
+      &hfAuth);
+  CHECK_ALL(hfReq.Error.Length == 0,
+            StrView_Contains(hfReq.Body, "\"reasoning_effort\":\"high\""),
+            StrView_Contains(hfReq.Body, "\"reasoning_content\":\"Let me inspect.\""));
   ArenaRelease(&a);
 }
 
