@@ -4,8 +4,8 @@ Clippi is a standalone, native C++23 coding agent for Windows, macOS, and Linux
 built around a zero-STL arena runtime (~1.56 MB on Windows, **16.7 MB peak RSS /
 3.2 MB private memory** per live session).
 
-Its minimal model-facing loop — **a shell, editable working context, and a usage
-meter** — draws on [*Freehand: The Bitter Lesson Comes to Agent
+Its minimal model-facing loop (**a shell, editable working context, and a usage
+meter**) draws on [*Freehand: The Bitter Lesson Comes to Agent
 Harnesses*](https://arxiv.org/abs/2612.02442) (Zeng et al., 2026; reference
 Python implementation: [microsoft/FreeHand](https://github.com/microsoft/FreeHand)),
 combined with Clippi's own systems engineering: native OS sandboxing on all
@@ -45,7 +45,7 @@ that matter a lot for real-world reliability and cost:
 3. **Explicit `persistent_shell` exit contracts prevent subtle daemon bugs.**
    Early TB2 runs failed 3 daemon tasks (`kv-store-grpc`, `pypi-server`,
    `install-windows-3.11`) because the model started long-lived services inside
-   `persistent_shell`, verified them, and exited — and Clippi's cleanup killed
+   `persistent_shell`, verified them, and exited, and Clippi's cleanup killed
    every active `persistent_shell` child on shutdown. Making the exit lifecycle
    explicit in `prompts/system.md` and the `persistent_shell` tool description
    (instructing the model to detach persistent daemons via `shell` with
@@ -105,9 +105,9 @@ Evaluated on `v0.6.4` (`9fbd111`, static musl Linux binary,
 | Metric | Clippi `v0.6.4` (`k=1`, 89 tasks) | HF Leaderboard Top 5 (`k=3`, 87 tasks) |
 | --- | ---: | ---: |
 | Pass rate | **84.3%** (75/89; 85.2% on 88 verified) | 76.6%–78.2% |
-| Harness crashes | **0** | — |
-| Total input tokens (cache hit) | **90.48M** (`97.6%` cached) | — |
-| Total output tokens | **2.83M** | — |
+| Harness crashes | **0** | n/a |
+| Total input tokens (cache hit) | **90.48M** (`97.6%` cached) | n/a |
+| Total output tokens | **2.83M** | n/a |
 | Tokens / trial | **1.05M** | 1.54M–1.98M |
 | LLM calls / trial | **25.9** (median 18) | 28.8–33.6 |
 | Agent time / trial | **526.6s** (median 239.0s) | 481.1s–626.2s |

@@ -7,44 +7,64 @@
 
 <h1 align="center">Clippi</h1>
 
-<p align="center">A tiny, native C++23 coding agent for Windows, macOS, and Linux — built around a shell-first harness, OS sandboxing, and zero-runtime footprint.</p>
+<p align="center">A tiny, native C++23 coding agent for Windows, macOS, and Linux with a shell-first harness, OS sandboxing, and zero-runtime footprint.</p>
 
-Zero C++ standard library, zero JavaScript or Python runtime: a single native
-binary whose live TLS + tool-calling session peaks at **16.7 MB RSS**
-(**3.2 MB** private memory). Clippi's minimal agent loop — a shell, editable
-working context, and a per-turn usage meter — draws on the ideas in
-[*Freehand: The Bitter Lesson Comes to Agent Harnesses*](https://arxiv.org/abs/2612.02442),
-paired with native OS sandboxing, multiplexed persistent shells, multi-wire
-provider support, and first-class Windows, macOS, and Linux builds.
+No C++ standard library, no JavaScript or Python runtime: a single native
+binary that peaks at **16.7 MB RSS** (**3.2 MB** private memory) during a live
+TLS + tool-calling session. Its minimal agent loop (a shell, editable working
+context, and a per-turn usage meter) draws on
+[*Freehand*](https://arxiv.org/abs/2612.02442) and pairs it with native OS
+sandboxing, multiplexed persistent shells, four wire protocols, and first-class
+Windows, macOS, and Linux support.
 
 > [!NOTE]
 > Public alpha: release builds are unsigned previews.
 
 ## Highlights
 
-- **Single native binary** — no runtime, package manager, or helper tools.
-- **Minimal shell-first toolset** — `shell` (Git Bash on Windows with
-  PowerShell fallback, `/bin/bash -lc` on macOS/Linux, model-controlled
-  `timeout_ms` with a 120s default), `persistent_shell` (long-lived piped
-  sessions), and `ask_user`, executed in parallel per turn.
-- **Self-editable context & `[meter]`** — per-turn `[meter]` usage footer plus
-  an editable `context.json` so the model can prune turns or attach images on
-  demand without breaking prompt caching when left unmodified.
-- **OS shell sandboxing** — Seatbelt (`sandbox-exec`) on macOS, restricted
-  tokens + hardened Job Objects on Windows, Landlock + `no_new_privs` on Linux
+- **Single native binary:** ~1.5 MB executable with no runtime or companion
+  daemons.
+- **Minimal shell-first toolset:** `shell` (Git Bash on Windows with PowerShell
+  fallback, `/bin/bash -lc` on macOS/Linux, model-controlled `timeout_ms` with a
+  120s default), `persistent_shell` (cross-turn piped sessions), and `ask_user`,
+  executed in parallel per turn.
+- **Self-editable context & `[meter]`:** per-turn usage footer plus editable
+  `context.json` so the model can prune history or attach images without
+  breaking prompt caches when left untouched.
+- **OS shell sandboxing:** Seatbelt on macOS, Landlock + `no_new_privs` on
+  Linux, restricted tokens + hardened Job Objects on Windows
   (`--permission-mode yolo` bypasses).
-- **Multi-provider, four wire protocols** — OpenAI, Anthropic, Google Gemini,
-  OpenRouter, ChatGPT (device-code OAuth), Ollama, LM Studio,
-  Groq, xAI, DeepSeek, Mistral, Together, Fireworks, DeepInfra, Cerebras,
-  Perplexity, `models.dev` catalog sync (`clippi models sync`), and custom
-  providers in `settings.json`, with OS keychain storage, secret scrubbing, and
-  cross-wire safe thinking replay.
-- **Durable sessions** — branchable JSONL logs with resume and fork.
-- **Full-screen TUI & headless JSON mode** — plus `AGENTS.md`, Agent Skills,
-  prompt templates, lifecycle hooks, and plain-Markdown per-repo memory (`/dream`).
-- **Dependency-free core SDK** (`clippi_core`).
+- **Multi-provider, four wire protocols:** OpenAI, Anthropic, Gemini,
+  OpenRouter, ChatGPT OAuth, Ollama, LM Studio, DeepSeek, DeepInfra, Groq, xAI,
+  Mistral, Together, Fireworks, Cerebras, Perplexity, `models.dev` catalog sync,
+  and custom endpoints, with OS keychain storage, secret scrubbing, and
+  cross-wire thinking replay.
+- **TUI, headless JSON, sessions & SDK:** full-screen TUI, `--mode json` NDJSON
+  stream, branchable JSONL sessions, `AGENTS.md`, skills, hooks, per-repo
+  `/dream` memory, and a dependency-free `clippi_core` SDK.
 
 ## Benchmarks
+
+### Terminal-Bench 2.1
+
+Evaluated on `v0.6.4` with `deepseek-ai/DeepSeek-V4.1-Flash` (`effort=high`,
+DeepInfra) via Harbor across all 89 official tasks (`k=1`, **0** harness
+crashes, **$1.84** total, **97.6%** prompt cache hit):
+
+| Metric | **Clippi `v0.6.4`** *(k=1, 89 tasks)* | HF Leaderboard Top 5 *(k=3, 87 tasks)* |
+| --- | ---: | ---: |
+| Pass rate | **84.3%** *(75/89; 85.2% verified)* | 76.6%–78.2% |
+| Cost / trial | **$0.0207** | $0.0298–$0.0356 |
+| Cost / solved task | **$0.0246** | $0.0382–$0.0455 |
+| Tokens / trial | **1.05M** | 1.54M–1.98M |
+| LLM calls / trial | **25.9** | 28.8–33.6 |
+| Agent time / trial | **526.6s** | 481.1s–626.2s |
+
+Reference range from the
+[HF Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
+(`#1` 3-way tie at 78.2%: `copilot-cli`, `grok-build`, `kimi-code`, followed by
+`openhands-sdk` and `cline`; HF averages `k=3` on 87 tasks on HF infra, while
+Clippi is a single `k=1` pass on all 89 tasks locally).
 
 ### Live session footprint (Windows x86_64)
 
@@ -59,43 +79,11 @@ peaks):
 | GitHub Copilot CLI 1.0.122 | 200.06 MB | 272.5 MB | 221.0 MB | 279.9 MB | 263.5 MB | 5 |
 
 Compressed `v0.5.0` release archives: **689 KB** (macOS arm64), **829 KB**
-(Windows x86_64), **892 KB** (Linux x86_64). Verify Clippi's peak RSS on any run
-with `CLIPPI_PRINT_MEM=1`.
+(Windows x86_64), **892 KB** (Linux x86_64). Verify peak RSS on any run with
+`CLIPPI_PRINT_MEM=1`.
 
-### Terminal-Bench 2.1
-
-Evaluated on `v0.6.4` with `deepseek-ai/DeepSeek-V4.1-Flash` (`effort=high`,
-DeepInfra) via Harbor (`k=1`, all 89 tasks):
-
-- **Full 89-task sweep:** **75/89** (**84.3%** overall, **85.2%** across 88
-  verified trials), **0 harness crashes**, **$1.84** total API cost
-  (**$0.021/trial**, **$0.025/pass**), **97.6%** prompt cache hit rate
-  (88.3M / 90.5M input tokens), **25.9** avg turns, **526.6s** mean agent time.
-- For reference on the same model and effort, the
-  [HF Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
-  top 5 (`k=3` on 87 tasks) score `76.6%–78.2%` at `$0.030–$0.036/trial`
-  (`1.54M–1.98M` tokens/trial vs. Clippi's `1.05M`).
-
-### Terminal-Bench 2.0
-
-Evaluated with `openai/gpt-6.1-terra` (`effort=medium`) via Harbor:
-
-- **Full 89-task sweep:** **72/89** (80.9%) / **72/85** (84.7% excluding 2
-  provider safety blocks and 2 broken upstream verifier scripts), **0 timeouts**,
-  **$3.42** total API cost (`88.1%` prompt cache hit rate).
-- **Head-to-head vs. Codex CLI (20 identical TB2 tasks):**
-
-| Metric | Clippi | Codex CLI | Delta |
-| --- | ---: | ---: | ---: |
-| Pass rate | **17 / 20** (85%) | 17 / 20 (85%) | tie |
-| Input tokens (uncached) | **2.22M** (301k) | 10.29M (536k) | **4.6× fewer** (−44% uncached) |
-| Output tokens | **48.3k** | 79.4k | **39% fewer** |
-| Est. API cost | **$0.71** | $1.55 | **2.2× cheaper** |
-| Container setup time | **34s** | 3,085s | **91× faster** |
-| Total wall time | **2,650s** | 5,853s | **2.2× faster** |
-
-See [Harness Design & Benchmarks](docs/FREEHAND.md) for architecture notes,
-Freehand inspiration, and full benchmark breakdowns.
+See [Harness Design & Benchmarks](docs/FREEHAND.md) for architecture notes and
+full benchmark breakdowns.
 
 ## Install
 
@@ -139,11 +127,11 @@ bash tools/build.sh --test   # macOS / Linux
 
 ## Docs
 
-- [Harness Design & Benchmarks](docs/FREEHAND.md) — architecture primitives, Freehand inspiration, Terminal-Bench 2.0 & 2.1 results
-- [Usage](docs/USAGE.md) — CLI flags, tools, TUI shortcuts, slash commands, JSON mode
-- [Configuration](docs/CONFIGURATION.md) — settings, providers, permissions, hooks, memory, skills
-- [Architecture & Core SDK](docs/ARCHITECTURE.md) — layout, design, embedding `clippi_core`
-- [Development & Releasing](docs/RELEASING.md) — build flags, packaging, CI, release checklist
+- [Harness Design & Benchmarks](docs/FREEHAND.md): architecture primitives, Freehand inspiration, Terminal-Bench 2.0 & 2.1 results
+- [Usage](docs/USAGE.md): CLI flags, tools, TUI shortcuts, slash commands, JSON mode
+- [Configuration](docs/CONFIGURATION.md): settings, providers, permissions, hooks, memory, skills
+- [Architecture & Core SDK](docs/ARCHITECTURE.md): layout, design, embedding `clippi_core`
+- [Development & Releasing](docs/RELEASING.md): build flags, packaging, CI, release checklist
 
 ## Safety & License
 
