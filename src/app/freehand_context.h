@@ -45,6 +45,7 @@ struct FreehandContextExtension {
 
   u32 TurnToolCallCount;
   u32 TurnToolsCompleted;
+  bool VisionUnsupported;
 };
 
 void FreehandContext_Init(FreehandContextExtension* state);

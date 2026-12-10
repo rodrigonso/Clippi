@@ -357,7 +357,15 @@ bool BuildDefaultPrompt(PromptContext* context,
                       "\n- Working conversation history is mirrored as an editable JSON array at `");
     StrBuf_Append(&contextNote, posix);
     StrBuf_AppendCStr(&contextNote,
-                      "` (roles: `user`, `assistant`, `tool`). Edit it via shell to prune/condense old turns or insert an image part (`{\"type\":\"image\",\"path\":\"...\"}` or `{\"type\":\"image\",\"mime\":\"image/png\",\"data\":\"<base64>\"}`). Preserve `sig` fields on untouched assistant turns. Messages include read-only `idx`, `tokens`, `prefix_tokens`, and `cached` metadata (ignored on edit); editing an early `cached` message invalidates the KV cache from that index onward, while tail edits preserve earlier cached prefixes.");
+                      "` (roles: `user`, `assistant`, `tool`). Edit it via shell to prune/condense old turns");
+    if (!options->NoVision) {
+      StrBuf_AppendCStr(
+          &contextNote,
+          " or insert an image part (`{\"type\":\"image\",\"path\":\"...\"}` or `{\"type\":\"image\",\"mime\":\"image/png\",\"data\":\"<base64>\"}`)");
+    }
+    StrBuf_AppendCStr(
+        &contextNote,
+        ". Preserve `sig` fields on untouched assistant turns. Messages include read-only `idx`, `tokens`, `prefix_tokens`, and `cached` metadata (ignored on edit); editing an early `cached` message invalidates the KV cache from that index onward, while tail edits preserve earlier cached prefixes.");
   }
   PromptVar vars[] = {{SVL("shell"), RuntimeShellLabel()},
                       {SVL("tools"), StrBuf_View(&tools)},

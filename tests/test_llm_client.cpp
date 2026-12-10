@@ -317,8 +317,11 @@ void TestLargeImageRequest() {
   CHECK(openai != nullptr);
 
   struct CaptureState {
+    Arena* Mem;
+    bool CaptureBody;
     u64 RequestBodyBytes;
-  } st = {};
+    StrView Body;
+  } st = {&a, false, 0, {}};
 
   HttpRetryDeps deps = {};
   deps.TransportUser = &st;
@@ -326,6 +329,7 @@ void TestLargeImageRequest() {
                       HttpStreamSink sink, volatile i32*) -> HttpResult {
     CaptureState* cap = (CaptureState*)user;
     cap->RequestBodyBytes = req->Body.Length;
+    if (cap->CaptureBody) cap->Body = StrView_Dup(cap->Mem, req->Body);
     HttpResult res = {};
     res.Status = 200;
     res.BodyStarted = true;
@@ -369,6 +373,15 @@ void TestLargeImageRequest() {
   CHECK_ALL(ok, st.RequestBodyBytes > (12u << 20),
             out.Content.Count == 1,
             StrView_EqCStr(out.Content.Data[0].Text, "seen"));
+
+  st.CaptureBody = true;
+  model.Vision = ModelVision::Unsupported;
+  Message out2 = {};
+  CHECK(LlmClient_Stream(&client, &a, &model, &ctx, nullptr, {}, &out2));
+  CHECK_ALL(StrView_Contains(st.Body,
+                             "[image omitted: model does not support image input]"),
+            !StrView_Contains(st.Body, "image_url"),
+            !StrView_Contains(st.Body, "data:image/png"));
   ArenaRelease(&a);
 }
 

@@ -310,6 +310,7 @@ bool RuntimeRebuildPrompt(InteractiveRuntime* rt, StrBuf* error) {
   if (!rt || !rt->Prompt || !rt->Harness) return false;
   PromptContextOptions options = rt->PromptOptions;
   options.MemoryStore = RuntimeMemoryStore(rt, rt->MemoryEnabled);
+  options.NoVision = !Model_SupportsVision(&rt->CurrentModel);
   if (rt->FreehandContext) options.ContextPath = rt->FreehandContext->ContextPath;
   PromptContext next = {};
   if (!PromptContext_Build(&options, &next, error)) return false;

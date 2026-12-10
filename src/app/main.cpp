@@ -652,6 +652,7 @@ int main(int argc, char** argv) {
   promptOptions.SettingsPromptTemplatePathCount = selected.Settings.PromptTemplates.Count;
   promptOptions.MemoryStore =
       memoryAvailable && selected.Settings.Memory ? memoryStore : StrView{};
+  promptOptions.NoVision = !Model_SupportsVision(&model);
   PromptContext promptContext = {};
   StrBuf promptError = StrBuf_Make(&arena, 160);
   if (!PromptContext_Build(&promptOptions, &promptContext, &promptError)) {

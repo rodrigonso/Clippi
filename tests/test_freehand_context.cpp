@@ -530,6 +530,29 @@ void TestLargeMultiImagePayload(Arena* arena) {
   CHECK(Contains(over.Context.Data[over.Context.Count - 1].Content.Data[0].Text,
                  "total image payload exceeds 48 MiB limit"));
 
+  AgentHarnessProviderInput provIn = {};
+  provIn.ModelInfo.Vision = ModelVision::Unsupported;
+  CHECK(SessionResult_IsOk(app.Hooks.BeforeProvider(
+      app.Hooks.User, arena, AgentTurnKind::Run, 0, &provIn)));
+  CHECK(ext.VisionUnsupported);
+
+  WriteText(arena, ext.ContextPath,
+            SVL("["
+                "{\"role\":\"user\",\"content\":["
+                "{\"type\":\"text\",\"text\":\"check\"},"
+                "{\"type\":\"image\",\"mime\":\"image/png\",\"data\":\"AAAA\"}"
+                "]},"
+                "{\"role\":\"assistant\",\"content\":["
+                "{\"type\":\"tool_call\",\"id\":\"c1\",\"name\":\"shell\",\"args\":{\"command\":\"attach\"}}"
+                "]}"
+                "]"));
+  AgentNextTurnUpdate noVision = {};
+  CHECK(SessionResult_IsOk(
+      app.Hooks.PrepareNextTurn(app.Hooks.User, arena, &tc, &noVision)));
+  CHECK(noVision.HasContext);
+  CHECK(Contains(noVision.Context.Data[noVision.Context.Count - 1].Content.Data[0].Text,
+                 "current model does not support image inputs"));
+
   app.Shutdown(app.User);
 }
 

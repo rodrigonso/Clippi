@@ -388,7 +388,8 @@ bool LoadImagePart(Arena* outArena, StrView workingDir, StrView path,
 }
 
 bool ParseContentPart(Arena* outArena, const JsonValue* item, Role role,
-                      StrView workingDir, Content* outPart, StrBuf* error) {
+                      StrView workingDir, bool visionUnsupported,
+                      Content* outPart, StrBuf* error) {
   if (!Json_IsObject(item)) {
     StrBuf_AppendCStr(error, "content part must be an object");
     return false;
@@ -430,6 +431,10 @@ bool ParseContentPart(Arena* outArena, const JsonValue* item, Role role,
     return true;
   }
   if (StrView_EqCStr(type, "image")) {
+    if (visionUnsupported) {
+      StrBuf_AppendCStr(error, "current model does not support image inputs");
+      return false;
+    }
     if (role == Role::Assistant) {
       StrBuf_AppendCStr(error, "image part only allowed in user or tool messages");
       return false;
@@ -500,7 +505,8 @@ bool ParseAndValidateContext(const FreehandContextExtension* state,
       for (u32 j = 0; j < contentVal->Count; j++) {
         Content part = {};
         if (!ParseContentPart(outArena, contentVal->Items[j], role,
-                              state->WorkingDirectory, &part, error)) {
+                              state->WorkingDirectory,
+                              state->VisionUnsupported, &part, error)) {
           ArenaRelease(&scratch);
           return false;
         }
@@ -727,6 +733,7 @@ SessionResult HookBeforeProvider(void* user, Arena*, AgentTurnKind turn,
   u32 window = io->Options.Profile.ContextWindow ? io->Options.Profile.ContextWindow
                                                  : io->ModelInfo.ContextWindow;
   if (window) state->ContextWindow = window;
+  state->VisionUnsupported = !Model_SupportsVision(&io->ModelInfo);
   return SessionResult_Ok();
 }
 

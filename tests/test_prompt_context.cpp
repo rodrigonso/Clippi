@@ -89,8 +89,18 @@ void TestPromptAssembly(Arena* scratch, StrView root, StrView cwd,
   options.ContextPath = SVL("/tmp/session/context.json");
   StrBuf_Clear(&error);
   CHECK(PromptContext_Build(&options, &context, &error));
-  CHECK(StrView_Contains(context.SystemPrompt, "/tmp/session/context.json"));
+  CHECK_ALL(StrView_Contains(context.SystemPrompt, "/tmp/session/context.json"),
+            StrView_Contains(context.SystemPrompt, "insert an image part"));
   PromptContext_Release(&context);
+
+  options.NoVision = true;
+  StrBuf_Clear(&error);
+  CHECK(PromptContext_Build(&options, &context, &error));
+  CHECK_ALL(StrView_Contains(context.SystemPrompt, "prune/condense old turns."),
+            !StrView_Contains(context.SystemPrompt, "insert an image part"),
+            !StrView_Contains(context.SystemPrompt, "\"type\":\"image\""));
+  PromptContext_Release(&context);
+  options.NoVision = false;
   options.ContextPath = {};
 
   options.Tools = nullptr;

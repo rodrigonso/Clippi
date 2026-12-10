@@ -370,24 +370,28 @@ bool Wire_ParseOpenAIModels(Arena* arena, WireApi api, StrView providerId,
     if (!Json_IsObject(v)) continue;
     StrView id = Json_GetStr(v, "id");
     if (!id.Length) continue;
+    JsonValue* params = Json_Get(v, "supported_parameters");
+    JsonValue* arch = Json_Get(v, "architecture");
+    JsonValue* inMod = Json_IsObject(arch) ? Json_Get(arch, "input_modalities")
+                                           : nullptr;
     if (openRouterFilter) {
-      JsonValue* params = Json_Get(v, "supported_parameters");
       if (!Wire_JsonArrayHasString(params, "tools")) continue;
-      JsonValue* arch = Json_Get(v, "architecture");
-      if (Json_IsObject(arch)) {
-        JsonValue* inMod = Json_Get(arch, "input_modalities");
-        JsonValue* outMod = Json_Get(arch, "output_modalities");
-        if ((Json_IsArray(inMod) && !Wire_JsonArrayHasString(inMod, "text")) ||
-            (Json_IsArray(outMod) && !Wire_JsonArrayHasString(outMod, "text")))
-          continue;
-      }
+      JsonValue* outMod =
+          Json_IsObject(arch) ? Json_Get(arch, "output_modalities") : nullptr;
+      if ((Json_IsArray(inMod) && !Wire_JsonArrayHasString(inMod, "text")) ||
+          (Json_IsArray(outMod) && !Wire_JsonArrayHasString(outMod, "text")))
+        continue;
     }
     Model m = Wire_MakeListedModel(arena, id, Json_GetStr(v, "name"),
                                    providerId, baseUrl, api);
     u32 ctx = Wire_JsonU32(v, "context_length");
     if (!ctx) ctx = Wire_JsonU32(v, "context_window");
     if (ctx) m.ContextWindow = ctx;
-    JsonValue* params = Json_Get(v, "supported_parameters");
+    if (Json_IsArray(inMod)) {
+      m.Vision = Wire_JsonArrayHasString(inMod, "image")
+                     ? ModelVision::Supported
+                     : ModelVision::Unsupported;
+    }
     if (Wire_JsonArrayHasString(params, "reasoning")) {
       m.Reasoning = true;
       JsonValue* reasoning = Json_Get(v, "reasoning");

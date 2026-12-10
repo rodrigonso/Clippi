@@ -62,6 +62,48 @@ void EmitError(Arena* arena, StreamSink sink, Message* out, StrView err) {
   StreamSink_Emit(sink, ev);
 }
 
+bool MessageHasImage(const Message& msg) {
+  for (u32 i = 0; i < msg.Content.Count; i++) {
+    if (msg.Content.Data[i].Kind == ContentKind::Image) return true;
+  }
+  return false;
+}
+
+const LlmContext* SanitizeContextForModel(Arena* arena, const Model* model,
+                                          const LlmContext* ctx) {
+  if (!ctx || !ctx->MessageCount || Model_SupportsVision(model)) return ctx;
+  bool hasImage = false;
+  for (u32 i = 0; i < ctx->MessageCount; i++) {
+    if (MessageHasImage(ctx->Messages[i])) {
+      hasImage = true;
+      break;
+    }
+  }
+  if (!hasImage) return ctx;
+
+  LlmContext* out = ArenaPushStruct(arena, LlmContext);
+  *out = *ctx;
+  Message* msgs = ArenaPushArray(arena, Message, ctx->MessageCount);
+  for (u32 i = 0; i < ctx->MessageCount; i++) {
+    Message msg = ctx->Messages[i];
+    if (MessageHasImage(msg)) {
+      Array<Content> parts = Array_Make<Content>(arena, msg.Content.Count);
+      for (u32 j = 0; j < msg.Content.Count; j++) {
+        Content part = msg.Content.Data[j];
+        if (part.Kind == ContentKind::Image) {
+          part = Content_Text(
+              SVL("[image omitted: model does not support image input]"));
+        }
+        Array_Push(&parts, part);
+      }
+      msg.Content = parts;
+    }
+    msgs[i] = msg;
+  }
+  out->Messages = msgs;
+  return out;
+}
+
 bool RunStreamAttempt(const LlmClient* client, const WireAdapter* adapter,
                       WireApi api, Arena* outArena, const Model* model,
                       const LlmContext* ctx, const StreamOptions* opts,
@@ -74,8 +116,10 @@ bool RunStreamAttempt(const LlmClient* client, const WireAdapter* adapter,
 
   Arena scratch = ArenaCreate((usize)256 << 20);
   StrView baseUrl = model->BaseUrl.Length ? model->BaseUrl : client->BaseUrl;
+  const LlmContext* effectiveCtx =
+      SanitizeContextForModel(&scratch, model, ctx);
   WireRequest wireReq =
-      adapter->BuildRequest(&scratch, model, ctx, opts, baseUrl, auth);
+      adapter->BuildRequest(&scratch, model, effectiveCtx, opts, baseUrl, auth);
   if (wireReq.Error.Length || !wireReq.Url.Length) {
     *outErr = StrView_Dup(
         outArena, wireReq.Error.Length ? wireReq.Error

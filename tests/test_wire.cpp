@@ -318,6 +318,22 @@ void TestCompletionsAdapter() {
   CHECK_ALL(hfReq.Error.Length == 0,
             StrView_Contains(hfReq.Body, "\"reasoning_effort\":\"high\""),
             StrView_Contains(hfReq.Body, "\"reasoning_content\":\"Let me inspect.\""));
+
+  ProviderModelList orList = {};
+  CHECK(adapter->ParseModels(
+      &a, SVL("openrouter"), SVL("https://openrouter.ai/api/v1"),
+      SVL("{\"data\":["
+          "{\"id\":\"minimax/minimax-m2.7\",\"architecture\":{\"input_modalities\":[\"text\"],\"output_modalities\":[\"text\"]},\"supported_parameters\":[\"tools\"]},"
+          "{\"id\":\"openai/gpt-5\",\"architecture\":{\"input_modalities\":[\"text\",\"image\"],\"output_modalities\":[\"text\"]},\"supported_parameters\":[\"tools\"]},"
+          "{\"id\":\"custom/unknown\",\"supported_parameters\":[\"tools\"]}"
+          "]}"),
+      &orList));
+  CHECK(orList.Count == 3);
+  if (orList.Count == 3) {
+    CHECK_ALL(orList.Models[0].Vision == ModelVision::Unsupported,
+              orList.Models[1].Vision == ModelVision::Supported,
+              orList.Models[2].Vision == ModelVision::Unknown);
+  }
   ArenaRelease(&a);
 }
 

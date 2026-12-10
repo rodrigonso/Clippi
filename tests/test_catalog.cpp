@@ -215,6 +215,7 @@ void TestProviderCacheRoundTrip() {
   models[0].ContextWindow = 200000;
   models[0].MaxTokens = 16384;
   models[0].Reasoning = true;
+  models[0].Vision = ModelVision::Supported;
   models[0].EffortMask = ModelEffort_Bit(ModelEffort::Low) | ModelEffort_Bit(ModelEffort::High);
   models[0].DefaultEffort = ModelEffort::High;
 
@@ -224,6 +225,7 @@ void TestProviderCacheRoundTrip() {
   models[1].Api = WireApi::OpenAIResponses;
   models[1].ContextWindow = 64000;
   models[1].MaxTokens = 4096;
+  models[1].Vision = ModelVision::Unsupported;
 
   CHECK(Catalog_SaveProviderCache(SV(root), SVL("openai"), models, 2));
 
@@ -233,12 +235,33 @@ void TestProviderCacheRoundTrip() {
   const ProviderEntry* openai = Catalog_FindProvider(&reloaded, SVL("openai"));
   CHECK(openai != nullptr);
   const Model* m1 = openai ? Catalog_FindModelInProvider(openai, SVL("live-model-1")) : nullptr;
-  CHECK(m1 != nullptr);
+  const Model* m2 = openai ? Catalog_FindModelInProvider(openai, SVL("live-model-2")) : nullptr;
+  CHECK_ALL(m1 != nullptr, m2 != nullptr);
   if (m1) {
     CHECK_ALL(m1->ContextWindow == 200000, m1->MaxTokens == 16384, m1->Reasoning,
+              m1->Vision == ModelVision::Supported,
               m1->DefaultEffort == ModelEffort::High,
               (m1->EffortMask & ModelEffort_Bit(ModelEffort::Low)) != 0);
   }
+  if (m2) {
+    CHECK_ALL(m2->Vision == ModelVision::Unsupported, !Model_SupportsVision(m2));
+  }
+
+  StrView modelsDevJson = SVL(
+      "{\"openrouter\":{\"models\":{"
+      "\"minimax/minimax-m2.7\":{\"name\":\"MiniMax M2.7\",\"modalities\":{\"input\":[\"text\"]}},"
+      "\"openai/gpt-5\":{\"name\":\"GPT-5\",\"modalities\":{\"input\":[\"text\",\"image\"]}}"
+      "}}}");
+  CHECK(Catalog_LoadModelsDevJson(&reloaded, modelsDevJson));
+  const ProviderEntry* orProv = Catalog_FindProvider(&reloaded, SVL("openrouter"));
+  const Model* mm = orProv ? Catalog_FindModelInProvider(orProv, SVL("minimax/minimax-m2.7")) : nullptr;
+  const Model* gpt5 = orProv ? Catalog_FindModelInProvider(orProv, SVL("openai/gpt-5")) : nullptr;
+  CHECK_ALL(mm != nullptr && mm->Vision == ModelVision::Unsupported && !Model_SupportsVision(mm),
+            gpt5 != nullptr && gpt5->Vision == ModelVision::Supported && Model_SupportsVision(gpt5));
+
+  const ProviderEntry* ds = Catalog_FindProvider(&reloaded, SVL("deepseek"));
+  const Model* dsChat = ds ? Catalog_FindModelInProvider(ds, SVL("deepseek-chat")) : nullptr;
+  CHECK(dsChat != nullptr && dsChat->Vision == ModelVision::Unsupported);
 
   remove("clippi_catalog_cache_test/models/openai.json");
 #if defined(_WIN32)

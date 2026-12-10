@@ -13,7 +13,8 @@ StrView Dup(Arena* a, StrView s) { return StrView_Dup(a, s); }
 
 Model MakeModel(Arena* a, StrView providerId, StrView id, StrView name,
                 WireApi api, StrView baseUrl, u32 ctx, u32 maxOut,
-                bool reasoning, u8 effortMask, ModelEffort defaultEffort) {
+                bool reasoning, u8 effortMask, ModelEffort defaultEffort,
+                ModelVision vision = ModelVision::Unknown) {
   Model m = {};
   m.Id = Dup(a, id);
   m.Name = Dup(a, name.Length ? name : id);
@@ -23,6 +24,7 @@ Model MakeModel(Arena* a, StrView providerId, StrView id, StrView name,
   m.ContextWindow = ctx;
   m.MaxTokens = maxOut;
   m.Reasoning = reasoning;
+  m.Vision = vision;
   m.EffortMask = effortMask;
   m.DefaultEffort = defaultEffort;
   return m;
@@ -63,6 +65,9 @@ void UpsertModel(Catalog* catalog, ProviderEntry* provider, const Model& incomin
           dst->DefaultEffort = incoming.DefaultEffort;
         }
         if (!dst->Reasoning && incoming.Reasoning) dst->Reasoning = true;
+        if (dst->Vision == ModelVision::Unknown &&
+            incoming.Vision != ModelVision::Unknown)
+          dst->Vision = incoming.Vision;
       }
       return;
     }
@@ -101,12 +106,13 @@ void AddBuiltinProvider(Catalog* catalog, const char* id, const char* name,
 
 void AddBuiltinModel(Catalog* catalog, const char* providerId, const char* id,
                      const char* name, u32 ctx, u32 maxOut, bool reasoning,
-                     u8 effortMask, ModelEffort defaultEffort) {
+                     u8 effortMask, ModelEffort defaultEffort,
+                     ModelVision vision = ModelVision::Unknown) {
   ProviderEntry* p = Catalog_FindProviderMut(catalog, SV(providerId));
   if (!p) return;
   Model m = MakeModel(catalog->Mem, p->Id, SV(id), SV(name), p->Api,
                       p->BaseUrl, ctx, maxOut, reasoning, effortMask,
-                      defaultEffort);
+                      defaultEffort, vision);
   UpsertModel(catalog, p, m, true);
 }
 
@@ -169,6 +175,10 @@ bool ParseCacheModel(Arena* arena, const ProviderEntry* provider,
   JsonValue* reasoning = Json_Get(entry, "reasoning");
   if (reasoning && reasoning->Kind == JsonKind::Bool)
     m.Reasoning = reasoning->Bool;
+
+  JsonValue* vision = Json_Get(entry, "vision");
+  if (vision && vision->Kind == JsonKind::Bool)
+    m.Vision = vision->Bool ? ModelVision::Supported : ModelVision::Unsupported;
 
   JsonValue* efforts = Json_Get(entry, "efforts");
   if (Json_IsArray(efforts)) {
@@ -292,19 +302,22 @@ void Catalog_Init(Catalog* catalog, Arena* arena) {
                      ProviderAuthKind::ApiKey, false, "OPENAI_API_KEY");
   AddBuiltinModel(catalog, "openai", "gpt-5.4", "GPT-5.4", 1050000, 128000,
                   true, MODEL_EFFORT_STANDARD_MASK | ModelEffort_Bit(ModelEffort::XHigh),
-                  ModelEffort::Medium);
+                  ModelEffort::Medium, ModelVision::Supported);
   AddBuiltinModel(catalog, "openai", "gpt-5.4-mini", "GPT-5.4 Mini", 400000,
-                  128000, true, MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium);
+                  128000, true, MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium,
+                  ModelVision::Supported);
   AddBuiltinModel(catalog, "openai", "gpt-5.3-codex", "GPT-5.3 Codex", 400000,
                   128000, true,
                   MODEL_EFFORT_STANDARD_MASK | ModelEffort_Bit(ModelEffort::XHigh),
-                  ModelEffort::Medium);
+                  ModelEffort::Medium, ModelVision::Supported);
   AddBuiltinModel(catalog, "openai", "gpt-5", "GPT-5", 400000, 128000, true,
-                  MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium);
+                  MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium,
+                  ModelVision::Supported);
   AddBuiltinModel(catalog, "openai", "gpt-4.1", "GPT-4.1", 1047576, 32768,
-                  false, 0, ModelEffort::None);
+                  false, 0, ModelEffort::None, ModelVision::Supported);
   AddBuiltinModel(catalog, "openai", "o4-mini", "o4-mini", 200000, 100000, true,
-                  MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium);
+                  MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium,
+                  ModelVision::Supported);
 
   AddBuiltinProvider(catalog, "anthropic", "Anthropic",
                      WireApi::AnthropicMessages, "https://api.anthropic.com",
@@ -312,16 +325,18 @@ void Catalog_Init(Catalog* catalog, Arena* arena) {
                      ProviderAuthKind::ApiKey, false, "ANTHROPIC_API_KEY");
   AddBuiltinModel(catalog, "anthropic", "claude-opus-4-6", "Claude Opus 4.6",
                   200000, 64000, true, MODEL_EFFORT_THROUGH_MAX_MASK,
-                  ModelEffort::Medium);
+                  ModelEffort::Medium, ModelVision::Supported);
   AddBuiltinModel(catalog, "anthropic", "claude-sonnet-4-6",
                   "Claude Sonnet 4.6", 200000, 64000, true,
-                  MODEL_EFFORT_THROUGH_MAX_MASK, ModelEffort::Medium);
+                  MODEL_EFFORT_THROUGH_MAX_MASK, ModelEffort::Medium,
+                  ModelVision::Supported);
   AddBuiltinModel(catalog, "anthropic", "claude-sonnet-4-5",
                   "Claude Sonnet 4.5", 200000, 64000, true,
-                  MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium);
+                  MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium,
+                  ModelVision::Supported);
   AddBuiltinModel(catalog, "anthropic", "claude-haiku-4-5", "Claude Haiku 4.5",
                   200000, 64000, true, MODEL_EFFORT_STANDARD_MASK,
-                  ModelEffort::Low);
+                  ModelEffort::Low, ModelVision::Supported);
 
   AddBuiltinProvider(catalog, "google", "Google", WireApi::GoogleGemini,
                      "https://generativelanguage.googleapis.com/v1beta",
@@ -330,10 +345,10 @@ void Catalog_Init(Catalog* catalog, Arena* arena) {
                      "GOOGLE_GENERATIVE_AI_API_KEY", "GOOGLE_API_KEY");
   AddBuiltinModel(catalog, "google", "gemini-2.5-pro", "Gemini 2.5 Pro",
                   1048576, 65536, true, MODEL_EFFORT_STANDARD_MASK,
-                  ModelEffort::Medium);
+                  ModelEffort::Medium, ModelVision::Supported);
   AddBuiltinModel(catalog, "google", "gemini-2.5-flash", "Gemini 2.5 Flash",
                   1048576, 65536, true, MODEL_EFFORT_STANDARD_MASK,
-                  ModelEffort::Medium);
+                  ModelEffort::Medium, ModelVision::Supported);
 
   AddBuiltinProvider(catalog, "openai-codex", "ChatGPT",
                      WireApi::OpenAIResponses,
@@ -342,29 +357,31 @@ void Catalog_Init(Catalog* catalog, Arena* arena) {
   AddBuiltinModel(catalog, "openai-codex", "gpt-5.4", "GPT-5.4", 400000, 0,
                   true,
                   MODEL_EFFORT_STANDARD_MASK | ModelEffort_Bit(ModelEffort::XHigh),
-                  ModelEffort::Medium);
+                  ModelEffort::Medium, ModelVision::Supported);
   AddBuiltinModel(catalog, "openai-codex", "gpt-5.3-codex", "GPT-5.3 Codex",
                   400000, 0, true,
                   MODEL_EFFORT_STANDARD_MASK | ModelEffort_Bit(ModelEffort::XHigh),
-                  ModelEffort::Medium);
+                  ModelEffort::Medium, ModelVision::Supported);
 
   AddBuiltinProvider(catalog, "deepseek", "DeepSeek",
                      WireApi::OpenAICompletions, "https://api.deepseek.com/v1",
                      "DEEPSEEK_BASE_URL", "deepseek-chat",
                      ProviderAuthKind::ApiKey, false, "DEEPSEEK_API_KEY");
   AddBuiltinModel(catalog, "deepseek", "deepseek-chat", "DeepSeek Chat", 128000,
-                  8192, false, 0, ModelEffort::None);
+                  8192, false, 0, ModelEffort::None, ModelVision::Unsupported);
   AddBuiltinModel(catalog, "deepseek", "deepseek-reasoner", "DeepSeek Reasoner",
-                  128000, 64000, true, 0, ModelEffort::None);
+                  128000, 64000, true, 0, ModelEffort::None,
+                  ModelVision::Unsupported);
 
   AddBuiltinProvider(catalog, "xai", "xAI", WireApi::OpenAICompletions,
                      "https://api.x.ai/v1", "XAI_BASE_URL", "grok-4",
                      ProviderAuthKind::ApiKey, false, "XAI_API_KEY");
   AddBuiltinModel(catalog, "xai", "grok-4", "Grok 4", 256000, 64000, true,
-                  MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium);
+                  MODEL_EFFORT_STANDARD_MASK, ModelEffort::Medium,
+                  ModelVision::Supported);
   AddBuiltinModel(catalog, "xai", "grok-code-fast-1", "Grok Code Fast 1",
                   256000, 32768, true, MODEL_EFFORT_STANDARD_MASK,
-                  ModelEffort::Low);
+                  ModelEffort::Low, ModelVision::Unsupported);
 
   AddBuiltinProvider(catalog, "groq", "Groq", WireApi::OpenAICompletions,
                      "https://api.groq.com/openai/v1", "GROQ_BASE_URL",
@@ -372,7 +389,7 @@ void Catalog_Init(Catalog* catalog, Arena* arena) {
                      "GROQ_API_KEY");
   AddBuiltinModel(catalog, "groq", "llama-3.3-70b-versatile",
                   "Llama 3.3 70B Versatile", 131072, 32768, false, 0,
-                  ModelEffort::None);
+                  ModelEffort::None, ModelVision::Unsupported);
 
   AddBuiltinProvider(catalog, "mistral", "Mistral", WireApi::OpenAICompletions,
                      "https://api.mistral.ai/v1", "MISTRAL_BASE_URL",
@@ -467,6 +484,22 @@ bool Catalog_LoadModelsDevJson(Catalog* catalog, StrView json) {
         model.Reasoning = true;
         model.EffortMask = MODEL_EFFORT_STANDARD_MASK;
         model.DefaultEffort = ModelEffort::Medium;
+      }
+      JsonValue* modalities = Json_Get(mObj, "modalities");
+      if (Json_IsObject(modalities)) {
+        JsonValue* inMod = Json_Get(modalities, "input");
+        if (Json_IsArray(inMod)) {
+          bool hasImage = false;
+          for (u32 k = 0; k < inMod->Count; k++) {
+            if (Json_IsString(inMod->Items[k]) &&
+                StrView_EqCStr(inMod->Items[k]->Str, "image")) {
+              hasImage = true;
+              break;
+            }
+          }
+          model.Vision =
+              hasImage ? ModelVision::Supported : ModelVision::Unsupported;
+        }
       }
 
       UpsertModel(catalog, provider, model, false);
@@ -899,6 +932,10 @@ bool Catalog_SaveProviderCache(StrView dataRoot, StrView providerId,
       StrBuf_AppendU64(&out, m->MaxTokens);
     }
     if (m->Reasoning) StrBuf_AppendCStr(&out, ",\"reasoning\":true");
+    if (m->Vision == ModelVision::Supported)
+      StrBuf_AppendCStr(&out, ",\"vision\":true");
+    else if (m->Vision == ModelVision::Unsupported)
+      StrBuf_AppendCStr(&out, ",\"vision\":false");
     if (m->EffortMask) {
       StrBuf_AppendCStr(&out, ",\"efforts\":[");
       bool firstEffort = true;

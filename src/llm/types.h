@@ -263,6 +263,12 @@ struct LlmContext {
   u32 ToolCount;
 };
 
+enum class ModelVision : u8 {
+  Unknown,
+  Supported,
+  Unsupported,
+};
+
 struct Model {
   StrView Id;
   StrView Name;
@@ -272,11 +278,16 @@ struct Model {
   u32 ContextWindow;
   u32 MaxTokens;
   bool Reasoning;
+  ModelVision Vision;
   u8 EffortMask;
   ModelEffort DefaultEffort;
   u32 ContextWindowOptions[MODEL_CONTEXT_WINDOW_OPTION_CAPACITY];
   u8 ContextWindowOptionCount;
 };
+
+inline bool Model_SupportsVision(const Model* model) {
+  return !model || model->Vision != ModelVision::Unsupported;
+}
 
 enum class ProviderModelListStatus : u8 {
   Success,

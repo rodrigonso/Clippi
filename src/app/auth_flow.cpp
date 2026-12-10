@@ -798,9 +798,15 @@ bool ActivateRuntimeSelection(InteractiveRuntime* rt,
   }
   bool providerChanged =
       !rt->ProviderInfo || !StrView_Eq(rt->ProviderInfo->Id, providerInfo->Id);
+  bool visionChanged =
+      Model_SupportsVision(&rt->CurrentModel) != Model_SupportsVision(&model);
   rt->ProviderInfo = providerInfo;
   rt->CurrentModel = model;
   rt->PreferredProfile = preference;
+  if (visionChanged) {
+    StrBuf promptError = StrBuf_Make(&rt->CommandMem, 160);
+    RuntimeRebuildPrompt(rt, &promptError);
+  }
   if (providerChanged &&
       (!rt->Auth || !StrView_Eq(rt->Auth->Cache.Provider, providerInfo->Id)))
     AppAuth_Invalidate(rt->Auth);

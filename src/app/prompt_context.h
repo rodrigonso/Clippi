@@ -42,6 +42,7 @@ struct PromptContextOptions {
   u32 SettingsPromptTemplatePathCount;
   StrView MemoryStore;
   StrView ContextPath;
+  bool NoVision;
 };
 
 struct PromptContext {

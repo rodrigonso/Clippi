@@ -716,6 +716,7 @@ static AppCommandHandlerResult HandleReloadCommand(
   options.SettingsPromptTemplatePaths = settings.PromptTemplates.Data;
   options.SettingsPromptTemplatePathCount = settings.PromptTemplates.Count;
   options.MemoryStore = RuntimeMemoryStore(rt, memory);
+  options.NoVision = !Model_SupportsVision(&rt->CurrentModel);
   if (rt->FreehandContext) options.ContextPath = rt->FreehandContext->ContextPath;
   StrBuf error = StrBuf_Make(&scratch, 160);
   if (!PromptContext_Build(&options, &next, &error)) {
