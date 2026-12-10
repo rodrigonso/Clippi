@@ -1,27 +1,24 @@
-# Freehand Exploration & Benchmarks
+# Harness Design & Benchmarks
 
-Clippi is an independent, native C++23 exploration of the ideas in
-[*Freehand: The Bitter Lesson Comes to Agent Harnesses*](https://arxiv.org/abs/2612.02442)
-(Zeng et al., 2026; reference Python implementation:
-[microsoft/FreeHand](https://github.com/microsoft/FreeHand)).
+Clippi is a standalone, native C++23 coding agent for Windows, macOS, and Linux
+built around a zero-STL arena runtime (~1.56 MB on Windows, **16.7 MB peak RSS /
+3.2 MB private memory** per live session).
 
-The paper's core thesis is simple: mainstream coding-agent harnesses hardcode
-workflows, sprawling tool suites, fixed command timeouts, and automatic
-threshold compaction before the model ever sees the task. For frontier models,
-those presets become a cage. Freehand reduces the harness to three primitives:
-**a shell, editable working context, and a usage meter** — and leaves the rest
-to the model.
+Its minimal model-facing loop — **a shell, editable working context, and a usage
+meter** — draws on [*Freehand: The Bitter Lesson Comes to Agent
+Harnesses*](https://arxiv.org/abs/2612.02442) (Zeng et al., 2026; reference
+Python implementation: [microsoft/FreeHand](https://github.com/microsoft/FreeHand)),
+combined with Clippi's own systems engineering: native OS sandboxing on all
+three platforms, multiplexed persistent shells, SHA-256 cache-preserving context
+files with out-of-band reasoning replay, four wire protocols, and first-class
+Windows support.
 
-Clippi tests how far that thesis goes inside a minimal, zero-STL native binary
-(~1.56 MB on Windows, **16.7 MB peak RSS / 4.4 MB private memory** per live
-session) across Windows, macOS, and Linux.
+## Core harness primitives
 
-## Paper ideas in Clippi
-
-| Paper concept | Clippi implementation |
+| Primitive | Clippi implementation |
 | --- | --- |
 | Minimal, non-prescriptive prompt | Short `prompts/system.md` (~10 lines) describing only available tools and mechanics; no rigid step-by-step workflow. |
-| Shell as the primary actuator | `shell` (Git Bash on Windows with PowerShell fallback, `/bin/bash -lc` on macOS/Linux) with **no default timeout** — the model supplies `timeout_ms` per call (up to 3,600,000 ms). Large output keeps the tail (2,000 lines / 50 KiB) and spills the full log to `<session>/shell-<hex>.log`. |
+| Shell as the primary actuator | `shell` (Git Bash on Windows with PowerShell fallback, `/bin/bash -lc` on macOS/Linux) with model-controlled `timeout_ms` (default 120,000 ms, up to 3,600,000 ms; `0` disables timeout) and non-blocking return when detached daemons inherit stdio. Large output keeps the tail (2,000 lines / 50 KiB) and spills the full log to `<session>/shell-<hex>.log`. |
 | Long-lived / overlapped shell work | `persistent_shell` manages up to 8 piped cross-turn sessions (`start`, `write`, `read`, `wait_any`, `kill`, `list`) with a 256 KiB ring buffer per session, `until` substring wake triggers, and multi-session multiplexing. |
 | Model-editable working context | `FreehandContextExtension` (`src/app/freehand_context.{h,cpp}`) materializes `<session>/context.json` (or `/tmp/clippi-context-<hex>.json` under `--no-session`) with read-only per-message `idx`, `tokens`, `prefix_tokens`, and `cached` metadata plus `[context.json applied: ...]` prefix-preservation feedback on edit. No automatic compaction runs behind the model's back. |
 | Live usage meter | A one-line `[meter]` footer appended to the last tool result of each turn reporting turn number, context fill (`tokens/window (%)`), per-turn cache hit rate, cumulative tokens/cache/output, and elapsed time. |
@@ -55,10 +52,13 @@ that matter a lot for real-world reliability and cost:
    `nohup`/`setsid` and redirected stdio) eliminated the bug without adding
    cross-platform daemon-tracking scaffolding.
 
-4. **Model-controlled `timeout_ms` eliminates harness timeouts.**
-   Giving the model an explicit `timeout_ms` parameter with no hidden default
-   cutoff dropped harness timeouts from 2 to **0** across the 89-task sweep
-   (`timeout_ms` was set explicitly 477 times across 74 tasks).
+4. **Model-controlled `timeout_ms` with a safe 120s default.**
+   Letting the model set `timeout_ms` per call (up to 3,600,000 ms, or `0` for
+   no timeout) prevents arbitrary cutoffs on long builds and tests, while a
+   120,000 ms default when omitted prevents stalled commands from hanging a
+   trial indefinitely. Combined with non-blocking POSIX child exit detection
+   (so detached background daemons that inherit stdout/stderr pipes do not hang
+   `shell`), this recovered 10+ tasks on Terminal-Bench 2.1 (`v0.6.4`).
 
 5. **OS sandboxing fits cleanly underneath a minimal tool surface.**
    Because every file and network action funnels through `shell` /
@@ -94,6 +94,35 @@ tree RSS is sampled across all job PIDs every 25 ms:
   RSS) vs. Codex `35.7 ms` (`15.5 MB`), Copilot `120.4 ms` (`62.7 MB`), Claude
   Code `2.1.335` `122.2 ms` (`92.9 MB`; `402.47 MB` binary).
 - Verify Clippi's peak RSS on any run with `CLIPPI_PRINT_MEM=1`.
+
+## Terminal-Bench 2.1 results
+
+Evaluated on `v0.6.4` (`9fbd111`, static musl Linux binary,
+`--no-session --permission-mode yolo`) with
+`deepseek-ai/DeepSeek-V4.1-Flash` (`effort=high`, DeepInfra) via Harbor
+(`k=1`, concurrency 4, all 89 official tasks).
+
+| Metric | Clippi `v0.6.4` (`k=1`, 89 tasks) | HF Leaderboard Top 5 (`k=3`, 87 tasks) |
+| --- | ---: | ---: |
+| Pass rate | **84.3%** (75/89; 85.2% on 88 verified) | 76.6%–78.2% |
+| Harness crashes | **0** | — |
+| Total input tokens (cache hit) | **90.48M** (`97.6%` cached) | — |
+| Total output tokens | **2.83M** | — |
+| Tokens / trial | **1.05M** | 1.54M–1.98M |
+| LLM calls / trial | **25.9** (median 18) | 28.8–33.6 |
+| Agent time / trial | **526.6s** (median 239.0s) | 481.1s–626.2s |
+| Cost / trial | **$0.0207** ($1.84 total) | $0.0298–$0.0356 |
+| Cost / solved task | **$0.0246** | $0.0382–$0.0455 |
+
+*Notes:* Comparison rows come from the
+[HF Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
+(`DeepSeek-V4.1-Flash`, high effort; `#1` 3-way tie: `copilot-cli`, `grok-build`,
+`kimi-code` at 78.2%, followed by `openhands-sdk` 77.4% and `cline` 76.6%).
+HF averages 3 attempts across 87 tasks on HF cloud infra, whereas Clippi's row
+is a single `k=1` pass across all 89 tasks on local Docker + DeepInfra. Of the
+14 non-passing trials in Run 2, 3 exited early on transient upstream HTTP
+timeouts (`Timeout was reached`), 1 hit a verifier timeout
+(`pytorch-model-recovery`), and 6 hit the container agent timeout.
 
 ## Terminal-Bench 2.0 results
 

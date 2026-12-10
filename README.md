@@ -7,13 +7,15 @@
 
 <h1 align="center">Clippi</h1>
 
-<p align="center">A tiny, native C++23 exploration of the <a href="https://arxiv.org/abs/2612.02442">Freehand</a> coding-agent harness for Windows, macOS, and Linux.</p>
+<p align="center">A tiny, native C++23 coding agent for Windows, macOS, and Linux — built around a shell-first harness, OS sandboxing, and zero-runtime footprint.</p>
 
-Built around the thesis of [*Freehand: The Bitter Lesson Comes to Agent
-Harnesses*](https://arxiv.org/abs/2612.02442) — give a frontier model a shell,
-editable working context, and a usage meter, and let it decide everything else.
-Zero C++ standard library, zero JavaScript runtime; a live TLS + tool-calling
-session peaks at **16.7 MB RSS** (**3.2 MB** private memory).
+Zero C++ standard library, zero JavaScript or Python runtime: a single native
+binary whose live TLS + tool-calling session peaks at **16.7 MB RSS**
+(**3.2 MB** private memory). Clippi's minimal agent loop — a shell, editable
+working context, and a per-turn usage meter — draws on the ideas in
+[*Freehand: The Bitter Lesson Comes to Agent Harnesses*](https://arxiv.org/abs/2612.02442),
+paired with native OS sandboxing, multiplexed persistent shells, multi-wire
+provider support, and first-class Windows, macOS, and Linux builds.
 
 > [!NOTE]
 > Public alpha: release builds are unsigned previews.
@@ -21,10 +23,10 @@ session peaks at **16.7 MB RSS** (**3.2 MB** private memory).
 ## Highlights
 
 - **Single native binary** — no runtime, package manager, or helper tools.
-- **Minimal Freehand toolset** — `shell` (Git Bash on Windows with PowerShell
-  fallback, `/bin/bash -lc` on macOS/Linux, with model-controlled `timeout_ms`),
-  `persistent_shell` (long-lived piped sessions), and `ask_user`, executed in
-  parallel per turn.
+- **Minimal shell-first toolset** — `shell` (Git Bash on Windows with
+  PowerShell fallback, `/bin/bash -lc` on macOS/Linux, model-controlled
+  `timeout_ms` with a 120s default), `persistent_shell` (long-lived piped
+  sessions), and `ask_user`, executed in parallel per turn.
 - **Self-editable context & `[meter]`** — per-turn `[meter]` usage footer plus
   an editable `context.json` so the model can prune turns or attach images on
   demand without breaking prompt caching when left unmodified.
@@ -60,6 +62,20 @@ Compressed `v0.5.0` release archives: **689 KB** (macOS arm64), **829 KB**
 (Windows x86_64), **892 KB** (Linux x86_64). Verify Clippi's peak RSS on any run
 with `CLIPPI_PRINT_MEM=1`.
 
+### Terminal-Bench 2.1
+
+Evaluated on `v0.6.4` with `deepseek-ai/DeepSeek-V4.1-Flash` (`effort=high`,
+DeepInfra) via Harbor (`k=1`, all 89 tasks):
+
+- **Full 89-task sweep:** **75/89** (**84.3%** overall, **85.2%** across 88
+  verified trials), **0 harness crashes**, **$1.84** total API cost
+  (**$0.021/trial**, **$0.025/pass**), **97.6%** prompt cache hit rate
+  (88.3M / 90.5M input tokens), **25.9** avg turns, **526.6s** mean agent time.
+- For reference on the same model and effort, the
+  [HF Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
+  top 5 (`k=3` on 87 tasks) score `76.6%–78.2%` at `$0.030–$0.036/trial`
+  (`1.54M–1.98M` tokens/trial vs. Clippi's `1.05M`).
+
 ### Terminal-Bench 2.0
 
 Evaluated with `openai/gpt-6.1-terra` (`effort=medium`) via Harbor:
@@ -69,7 +85,7 @@ Evaluated with `openai/gpt-6.1-terra` (`effort=medium`) via Harbor:
   **$3.42** total API cost (`88.1%` prompt cache hit rate).
 - **Head-to-head vs. Codex CLI (20 identical TB2 tasks):**
 
-| Metric | Clippi (Freehand) | Codex CLI | Delta |
+| Metric | Clippi | Codex CLI | Delta |
 | --- | ---: | ---: | ---: |
 | Pass rate | **17 / 20** (85%) | 17 / 20 (85%) | tie |
 | Input tokens (uncached) | **2.22M** (301k) | 10.29M (536k) | **4.6× fewer** (−44% uncached) |
@@ -78,8 +94,8 @@ Evaluated with `openai/gpt-6.1-terra` (`effort=medium`) via Harbor:
 | Container setup time | **34s** | 3,085s | **91× faster** |
 | Total wall time | **2,650s** | 5,853s | **2.2× faster** |
 
-See [Freehand Exploration & Benchmarks](docs/FREEHAND.md) for the full mapping
-from the paper to Clippi's design and benchmark notes.
+See [Harness Design & Benchmarks](docs/FREEHAND.md) for architecture notes,
+Freehand inspiration, and full benchmark breakdowns.
 
 ## Install
 
@@ -123,7 +139,7 @@ bash tools/build.sh --test   # macOS / Linux
 
 ## Docs
 
-- [Freehand Exploration & Benchmarks](docs/FREEHAND.md) — paper mapping, design trade-offs, Terminal-Bench 2.0 results
+- [Harness Design & Benchmarks](docs/FREEHAND.md) — architecture primitives, Freehand inspiration, Terminal-Bench 2.0 & 2.1 results
 - [Usage](docs/USAGE.md) — CLI flags, tools, TUI shortcuts, slash commands, JSON mode
 - [Configuration](docs/CONFIGURATION.md) — settings, providers, permissions, hooks, memory, skills
 - [Architecture & Core SDK](docs/ARCHITECTURE.md) — layout, design, embedding `clippi_core`
