@@ -61,7 +61,7 @@ function extracted(platform = 'Windows-x86_64') {
     'corruption, not publisher identity',
     os === 'Windows' ? 'native Schannel'
       : os === 'Darwin' ? 'native SecureTransport'
-      : 'system OpenSSL',
+      : 'statically linked OpenSSL',
   ].join('\n'));
   return prefix;
 }

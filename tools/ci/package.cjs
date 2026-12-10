@@ -118,7 +118,7 @@ function verifyExtracted(prefix, source, version, platform) {
     'unsigned', 'corruption, not publisher identity',
     os === 'Windows' ? 'native Schannel'
       : os === 'Darwin' ? 'native SecureTransport'
-      : 'system OpenSSL']) {
+      : 'statically linked OpenSSL']) {
     assert(metadata.includes(text), `Missing distribution metadata: ${text}`);
   }
   if (os === 'Darwin') {

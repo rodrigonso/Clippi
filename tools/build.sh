@@ -6,7 +6,7 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 config=Release
 sanitize=none
 build_dir= target= install_prefix= curl_archive=
-core=0 examples=0 run_tests=0 package=0 clean=0
+core=0 examples=0 run_tests=0 package=0 clean=0 static_linux=0
 test_args=()
 fail() { echo "error: $*" >&2; exit 2; }
 while (($#)); do
@@ -16,6 +16,7 @@ while (($#)); do
     --test) run_tests=1; shift ;;
     --package) package=1; shift ;;
     --clean) clean=1; shift ;;
+    --static) static_linux=1; shift ;;
     --config|--build-dir|--target|--install-prefix|--curl-archive|--sanitize)
       (($# >= 2)) && [[ -n "$2" && "$2" != --* ]] || fail "$1 requires a value"
       case "$1" in
@@ -33,7 +34,7 @@ while (($#)); do
 usage: bash tools/build.sh [--core-only] [--examples] [--test] [--clean]
        [--config Release|Debug|RelWithDebInfo|MinSizeRel] [--build-dir path]
        [--target clippi|clippi_core|clippi_tests|clippi_core_example]
-       [--install-prefix path] [--package] [--curl-archive path]
+       [--install-prefix path] [--package] [--static] [--curl-archive path]
        [-- suite...]
 
 Requires macOS or Linux, CMake 3.28+, a C/C++23-capable toolchain and Make or Ninja.
@@ -83,6 +84,10 @@ if ((package)); then
   [[ "$config" != Debug ]] || fail "Debug runtimes cannot be packaged"
   [[ "$sanitize" == none ]] || fail "Sanitized runtimes cannot be packaged"
 fi
+if ((static_linux)); then
+  [[ "$os" == Linux ]] || fail "--static is only supported on Linux"
+  [[ "$sanitize" == none ]] || fail "--static cannot be combined with sanitizers"
+fi
 [[ -z "${JOBS:-}" || "$JOBS" =~ ^[1-9][0-9]*$ ]] || fail "JOBS must be a positive integer"
 source "$root/tools/package.sh"
 command -v cmake >/dev/null || fail "required tool not found: cmake"
@@ -110,11 +115,13 @@ printf '%s\n' "$$" > "$lock_dir/owner"
 cli_option=ON; ((core == 0)) || cli_option=OFF
 tests_option=OFF; ((want_tests == 0)) || tests_option=ON
 example_option=OFF; ((want_example == 0)) || example_option=ON
+static_option=OFF; ((static_linux == 0)) || static_option=ON
 configure_args=(-S "$root" -B "$build_dir"
   "-DCMAKE_BUILD_TYPE=$config"
   "-DCLIPPI_BUILD_CLI=$cli_option"
   "-DCLIPPI_BUILD_TESTS=$tests_option"
   "-DCLIPPI_BUILD_EXAMPLES=$example_option"
+  "-DCLIPPI_STATIC_LINUX=$static_option"
   "-DCLIPPI_SANITIZE=$sanitize")
 if ((core == 0)); then
   if [[ -n "$curl_archive" ]]; then

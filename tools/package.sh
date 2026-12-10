@@ -9,10 +9,23 @@ audit_runtime() {
       case "$dependency" in /System/Library/*|/usr/lib/*) ;; *) fail "non-system dependency escapes package: $dependency ($binary)" ;; esac
     done < <(printf '%s\n' "$metadata" | sed '1d; s/^[[:space:]]*//; s/ (compatibility.*//')
   else
+    if command -v readelf >/dev/null; then
+      readelf -h "$binary" >/dev/null || fail "not a valid ELF binary: $binary"
+      if ! readelf -d "$binary" 2>/dev/null | grep -q '(NEEDED)'; then return 0; fi
+      ((${static_linux:-0} == 0)) || fail "expected statically linked Linux binary: $binary"
+    elif ((${static_linux:-0})); then
+      fail "readelf is required to audit static Linux packages"
+    fi
     command -v ldd >/dev/null || fail "ldd is required to audit packages"
-    metadata="$(ldd "$binary")"
+    metadata="$(ldd "$binary" 2>&1)" || {
+      case "$metadata" in
+        *"not a dynamic executable"*|*"Not a valid dynamic program"*|*"statically linked"*) return 0 ;;
+        *) fail "ldd failed on package binary: $metadata ($binary)" ;;
+      esac
+    }
     while IFS= read -r dependency; do
       case "$dependency" in
+        *"statically linked"*) return 0 ;;
         ""|*"not found"*) fail "unresolved dependency in package: $dependency ($binary)" ;;
         *"=> /lib/"*|*"=> /usr/lib/"*|*"=> /lib64/"*|*"=> /usr/lib64/"*|linux-vdso*|/lib*|/usr/lib*) ;;
         *) fail "non-system dependency escapes package: $dependency ($binary)" ;;
@@ -21,7 +34,9 @@ audit_runtime() {
   fi
 }
 install_runtime() {
-  cmake --install "$build_dir" --config "$config" --prefix "$1" --component runtime
+  local args=(--install "$build_dir" --config "$config" --prefix "$1" --component runtime)
+  if [[ "$config" == Release || "$config" == MinSizeRel ]]; then args+=(--strip); fi
+  cmake "${args[@]}"
 }
 install_clippi() {
   local prefix="$1"

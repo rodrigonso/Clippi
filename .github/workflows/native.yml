@@ -61,10 +61,27 @@ jobs:
         if: runner.os == 'macOS' || runner.os == 'Linux'
         working-directory: source
         run: bash tools/build.sh --build-dir out/ci-core --core-only --examples --test
-      - name: Build, test and package Unix CLI
-        if: runner.os == 'macOS' || runner.os == 'Linux'
+      - name: Build, test and package macOS CLI
+        if: runner.os == 'macOS'
         working-directory: source
         run: bash tools/build.sh --build-dir out/ci-cli --test --package
+      - name: Build and test Linux CLI (glibc)
+        if: runner.os == 'Linux'
+        working-directory: source
+        run: bash tools/build.sh --build-dir out/ci-cli-glibc --test
+      - name: Build, test and package static Linux CLI (musl)
+        if: runner.os == 'Linux'
+        working-directory: source
+        run: |
+          docker run --rm --platform linux/amd64 \
+            -v "$PWD:/src" -w /src \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+            alpine:3.21 sh -euxc '
+              cleanup() { chown -R "$HOST_UID:$HOST_GID" /src/out/ci-cli 2>/dev/null || true; }
+              trap cleanup EXIT
+              apk add --no-cache build-base cmake bash tar openssl-dev openssl-libs-static linux-headers git
+              bash tools/build.sh --build-dir out/ci-cli --static --test --package
+            '
       - name: Build and test Linux CLI with ASan and UBSan
         if: runner.os == 'Linux'
         working-directory: source

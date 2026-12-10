@@ -13,10 +13,14 @@ claim ownership of upstream projects or their contributors' work.
 The build copies these notices from the exact hash-pinned dependency sources,
 not from a separate, potentially mismatched download.
 
-Schannel, SecureTransport, OpenSSL, and the operating system's certificate stores
-are provided by Windows, macOS, or Linux, not redistributed in the archives. Release
-Windows binaries use the static Microsoft C runtime; building and distributing
-that runtime remains subject to the applicable Microsoft toolchain license.
+Schannel, SecureTransport, and the operating system's certificate stores are
+provided by Windows, macOS, or Linux, not redistributed in the archives.
+Portable Linux release binaries statically link musl (MIT license) and OpenSSL
+(Apache License 2.0) while using the host CA certificate bundle at runtime.
+Local non-static Linux builds link against the system OpenSSL shared library.
+Release Windows binaries use the static Microsoft C runtime; building and
+distributing that runtime remains subject to the applicable Microsoft toolchain
+license.
 
 ## Distribution
 
