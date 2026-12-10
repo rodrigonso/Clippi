@@ -49,22 +49,22 @@ Windows, macOS, and Linux support.
 
 Evaluated on `v0.6.4` with `deepseek-ai/DeepSeek-V4.1-Flash` (`effort=high`,
 DeepInfra) via Harbor across all 89 official tasks (`k=1`, **0** harness
-crashes, **$1.84** total, **97.6%** prompt cache hit):
-
-| Metric | **Clippi `v0.6.4`** *(k=1, 89 tasks)* | HF Leaderboard Top 5 *(k=3, 87 tasks)* |
-| --- | ---: | ---: |
-| Pass rate | **84.3%** *(75/89; 85.2% verified)* | 76.6%–78.2% |
-| Cost / trial | **$0.0207** | $0.0298–$0.0356 |
-| Cost / solved task | **$0.0246** | $0.0382–$0.0455 |
-| Tokens / trial | **1.05M** | 1.54M–1.98M |
-| LLM calls / trial | **25.9** | 28.8–33.6 |
-| Agent time / trial | **526.6s** | 481.1s–626.2s |
-
-Reference range from the
+crashes, **$1.84** total, **97.6%** prompt cache hit), shown alongside the
 [HF Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
-(`#1` 3-way tie at 78.2%: `copilot-cli`, `grok-build`, `kimi-code`, followed by
-`openhands-sdk` and `cline`; HF averages `k=3` on 87 tasks on HF infra, while
-Clippi is a single `k=1` pass on all 89 tasks locally).
+top 5 on the same model and effort (`k=3`, 87 tasks):
+
+| Harness | Pass rate | Cost / trial | Cost / pass | Tokens / trial | Calls / trial | Agent time / trial |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Clippi `v0.6.4`** *(k=1, 89t)* | **84.3%** *(75/89)* | **$0.0207** | **$0.0246** | **1.05M** | **25.9** | **526.6s** |
+| `copilot-cli` *(k=3, 87t)* | 78.2% *(68.0/87)* | $0.0298 | $0.0382 | 1.54M | 28.8 | 512.6s |
+| `grok-build` *(k=3, 87t)* | 78.2% *(68.0/87)* | $0.0353 | $0.0452 | 1.80M | 33.6 | 626.2s |
+| `kimi-code` *(k=3, 87t)* | 78.2% *(68.0/87)* | $0.0356 | $0.0455 | 1.98M | 29.4 | 549.9s |
+| `openhands-sdk` *(k=3, 87t)* | 77.4% *(67.3/87)* | $0.0302 | $0.0390 | 1.60M | 31.1 | 526.1s |
+| `cline` *(k=3, 87t)* | 76.6% *(66.7/87)* | $0.0313 | $0.0408 | 1.69M | 31.7 | 481.1s |
+
+*Methodology note:* Clippi scored 75/89 overall (85.2% across 88 verified
+trials) on a single `k=1` pass using local Docker + DeepInfra; HF rows average
+3 attempts across 87 tasks on HF cloud infrastructure.
 
 ### Live session footprint (Windows x86_64)
 

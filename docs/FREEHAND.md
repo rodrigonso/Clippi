@@ -100,29 +100,26 @@ tree RSS is sampled across all job PIDs every 25 ms:
 Evaluated on `v0.6.4` (`9fbd111`, static musl Linux binary,
 `--no-session --permission-mode yolo`) with
 `deepseek-ai/DeepSeek-V4.1-Flash` (`effort=high`, DeepInfra) via Harbor
-(`k=1`, concurrency 4, all 89 official tasks).
+(`k=1`, concurrency 4, all 89 official tasks, 90.48M input tokens at 97.6%
+cache hit, 2.83M output tokens, $1.84 total, 0 harness crashes):
 
-| Metric | Clippi `v0.6.4` (`k=1`, 89 tasks) | HF Leaderboard Top 5 (`k=3`, 87 tasks) |
-| --- | ---: | ---: |
-| Pass rate | **84.3%** (75/89; 85.2% on 88 verified) | 76.6%–78.2% |
-| Harness crashes | **0** | n/a |
-| Total input tokens (cache hit) | **90.48M** (`97.6%` cached) | n/a |
-| Total output tokens | **2.83M** | n/a |
-| Tokens / trial | **1.05M** | 1.54M–1.98M |
-| LLM calls / trial | **25.9** (median 18) | 28.8–33.6 |
-| Agent time / trial | **526.6s** (median 239.0s) | 481.1s–626.2s |
-| Cost / trial | **$0.0207** ($1.84 total) | $0.0298–$0.0356 |
-| Cost / solved task | **$0.0246** | $0.0382–$0.0455 |
+| Harness | Pass rate | Cost / trial | Cost / pass | Tokens / trial | Calls / trial | Agent time / trial |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Clippi `v0.6.4`** *(k=1, 89t)* | **84.3%** *(75/89; 85.2% verified)* | **$0.0207** | **$0.0246** | **1.05M** | **25.9** *(med 18)* | **526.6s** *(med 239s)* |
+| `copilot-cli` *(k=3, 87t)* | 78.2% *(68.0/87)* | $0.0298 | $0.0382 | 1.54M | 28.8 | 512.6s |
+| `grok-build` *(k=3, 87t)* | 78.2% *(68.0/87)* | $0.0353 | $0.0452 | 1.80M | 33.6 | 626.2s |
+| `kimi-code` *(k=3, 87t)* | 78.2% *(68.0/87)* | $0.0356 | $0.0455 | 1.98M | 29.4 | 549.9s |
+| `openhands-sdk` *(k=3, 87t)* | 77.4% *(67.3/87)* | $0.0302 | $0.0390 | 1.60M | 31.1 | 526.1s |
+| `cline` *(k=3, 87t)* | 76.6% *(66.7/87)* | $0.0313 | $0.0408 | 1.69M | 31.7 | 481.1s |
 
 *Notes:* Comparison rows come from the
 [HF Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
-(`DeepSeek-V4.1-Flash`, high effort; `#1` 3-way tie: `copilot-cli`, `grok-build`,
-`kimi-code` at 78.2%, followed by `openhands-sdk` 77.4% and `cline` 76.6%).
-HF averages 3 attempts across 87 tasks on HF cloud infra, whereas Clippi's row
-is a single `k=1` pass across all 89 tasks on local Docker + DeepInfra. Of the
-14 non-passing trials in Run 2, 3 exited early on transient upstream HTTP
-timeouts (`Timeout was reached`), 1 hit a verifier timeout
-(`pytorch-model-recovery`), and 6 hit the container agent timeout.
+(`DeepSeek-V4.1-Flash`, high effort). HF averages 3 attempts across 87 tasks on
+HF cloud infra, whereas Clippi's row is a single `k=1` pass across all 89 tasks
+on local Docker + DeepInfra. Of the 14 non-passing trials in Run 2, 3 exited
+early on transient upstream HTTP timeouts (`Timeout was reached`), 1 hit a
+verifier timeout (`pytorch-model-recovery`), and 6 hit the container agent
+timeout.
 
 ## Terminal-Bench 2.0 results
 
