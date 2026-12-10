@@ -149,7 +149,7 @@ bool RunStreamAttempt(const LlmClient* client, const WireAdapter* adapter,
       ArenaRelease(&scratch);
       return false;
     }
-    if (httpRes.Error.Length && !out->Content.Count) {
+    if (httpRes.Error.Length) {
       *outErr = StrView_Dup(outArena, httpRes.Error);
       ArenaRelease(&scratch);
       return false;

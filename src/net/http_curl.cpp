@@ -311,12 +311,19 @@ HttpResult Http_Stream(Arena* arena, const HttpRequest* req, HttpStreamSink sink
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
   }
-  long timeoutMs = req->TimeoutMs ? (long)req->TimeoutMs : 600000L;
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeoutMs);
-  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS,
-                   timeoutMs < 30000L ? timeoutMs : 30000L);
-  long lowSpeedSecs = timeoutMs / 1000L;
-  if (lowSpeedSecs > 180L) lowSpeedSecs = 180L;
+  curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
+  curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 60L);
+  curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 30L);
+  long connectTimeoutMs = 30000L;
+  long lowSpeedSecs = 300L;
+  if (req->TimeoutMs) {
+    long timeoutMs = (long)req->TimeoutMs;
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeoutMs);
+    if (timeoutMs < connectTimeoutMs) connectTimeoutMs = timeoutMs;
+    lowSpeedSecs = timeoutMs / 1000L;
+    if (lowSpeedSecs > 300L) lowSpeedSecs = 300L;
+  }
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, connectTimeoutMs);
   if (lowSpeedSecs > 0) {
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, lowSpeedSecs);

@@ -42,7 +42,7 @@ catalog, and `--logout <provider>` to clear stored credentials.
 
 ## Retries and turn limit
 
-- **Retries:** `maxRetries: 3`, `2s → 4s → 8s` backoff.
+- **Retries:** `maxRetries: 5`, `2s → 4s → 8s → 16s → 16s` backoff.
 - **Turn limit:** `maxTurns: 100` (`0` for unlimited); user steering resets.
 - **Idle dreaming:** launches `/dream` in the TUI after `cacheIdleMinutes`
   (default `10`, `0` disables) when memory is enabled.

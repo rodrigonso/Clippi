@@ -31,6 +31,7 @@ struct FakeStreamState {
   u32 Calls;
   i32 Statuses[4];
   StrView Bodies[4];
+  StrView Errors[4];
   StrView LastAuthHeader;
   StrView LastCustomHeader;
   bool SawRefreshedToken;
@@ -53,6 +54,7 @@ HttpResult FakeStream(void* user, Arena* arena, const HttpRequest* req,
 
   HttpResult res = {};
   res.Status = st->Statuses[idx];
+  if (st->Errors[idx].Length) res.Error = StrView_Dup(arena, st->Errors[idx]);
   if (res.Status >= 200 && res.Status < 300) {
     if (sink.OnData && st->Bodies[idx].Length)
       sink.OnData(sink.User, st->Bodies[idx]);
@@ -141,6 +143,16 @@ void TestClientStreamingAnd401Refresh() {
   Message failOut = {};
   CHECK(!LlmClient_Stream(&client, &a, &model, &ctx, &opts, {}, &failOut));
   CHECK_ALL(st.Calls == 2, refreshCalls == 1, failOut.Stop == StopReason::Error);
+
+  st.Calls = 0;
+  st.Statuses[0] = 200;
+  st.Bodies[0] = st.Bodies[1];
+  st.Errors[0] = SVL("Transferred a partial file");
+  Message partialErrOut = {};
+  CHECK(!LlmClient_Stream(&client, &a, &model, &ctx, &opts, {}, &partialErrOut));
+  CHECK_ALL(partialErrOut.Stop == StopReason::Error,
+            StrView_EqCStr(partialErrOut.ErrorMessage, "Transferred a partial file"));
+  st.Errors[0] = {};
 
   ProviderModelList listed = LlmClient_ListModels(&a, &client, nullptr);
   CHECK_ALL(listed.Status == ProviderModelListStatus::Success, listed.Count == 2);

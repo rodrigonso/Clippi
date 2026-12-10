@@ -49,9 +49,9 @@ struct AgentRetryPolicy {
   u32 MaxDelayMs;
 };
 
-constexpr u32 AGENT_RETRY_DEFAULT_MAX_RETRIES = 3;
+constexpr u32 AGENT_RETRY_DEFAULT_MAX_RETRIES = 5;
 constexpr u32 AGENT_RETRY_DEFAULT_BASE_DELAY_MS = 2000;
-constexpr u32 AGENT_RETRY_DEFAULT_MAX_DELAY_MS = 8000;
+constexpr u32 AGENT_RETRY_DEFAULT_MAX_DELAY_MS = 16000;
 
 inline AgentRetryPolicy AgentRetryPolicy_Default() {
   return AgentRetryPolicy{true, AGENT_RETRY_DEFAULT_MAX_RETRIES,

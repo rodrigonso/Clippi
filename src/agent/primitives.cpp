@@ -301,7 +301,7 @@ AgentRetryDecision AgentProvider_RetryDecision(const AgentRetryPolicy* policy,
   bool aborted = assistant->Stop == StopReason::Aborted;
   decision.Retry =
       policy->Enabled && error && !aborted && attemptIndex < policy->MaxRetries &&
-      assistant->Content.Count == 0 && IsRetryableError(assistant->ErrorMessage);
+      IsRetryableError(assistant->ErrorMessage);
   if (!decision.Retry) return decision;
   u32 shift = attemptIndex < 20 ? attemptIndex : 20;
   u64 delay = (u64)policy->BaseDelayMs << shift;

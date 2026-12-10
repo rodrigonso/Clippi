@@ -591,6 +591,28 @@ bool UsageRetryProviderStream(void* context, Arena* arena, const Model* model, c
   return true;
 }
 
+bool PartialStreamDropProviderStream(void* context, Arena* arena, const Model* model,
+                                     const LlmContext* llm, const StreamOptions* options,
+                                     StreamSink sink, Message* out) {
+  (void)llm;
+  (void)options;
+  (void)sink;
+  UsageRetryProviderState* state = (UsageRetryProviderState*)context;
+  *out = Message_AssistantEmpty(arena);
+  out->Provider = model->Provider;
+  out->Model = model->Id;
+  if (state->Calls++ == 0) {
+    Array_Push(&out->Content, Content_Thinking(SVL("half thought")));
+    Array_Push(&out->Content, Content_Text(SVL("truncated")));
+    out->Stop = StopReason::Error;
+    out->ErrorMessage = SVL("Transferred a partial file");
+    return false;
+  }
+  out->Stop = StopReason::Stop;
+  Array_Push(&out->Content, Content_Text(SVL("recovered")));
+  return true;
+}
+
 struct RetryPolicyCaptureState {
   const HttpRetryPolicy* Expected;
   bool WasCopied;
@@ -936,6 +958,55 @@ static void TestHarnessReplayAndIncremental() {
               tally.LastRetryLayer == RetryLayer::AssistantTurn, tally.LastRetryAttempt == 1,
               tally.LastRetryMaxAttempts == 1, tally.RetryErrorMentionsOverload);
     CHECK(SessionResult_IsOk(AgentHarness_WatchClose(&watch)));
+    CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
+    repository.Close(repository.Ctx);
+    ArenaRelease(&arena);
+  }
+
+  {
+    CHECK_ALL(IsRetryableError(SVL("Transferred a partial file")),
+              IsRetryableError(SVL("Failure when receiving data from the peer")),
+              IsRetryableError(SVL("Stream error in the HTTP/2 framing layer")),
+              IsRetryableError(SVL("Server returned nothing (no headers, no data)")),
+              IsRetryableError(SVL("SSL connect error")),
+              IsRetryableError(SVL("Could not resolve hostname")),
+              !IsRetryableError(SVL("invalid_request_error: bad schema")),
+              !IsRetryableError(SVL("insufficient_quota: billing limit")));
+
+    Arena arena = ArenaCreate();
+    MemoryRepository memory = {};
+    MemoryRepository_Init(&memory);
+    SessionRepository repository = MemoryRepository_AsRepository(&memory);
+    SessionLog log = {};
+    CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
+    UsageRetryProviderState providerState = {};
+    AgentHarnessConfig config = {};
+    config.SystemPrompt = SVL("partial stream drop");
+    config.ModelInfo.Id = SVL("retry-model");
+    config.ModelInfo.Provider = SVL("retry-provider");
+    config.ProviderImpl.Ctx = &providerState;
+    config.ProviderImpl.Stream = PartialStreamDropProviderStream;
+    config.Retry.Enabled = true;
+    config.Retry.MaxRetries = 1;
+    config.Retry.BaseDelayMs = 1;
+    config.Retry.MaxDelayMs = 2;
+    AgentHarness harness = {};
+    CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
+    CHECK(SessionResult_IsOk(AgentHarness_Run(&harness, SVL("go"))));
+    Array<SessionRecord> records = {};
+    CHECK(SessionResult_IsOk(SessionLog_ReadAll(&harness.Log, &arena, &records)));
+    u32 assistantCount = 0;
+    StrView assistantText = {};
+    for (u32 i = 0; i < records.Count; i++) {
+      if (records.Data[i].Kind == SessionRecordKind::Message &&
+          records.Data[i].MessageEntry.Value.Kind == Role::Assistant) {
+        assistantCount++;
+        const Message* m = &records.Data[i].MessageEntry.Value;
+        if (m->Content.Count == 1) assistantText = m->Content.Data[0].Text;
+      }
+    }
+    CHECK_ALL(providerState.Calls == 2, assistantCount == 1,
+              StrView_EqCStr(assistantText, "recovered"));
     CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
     repository.Close(repository.Ctx);
     ArenaRelease(&arena);
