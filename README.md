@@ -67,6 +67,31 @@ requirement); across all 89 upstream tasks Clippi scored 75/89 (84.3%, $1.84).
 Clippi's row is a single `k=1` pass on local Docker + DeepInfra, while HF rows
 average 3 attempts on HF cloud infrastructure.
 
+### DeepSWE v1.1
+
+Evaluated on `v0.6.4` with `deepseek-ai/DeepSeek-V4.1-Flash` (`effort=high`,
+DeepInfra) via Harbor (`k=1`, **0** timeouts or harness crashes, **99.3%**
+prompt cache hit, **$11.31** at HF's CoreWeave rate card) on the exact 111-task
+HF subset with kernel-enforced offline egress isolation (`router.huggingface.co`
+allowlist during agent runs, `deny-all` during verification):
+
+| Harness | Pass rate | Cost / trial | Cost / pass | Tokens / trial | Calls / trial | Agent time / trial |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `deepseek-harness` | 69.1% *(76.7/111)* | $0.1254 | $0.1815 | 18.60M | 142.3 | 1589.0s |
+| **Clippi** | **66.7%** *(74/111)* | **$0.1019** | **$0.1529** | **12.73M** | **111.5** | **847.3s** |
+| `grok-build` | 65.8% *(73.0/111)* | $0.1061 | $0.1613 | 15.09M | 127.8 | 1253.0s |
+| `openhands-sdk` | 65.8% *(73.0/111)* | $0.1122 | $0.1707 | 13.52M | 140.0 | 1056.0s |
+| `codex` | 65.5% *(72.7/111)* | $0.0927 | $0.1417 | 13.55M | 135.8 | 1131.0s |
+| `mini-swe-agent` | 65.5% *(72.7/111)* | $0.1359 | $0.2076 | 19.50M | 148.7 | 1816.0s |
+
+*Methodology note:* HF excludes `helm-unified-manifest-stream` and
+`vulture-persistent-analysis-cache` (113 upstream tasks -> 111). Clippi's cost
+is priced at HF's CoreWeave list rates ($0.13/M uncached, $0.002/M cached,
+$0.59/M output; $17.67 at DeepInfra list prices). Combined macro average across
+both HF benchmarks (Terminal-Bench 2.1 + DeepSWE v1.1): **Clippi 76.4%** vs. HF
+leaders `grok-build` (72.0%), `openhands-sdk` (71.6%), and `deepseek-harness`
+(71.5%).
+
 ### Live session footprint (Windows x86_64)
 
 Single non-interactive tool-calling session on the same repo-inspection prompt

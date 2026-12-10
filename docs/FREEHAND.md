@@ -123,6 +123,38 @@ the 87-task subset, 3 exited early on transient upstream HTTP timeouts
 (`Timeout was reached`), 1 hit a verifier timeout (`pytorch-model-recovery`),
 and 6 hit the container agent timeout.
 
+## DeepSWE v1.1 results
+
+Evaluated on `v0.6.4` (`9fbd111`, static musl Linux binary,
+`--permission-mode yolo`) with `deepseek-ai/DeepSeek-V4.1-Flash`
+(`effort=high`, DeepInfra) via Harbor (`k=1`, concurrency 4, 1,400.73M input
+tokens at 99.3% cache hit, 12.35M output tokens, $11.31 at HF's CoreWeave rate
+card, 0 timeouts or harness crashes, 7h 35m wall time) on the exact 111-task HF
+subset with kernel-enforced offline egress isolation (`router.huggingface.co`
+SNI allowlist during agent runs, `deny-all` during separate-container
+verification):
+
+| Harness | Pass rate | Cost / trial | Cost / pass | Tokens / trial | Calls / trial | Agent time / trial |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `deepseek-harness` | 69.1% *(76.7/111)* | $0.1254 | $0.1815 | 18.60M | 142.3 | 1589.0s |
+| **Clippi** | **66.7%** *(74/111)* | **$0.1019** | **$0.1529** | **12.73M** | **111.5** *(med 106)* | **847.3s** *(med 783s)* |
+| `grok-build` | 65.8% *(73.0/111)* | $0.1061 | $0.1613 | 15.09M | 127.8 | 1253.0s |
+| `openhands-sdk` | 65.8% *(73.0/111)* | $0.1122 | $0.1707 | 13.52M | 140.0 | 1056.0s |
+| `codex` | 65.5% *(72.7/111)* | $0.0927 | $0.1417 | 13.55M | 135.8 | 1131.0s |
+| `mini-swe-agent` | 65.5% *(72.7/111)* | $0.1359 | $0.2076 | 19.50M | 148.7 | 1816.0s |
+
+*Notes:* Comparison rows come from the
+[HF Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
+(`DeepSeek-V4.1-Flash`, high effort, `k=3`), which excludes
+`helm-unified-manifest-stream` and `vulture-persistent-analysis-cache` (113
+upstream tasks -> 111). Clippi's cost uses HF's CoreWeave list rates ($0.13/M
+uncached, $0.002/M cached, $0.59/M output; $17.67 total at DeepInfra list
+prices). Only 1 of 111 trials hit an exception (`aiomonitor-task-snapshots-diff`,
+transient upstream `Transferred a partial file`). Across both HF leaderboard
+benchmarks (Terminal-Bench 2.1 + DeepSWE v1.1), Clippi's macro average is
+**76.4%** vs. HF leaders `grok-build` (72.0%), `openhands-sdk` (71.6%), and
+`deepseek-harness` (71.5%).
+
 ## Terminal-Bench 2.0 results
 
 Evaluated with `openai/gpt-6.1-terra` (`effort=medium`) using a static musl
