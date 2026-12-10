@@ -100,12 +100,12 @@ tree RSS is sampled across all job PIDs every 25 ms:
 Evaluated on `v0.6.4` (`9fbd111`, static musl Linux binary,
 `--no-session --permission-mode yolo`) with
 `deepseek-ai/DeepSeek-V4.1-Flash` (`effort=high`, DeepInfra) via Harbor
-(`k=1`, concurrency 4, all 89 official tasks, 90.48M input tokens at 97.6%
-cache hit, 2.83M output tokens, $1.84 total, 0 harness crashes):
+(`k=1`, concurrency 4, 88.42M input tokens at 97.6% cache hit, 2.76M output
+tokens, $1.80 total on the 87-task HF subset, 0 harness crashes):
 
 | Harness | Pass rate | Cost / trial | Cost / pass | Tokens / trial | Calls / trial | Agent time / trial |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Clippi** | **84.3%** *(75/89; 85.2% verified)* | **$0.0207** | **$0.0246** | **1.05M** | **25.9** *(med 18)* | **526.6s** *(med 239s)* |
+| **Clippi** | **86.2%** *(75/87; 87.2% verified)* | **$0.0207** | **$0.0240** | **1.05M** | **25.7** *(med 18)* | **530.9s** *(med 239s)* |
 | `copilot-cli` | 78.2% *(68.0/87)* | $0.0298 | $0.0382 | 1.54M | 28.8 | 512.6s |
 | `grok-build` | 78.2% *(68.0/87)* | $0.0353 | $0.0452 | 1.80M | 33.6 | 626.2s |
 | `kimi-code` | 78.2% *(68.0/87)* | $0.0356 | $0.0455 | 1.98M | 29.4 | 549.9s |
@@ -114,12 +114,14 @@ cache hit, 2.83M output tokens, $1.84 total, 0 harness crashes):
 
 *Notes:* Comparison rows come from the
 [HF Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
-(`DeepSeek-V4.1-Flash`, high effort). HF averages 3 attempts across 87 tasks on
-HF cloud infra, whereas Clippi's row is a single `k=1` pass across all 89 tasks
-on local Docker + DeepInfra. Of the 14 non-passing trials in Run 2, 3 exited
-early on transient upstream HTTP timeouts (`Timeout was reached`), 1 hit a
-verifier timeout (`pytorch-model-recovery`), and 6 hit the container agent
-timeout.
+(`DeepSeek-V4.1-Flash`, high effort), which excludes `qemu-startup` and
+`qemu-alpine-ssh` (upstream QEMU image fails without KVM). Across all 89
+upstream tasks Clippi scored 75/89 (84.3%, 90.48M input tokens, $1.84). HF
+averages 3 attempts across 87 tasks on HF cloud infra, whereas Clippi's row is a
+single `k=1` pass on local Docker + DeepInfra. Of the 12 non-passing trials in
+the 87-task subset, 3 exited early on transient upstream HTTP timeouts
+(`Timeout was reached`), 1 hit a verifier timeout (`pytorch-model-recovery`),
+and 6 hit the container agent timeout.
 
 ## Terminal-Bench 2.0 results
 

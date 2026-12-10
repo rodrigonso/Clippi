@@ -48,23 +48,24 @@ Windows, macOS, and Linux support.
 ### Terminal-Bench 2.1
 
 Evaluated on `v0.6.4` with `deepseek-ai/DeepSeek-V4.1-Flash` (`effort=high`,
-DeepInfra) via Harbor across all 89 official tasks (`k=1`, **0** harness
-crashes, **$1.84** total, **97.6%** prompt cache hit), shown alongside the
+DeepInfra) via Harbor (`k=1`, **0** harness crashes, **$1.80** total, **97.6%**
+prompt cache hit) on the same 87-task subset scored by the
 [HF Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
-top 5 on the same model and effort (`k=3`, 87 tasks):
+(`k=3`):
 
 | Harness | Pass rate | Cost / trial | Cost / pass | Tokens / trial | Calls / trial | Agent time / trial |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Clippi** | **84.3%** *(75/89)* | **$0.0207** | **$0.0246** | **1.05M** | **25.9** | **526.6s** |
+| **Clippi** | **86.2%** *(75/87)* | **$0.0207** | **$0.0240** | **1.05M** | **25.7** | **530.9s** |
 | `copilot-cli` | 78.2% *(68.0/87)* | $0.0298 | $0.0382 | 1.54M | 28.8 | 512.6s |
 | `grok-build` | 78.2% *(68.0/87)* | $0.0353 | $0.0452 | 1.80M | 33.6 | 626.2s |
 | `kimi-code` | 78.2% *(68.0/87)* | $0.0356 | $0.0455 | 1.98M | 29.4 | 549.9s |
 | `openhands-sdk` | 77.4% *(67.3/87)* | $0.0302 | $0.0390 | 1.60M | 31.1 | 526.1s |
 | `cline` | 76.6% *(66.7/87)* | $0.0313 | $0.0408 | 1.69M | 31.7 | 481.1s |
 
-*Methodology note:* Clippi scored 75/89 overall (85.2% across 88 verified
-trials) on a single `k=1` pass using local Docker + DeepInfra; HF rows average
-3 attempts across 87 tasks on HF cloud infrastructure.
+*Methodology note:* HF excludes `qemu-startup` and `qemu-alpine-ssh` (KVM
+requirement); across all 89 upstream tasks Clippi scored 75/89 (84.3%, $1.84).
+Clippi's row is a single `k=1` pass on local Docker + DeepInfra, while HF rows
+average 3 attempts on HF cloud infrastructure.
 
 ### Live session footprint (Windows x86_64)
 
