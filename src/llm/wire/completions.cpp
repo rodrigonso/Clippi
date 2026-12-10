@@ -341,7 +341,7 @@ WireRequest Completions_BuildRequest(Arena* arena, const Model* model,
                      Wire_FormatBearer(arena, auth->Token)};
   if (compat.OpenRouter) {
     headers[hc++] = {SVL("HTTP-Referer"),
-                     SVL("https://github.com/rodrigonso/Clippi")};
+                     SVL("https://github.com/rodrigonso/clippi")};
     headers[hc++] = {SVL("X-Title"), SVL("Clippi")};
     if (cacheKey.Length) headers[hc++] = {SVL("x-session-id"), cacheKey};
   }

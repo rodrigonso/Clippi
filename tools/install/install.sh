@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs or upgrades Clippi on macOS or Linux from GitHub Releases:
 #
-#   curl -fsSL https://raw.githubusercontent.com/rodrigonso/Clippi/main/tools/install/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/rodrigonso/clippi/main/tools/install/install.sh | sh
 #
 # Settings come from the environment:
 #   CLIPPI_INSTALL_VERSION  X.Y.Z to install (default: newest release)
@@ -12,7 +12,7 @@
 # edited; a missing PATH entry is reported instead.
 set -eu
 
-repo=rodrigonso/Clippi
+repo=rodrigonso/clippi
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
 
 os="$(uname -s)"

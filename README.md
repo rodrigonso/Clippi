@@ -116,13 +116,13 @@ full benchmark breakdowns.
 **Windows 10+** (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/rodrigonso/Clippi/main/tools/install/install.ps1 | iex
+irm https://raw.githubusercontent.com/rodrigonso/clippi/main/tools/install/install.ps1 | iex
 ```
 
 **macOS 15+ / Linux**:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/rodrigonso/Clippi/main/tools/install/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/rodrigonso/clippi/main/tools/install/install.sh | sh
 ```
 
 Upgrade with `clippi upgrade`. Settings, credentials, and sessions live in

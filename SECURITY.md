@@ -7,7 +7,7 @@ Clippi is in public alpha. Only the latest published release receives fixes.
 ## Reporting a vulnerability
 
 Please report vulnerabilities privately through GitHub's
-[private vulnerability reporting](https://github.com/rodrigonso/Clippi/security/advisories/new)
+[private vulnerability reporting](https://github.com/rodrigonso/clippi/security/advisories/new)
 (**Security → Report a vulnerability**). Do not open a public issue, pull
 request, or discussion for a suspected vulnerability.
 

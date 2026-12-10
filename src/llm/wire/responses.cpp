@@ -412,7 +412,7 @@ WireRequest Responses_BuildRequest(Arena* arena, const Model* model,
     }
   } else if (openrouter) {
     headers[hc++] = {SVL("HTTP-Referer"),
-                     SVL("https://github.com/rodrigonso/Clippi")};
+                     SVL("https://github.com/rodrigonso/clippi")};
     headers[hc++] = {SVL("X-Title"), SVL("Clippi")};
   }
   req.Headers = headers;

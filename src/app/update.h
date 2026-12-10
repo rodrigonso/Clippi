@@ -3,7 +3,7 @@
 #include "base/str.h"
 #include "base/thread.h"
 
-#define CLIPPI_REPOSITORY "rodrigonso/Clippi"
+#define CLIPPI_REPOSITORY "rodrigonso/clippi"
 #define CLIPPI_RELEASES_API_URL \
   "https://api.github.com/repos/" CLIPPI_REPOSITORY "/releases?per_page=1"
 #define CLIPPI_INSTALL_SCRIPT_BASE_URL \

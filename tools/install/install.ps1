@@ -1,6 +1,6 @@
 # Installs or upgrades Clippi on Windows from GitHub Releases:
 #
-#   irm https://raw.githubusercontent.com/rodrigonso/Clippi/main/tools/install/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/rodrigonso/clippi/main/tools/install/install.ps1 | iex
 #
 # Settings come from the environment so the piped form can use them too:
 #   CLIPPI_INSTALL_VERSION  X.Y.Z to install (default: newest release)
@@ -16,7 +16,7 @@
     [Net.ServicePointManager]::SecurityProtocol =
         [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $repo = 'rodrigonso/Clippi'
+    $repo = 'rodrigonso/clippi'
     $platform = 'Windows-x86_64'
     $installDir = $env:CLIPPI_INSTALL_DIR
     if (-not $installDir) { $installDir = Join-Path $env:LOCALAPPDATA 'Programs\clippi' }
