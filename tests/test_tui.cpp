@@ -1186,7 +1186,18 @@ static void TestPrivateCommandArguments() {
 
 static void TestCommandPaletteUpgrades() {
   Arena ap2 = ArenaCreate();
-  static const StrView kThemeSubs[] = {SVL("auto"), SVL("dark"), SVL("light")};
+  static const TuiSubcommandSpec kThemeSubs[] = {
+      {SVL("auto"), TuiCommandConcurrency::Immediate},
+      {SVL("dark"), TuiCommandConcurrency::Immediate},
+      {SVL("light"), TuiCommandConcurrency::Immediate},
+  };
+  static const TuiSubcommandSpec kPermSubs[] = {
+      {SVL("ask"), TuiCommandConcurrency::Immediate},
+      {SVL("auto"), TuiCommandConcurrency::Immediate},
+      {SVL("yolo"), TuiCommandConcurrency::Immediate},
+      {SVL("reset"), TuiCommandConcurrency::Immediate},
+      {SVL("model"), TuiCommandConcurrency::IdleOnly},
+  };
   TuiCommandSpec rich[] = {
       {SVL("clear"), {}, SVL("Start a new session"), TuiCommandConcurrency::CancelThenRun},
       {SVL("session"), {}, SVL("Show current session")},
@@ -1203,12 +1214,15 @@ static void TestCommandPaletteUpgrades() {
       {SVL("review"), {}, SVL("Code review prompt"), TuiCommandConcurrency::QueueAfterTurn,
        false, false, TuiCommandSource::Template, SVL("<path>")},
       {SVL("memory"), {}, SVL("Memory wiki"), TuiCommandConcurrency::Immediate},
+      {SVL("permissions"), {}, SVL("Configure permissions"),
+       TuiCommandConcurrency::Immediate, true, false, TuiCommandSource::Builtin,
+       SVL("[ask|auto|yolo|reset|model]"), kPermSubs, 5, true},
   };
   TuiOpts op2;
   op2.ModelName = SVL("m");
   op2.Color = true;
   op2.Commands = rich;
-  op2.CommandCount = 10;
+  op2.CommandCount = 11;
   Tui tp2;
   Tui_InitModel(&tp2, &ap2, op2);
 
@@ -1254,7 +1268,7 @@ static void TestCommandPaletteUpgrades() {
   Feed(&tp2, "/");
   CHECK(tp2.CommandPaletteSelected == 0);
   Feed(&tp2, "\x1b[A");
-  CHECK(tp2.CommandPaletteSelected == 9);
+  CHECK(tp2.CommandPaletteSelected == 10);
   Feed(&tp2, "\x1b[B");
   CHECK(tp2.CommandPaletteSelected == 0);
   Feed(&tp2, "\x0e");
@@ -1267,18 +1281,44 @@ static void TestCommandPaletteUpgrades() {
   CHECK(tp2.CommandPaletteSelected == 0);
 
   Tui_ComposeFrame(&tp2, 80, 24);
-  CHECK_ALL(ScreenContains(&tp2, "1/10"), ScreenContains(&tp2, "<entry-id>"),
+  CHECK_ALL(ScreenContains(&tp2, "1/11"), ScreenContains(&tp2, "<entry-id>"),
             ScreenContains(&tp2, "skill"));
 
   tp2.AgentRunning = true;
   Tui_ComposeFrame(&tp2, 80, 24);
-  CHECK_ALL(ScreenContains(&tp2, "cancels"), ScreenContains(&tp2, "queued"),
-            ScreenContains(&tp2, "busy"));
+  CHECK_ALL(ScreenContains(&tp2, "cancels"), ScreenContains(&tp2, "queued"));
   Feed(&tp2, "\x1b[B\r");
   CHECK(Tui_WaitForSubmit(&tp2, &sub));
   CHECK_ALL(sub.Kind == TuiSubmissionKind::Command,
             StrView_Eq(sub.Text, SVL("/theme")));
+
+  Feed(&tp2, "/sess");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK(ScreenContains(&tp2, "busy"));
+  Feed(&tp2, "\x15");
+
+  Feed(&tp2, "/perm");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK(ScreenContains(&tp2, "complete"));
+  Feed(&tp2, "\r");
+  CHECK_ALL(StrView_Eq(LineEdit_Text(&tp2.Edit), SVL("/permissions ")),
+            tp2.QCount == 0);
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK_ALL(ScreenContains(&tp2, "/permissions"), ScreenContains(&tp2, "auto"),
+            ScreenContains(&tp2, "model"), ScreenContains(&tp2, "busy"));
+  Feed(&tp2, "mod\r");
+  CHECK(tp2.QCount == 0);
+  DrainDisplay(&tp2);
+  CHECK(AnyRow(&ap2, &tp2, "/permissions can't run during a turn."));
+  Feed(&tp2, "\x15/perm\r\x1b[B\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK_ALL(sub.Kind == TuiSubmissionKind::Command,
+            StrView_Eq(sub.Text, SVL("/permissions auto")));
   tp2.AgentRunning = false;
+
+  Feed(&tp2, "/perm\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/permissions")));
 
   Feed(&tp2, "/qui");
   Tui_ComposeFrame(&tp2, 80, 24);

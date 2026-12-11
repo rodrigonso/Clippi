@@ -110,6 +110,11 @@ enum class TuiCommandSource : u8 {
   Template = 2,
 };
 
+struct TuiSubcommandSpec {
+  StrView Name;
+  TuiCommandConcurrency Concurrency = TuiCommandConcurrency::Immediate;
+};
+
 struct TuiCommandSpec {
   StrView Name;
   StrView Alias;
@@ -119,8 +124,9 @@ struct TuiCommandSpec {
   bool RequiresArguments = false;
   TuiCommandSource Source = TuiCommandSource::Builtin;
   StrView ArgumentHint = {};
-  const StrView* Subcommands = nullptr;
+  const TuiSubcommandSpec* Subcommands = nullptr;
   u32 SubcommandCount = 0;
+  bool RequiresArgumentsWhileBusy = false;
 };
 
 struct TuiSessionStrings {

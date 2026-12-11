@@ -1017,6 +1017,7 @@ TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
     if (command->Kind == AppCommandKind::Skill) continue;
     u32 subCount = 0;
     const StrView* subs = SubcommandsFor(command->Kind, &subCount);
+    AppCommand bare = {command->Kind, {}, {}, command->Name};
     TuiCommandSpec spec = {command->Name, command->Alias, command->Description,
                            TuiConcurrencyFor(command->Concurrency)};
     spec.PrivateArguments =
@@ -1024,10 +1025,24 @@ TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
         command->Kind == AppCommandKind::Permissions;
     spec.RequiresArguments =
         command->Arguments == AppCommandArgumentPolicy::Required;
+    spec.RequiresArgumentsWhileBusy =
+        command->Concurrency != AppCommandConcurrency::IdleOnly &&
+        AppCommand_EffectiveConcurrency(&bare) ==
+            AppCommandConcurrency::IdleOnly;
     spec.Source = TuiCommandSource::Builtin;
     spec.ArgumentHint = ArgumentHintFor(command);
-    spec.Subcommands = subs;
-    spec.SubcommandCount = subCount;
+    if (subCount) {
+      TuiSubcommandSpec* subSpecs =
+          ArenaPushArray(arena, TuiSubcommandSpec, subCount);
+      for (u32 j = 0; j < subCount; j++) {
+        AppCommand subCmd = {command->Kind, subs[j], {}, command->Name};
+        subSpecs[j] = TuiSubcommandSpec{
+            subs[j],
+            TuiConcurrencyFor(AppCommand_EffectiveConcurrency(&subCmd))};
+      }
+      spec.Subcommands = subSpecs;
+      spec.SubcommandCount = subCount;
+    }
     commands[n++] = spec;
   }
   for (u32 i = 0; i < skillCount; i++) {

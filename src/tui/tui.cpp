@@ -128,20 +128,22 @@ u32 SubcommandMatchCount(const TuiCommandSpec* command, StrView query) {
   if (!command || !command->SubcommandCount) return 0;
   u32 count = 0;
   for (u32 i = 0; i < command->SubcommandCount; i++)
-    if (TextMatchTier(command->Subcommands[i], query) < kTextNoMatch) count++;
+    if (TextMatchTier(command->Subcommands[i].Name, query) < kTextNoMatch)
+      count++;
   return count;
 }
 
-StrView SubcommandMatchAt(const TuiCommandSpec* command, StrView query, u32 matchIndex) {
-  if (!command || !command->SubcommandCount) return StrView{};
+const TuiSubcommandSpec* SubcommandMatchAt(const TuiCommandSpec* command,
+                                           StrView query, u32 matchIndex) {
+  if (!command || !command->SubcommandCount) return nullptr;
   for (u8 tier = 0; tier < kTextNoMatch; tier++) {
     for (u32 i = 0; i < command->SubcommandCount; i++) {
-      if (TextMatchTier(command->Subcommands[i], query) != tier) continue;
-      if (matchIndex == 0) return command->Subcommands[i];
+      if (TextMatchTier(command->Subcommands[i].Name, query) != tier) continue;
+      if (matchIndex == 0) return &command->Subcommands[i];
       matchIndex--;
     }
   }
-  return StrView{};
+  return nullptr;
 }
 
 struct PaletteQuery {
@@ -762,11 +764,24 @@ u16 PutHighlightedText(UiCanvas* canvas, u16 x, u16 y, StrView text, StrView que
   return x;
 }
 
+static StrView ConcurrencyBadge(TuiCommandConcurrency concurrency) {
+  if (concurrency == TuiCommandConcurrency::IdleOnly) return SVL("busy");
+  if (concurrency == TuiCommandConcurrency::QueueAfterTurn) return SVL("queued");
+  if (concurrency == TuiCommandConcurrency::CancelThenRun) return SVL("cancels");
+  return {};
+}
+
+static bool CommandNeedsArgumentsNow(const Tui* t,
+                                     const TuiCommandSpec* command) {
+  return command &&
+         (command->RequiresArguments ||
+          (t->AgentRunning && command->RequiresArgumentsWhileBusy));
+}
+
 StrView CommandBadge(const Tui* t, const TuiCommandSpec& command) {
   if (t->AgentRunning) {
-    if (command.Concurrency == TuiCommandConcurrency::IdleOnly) return SVL("busy");
-    if (command.Concurrency == TuiCommandConcurrency::QueueAfterTurn) return SVL("queued");
-    if (command.Concurrency == TuiCommandConcurrency::CancelThenRun) return SVL("cancels");
+    StrView badge = ConcurrencyBadge(command.Concurrency);
+    if (badge.Length) return badge;
   }
   if (command.Source == TuiCommandSource::Skill) return SVL("skill");
   if (command.Source == TuiCommandSource::Template) return SVL("template");
@@ -810,7 +825,7 @@ void PaintCommandPaletteNode(UiContext*, const UiNode* node,
   if (!data->Query.IsSubcommand && data->MatchCount > 0) {
     const TuiCommandSpec* sel =
         CommandMatchAt(t, data->Query.Query, t->CommandPaletteSelected);
-    selectedNeedsArgs = sel && sel->RequiresArguments;
+    selectedNeedsArgs = CommandNeedsArgumentsNow(t, sel);
   }
 
   StrView hint =
@@ -902,13 +917,18 @@ void PaintCommandPaletteNode(UiContext*, const UiNode* node,
         data->Query.IsSubcommand
             ? nullptr
             : CommandMatchAt(t, data->Query.Query, matchIndex);
-    StrView sub = data->Query.IsSubcommand
-                      ? SubcommandMatchAt(data->Query.Command, data->Query.Query,
-                                          matchIndex)
-                      : StrView{};
-    if (data->Query.IsSubcommand ? !sub.Length : !command) break;
+    const TuiSubcommandSpec* sub =
+        data->Query.IsSubcommand
+            ? SubcommandMatchAt(data->Query.Command, data->Query.Query,
+                                matchIndex)
+            : nullptr;
+    if (data->Query.IsSubcommand ? !sub : !command) break;
 
-    bool allowed = data->Query.IsSubcommand || CommandAllowedNow(t, *command);
+    bool allowed =
+        data->Query.IsSubcommand
+            ? (!t->AgentRunning ||
+               sub->Concurrency != TuiCommandConcurrency::IdleOnly)
+            : CommandAllowedNow(t, *command);
     u8 matchAttr = (u8)(ATTR_BOLD | (t->Theme.Color ? ATTR_NONE : ATTR_UNDERLINE));
     Style markSt = selected
                        ? TuiSt(t, allowed ? t->Theme.Accent : t->Theme.Muted,
@@ -928,8 +948,22 @@ void PaintCommandPaletteNode(UiContext*, const UiNode* node,
     u16 x = UiCanvas_PutTextClipped(
         canvas, 1, y, selected ? SVL("\xe2\x80\xba ") : SVL("  "), markSt, rowLimitX);
     if (data->Query.IsSubcommand) {
-      PutHighlightedText(canvas, x, y, sub, data->Query.Query, nameSt, matchSt,
-                         rowLimitX);
+      Style badgeSt = selected
+                          ? TuiSt(t, t->Theme.Muted, t->Theme.SelectBg, selAttr)
+                          : faint;
+      StrView badge =
+          t->AgentRunning ? ConcurrencyBadge(sub->Concurrency) : StrView{};
+      u16 subLimitX = rowLimitX;
+      if (badge.Length) {
+        u32 badgeW = TextWidth(badge);
+        if (x + TextWidth(sub->Name) + 2 + badgeW <= rowLimitX) {
+          u16 badgeX = (u16)(rowLimitX - badgeW);
+          UiCanvas_PutTextClipped(canvas, badgeX, y, badge, badgeSt, rowLimitX);
+          subLimitX = (u16)(badgeX - 2);
+        }
+      }
+      PutHighlightedText(canvas, x, y, sub->Name, data->Query.Query, nameSt,
+                         matchSt, subLimitX);
     } else {
       Style descSt = selected
                          ? TuiSt(t, allowed ? t->Theme.FgSoft : t->Theme.Muted,
@@ -1584,10 +1618,22 @@ static StrView CommandToken(StrView line, StrView* outArguments) {
 static TuiCommandConcurrency CommandConcurrencyFor(const TuiCommandSpec* command,
                                                    StrView arguments) {
   if (!command) return TuiCommandConcurrency::IdleOnly;
-  if ((command->Concurrency == TuiCommandConcurrency::Stop ||
-       command->Concurrency == TuiCommandConcurrency::CancelThenRun) &&
-      arguments.Length)
+  if (!arguments.Length)
+    return command->RequiresArgumentsWhileBusy
+               ? TuiCommandConcurrency::IdleOnly
+               : command->Concurrency;
+  if (command->Concurrency == TuiCommandConcurrency::Stop ||
+      command->Concurrency == TuiCommandConcurrency::CancelThenRun)
     return TuiCommandConcurrency::Immediate;
+  if (command->Subcommands && command->SubcommandCount) {
+    u32 verbLen = 0;
+    while (verbLen < arguments.Length && !Ascii_IsSpace(arguments.Data[verbLen]))
+      verbLen++;
+    StrView verb{arguments.Data, verbLen};
+    for (u32 i = 0; i < command->SubcommandCount; i++)
+      if (StrView_Eq(command->Subcommands[i].Name, verb))
+        return command->Subcommands[i].Concurrency;
+  }
   return command->Concurrency;
 }
 
@@ -1707,14 +1753,15 @@ bool CompletePaletteSelection(Tui* t, const PaletteQuery& pq, bool trailingSpace
   if (t->CommandPaletteSelected >= matchCount) t->CommandPaletteSelected = 0;
 
   if (pq.IsSubcommand) {
-    StrView sub = SubcommandMatchAt(pq.Command, pq.Query, t->CommandPaletteSelected);
-    if (!sub.Length) return false;
+    const TuiSubcommandSpec* sub =
+        SubcommandMatchAt(pq.Command, pq.Query, t->CommandPaletteSelected);
+    if (!sub || !sub->Name.Length) return false;
     FocusComposer(t);
     LineEdit_Clear(&t->Edit);
     LineEdit_InsertText(&t->Edit, SVL("/"));
     LineEdit_InsertText(&t->Edit, pq.Command->Name);
     LineEdit_InsertChar(&t->Edit, ' ');
-    LineEdit_InsertText(&t->Edit, sub);
+    LineEdit_InsertText(&t->Edit, sub->Name);
     ResetCommandPalette(t);
     if (submit) DoSubmit(t);
     return true;
@@ -1723,8 +1770,9 @@ bool CompletePaletteSelection(Tui* t, const PaletteQuery& pq, bool trailingSpace
   const TuiCommandSpec* command =
       CommandMatchAt(t, pq.Query, t->CommandPaletteSelected);
   if (!command) return false;
-  bool addSpace = trailingSpace || (submit && command->RequiresArguments);
-  bool shouldSubmit = submit && !command->RequiresArguments;
+  bool needsArgs = CommandNeedsArgumentsNow(t, command);
+  bool addSpace = trailingSpace || (submit && needsArgs);
+  bool shouldSubmit = submit && !needsArgs;
   FocusComposer(t);
   LineEdit_Clear(&t->Edit);
   LineEdit_InsertText(&t->Edit, SVL("/"));
@@ -2152,7 +2200,8 @@ void HandleKey(Tui* t, const Key& k) {
         break;
       case KeyKind::Enter:
         if (commandQuery.IsSubcommand && commandQuery.Query.Length == 0 &&
-            !t->CommandPaletteNavigated) {
+            !t->CommandPaletteNavigated &&
+            !CommandNeedsArgumentsNow(t, commandQuery.Command)) {
           DoSubmit(t);
         } else {
           CompletePaletteSelection(t, commandQuery, false, true);
@@ -2473,14 +2522,19 @@ static void SetCommandsUnlocked(Tui* t, const TuiCommandSpec* commands,
     t->Commands[i].Concurrency = commands[i].Concurrency;
     t->Commands[i].PrivateArguments = commands[i].PrivateArguments;
     t->Commands[i].RequiresArguments = commands[i].RequiresArguments;
+    t->Commands[i].RequiresArgumentsWhileBusy =
+        commands[i].RequiresArgumentsWhileBusy;
     t->Commands[i].Source = commands[i].Source;
     t->Commands[i].ArgumentHint =
         StrView_Dup(&t->CommandMem, commands[i].ArgumentHint);
     if (commands[i].Subcommands && commands[i].SubcommandCount) {
-      StrView* subs = ArenaPushArray(&t->CommandMem, StrView,
-                                     commands[i].SubcommandCount);
-      for (u32 j = 0; j < commands[i].SubcommandCount; j++)
-        subs[j] = StrView_Dup(&t->CommandMem, commands[i].Subcommands[j]);
+      TuiSubcommandSpec* subs = ArenaPushArray(&t->CommandMem, TuiSubcommandSpec,
+                                               commands[i].SubcommandCount);
+      for (u32 j = 0; j < commands[i].SubcommandCount; j++) {
+        subs[j].Name =
+            StrView_Dup(&t->CommandMem, commands[i].Subcommands[j].Name);
+        subs[j].Concurrency = commands[i].Subcommands[j].Concurrency;
+      }
       t->Commands[i].Subcommands = subs;
       t->Commands[i].SubcommandCount = commands[i].SubcommandCount;
     }
