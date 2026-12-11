@@ -31,6 +31,14 @@ enum class AppCommandArgumentPolicy : u8 {
   Required,
 };
 
+enum class AppCommandConcurrency : u8 {
+  IdleOnly,
+  Immediate,
+  QueueAfterTurn,
+  CancelThenRun,
+  Stop,
+};
+
 struct AppCommandSpec {
   AppCommandKind Kind;
   StrView Name;
@@ -38,6 +46,7 @@ struct AppCommandSpec {
   StrView Description;
   StrView Usage;
   AppCommandArgumentPolicy Arguments;
+  AppCommandConcurrency Concurrency;
 };
 
 u32 AppCommandSpec_Count();
@@ -52,6 +61,7 @@ struct AppCommand {
 };
 
 AppCommand AppCommand_Parse(StrView input);
+AppCommandConcurrency AppCommand_EffectiveConcurrency(const AppCommand* command);
 
 enum class AppLoopAction : u8 {
   Continue,

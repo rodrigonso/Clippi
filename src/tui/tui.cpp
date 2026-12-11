@@ -70,10 +70,8 @@ const TuiCommandSpec* FindCommand(const Tui* t, StrView name) {
 }
 
 bool CommandAllowedNow(const Tui* t, const TuiCommandSpec& command) {
-  if (!t->AgentRunning) return true;
-  return command.Inline == TuiCommandInline::Debug ||
-         command.Inline == TuiCommandInline::Stop ||
-         command.Inline == TuiCommandInline::CancelTurn;
+  return !t->AgentRunning ||
+         command.Concurrency != TuiCommandConcurrency::IdleOnly;
 }
 
 u8 CommandNameTier(StrView name, StrView query) {
@@ -765,7 +763,11 @@ u16 PutHighlightedText(UiCanvas* canvas, u16 x, u16 y, StrView text, StrView que
 }
 
 StrView CommandBadge(const Tui* t, const TuiCommandSpec& command) {
-  if (!CommandAllowedNow(t, command)) return SVL("busy");
+  if (t->AgentRunning) {
+    if (command.Concurrency == TuiCommandConcurrency::IdleOnly) return SVL("busy");
+    if (command.Concurrency == TuiCommandConcurrency::QueueAfterTurn) return SVL("queued");
+    if (command.Concurrency == TuiCommandConcurrency::CancelThenRun) return SVL("cancels");
+  }
   if (command.Source == TuiCommandSource::Skill) return SVL("skill");
   if (command.Source == TuiCommandSource::Template) return SVL("template");
   return command.ArgumentHint;
@@ -1336,7 +1338,6 @@ void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
     if (t->YoloWarningVisibleMs >= 4000) {
       TuiSubmission acknowledged = {};
       acknowledged.Kind = TuiSubmissionKind::PermissionAcknowledged;
-      acknowledged.Permission = TuiPermissionMode::Yolo;
       if (QPush(t, acknowledged)) {
         t->YoloAcknowledged = true;
         t->YoloWarningActive = false;
@@ -1580,40 +1581,14 @@ static StrView CommandToken(StrView line, StrView* outArguments) {
   return name;
 }
 
-struct TuiInlineCommand {
-  TuiCommandInline Action;
-  bool DebugEnable;
-};
-
-static TuiInlineCommand InlineCommandFor(const Tui* t, StrView line) {
-  TuiInlineCommand result = {TuiCommandInline::None, false};
-  StrView arguments = {};
-  StrView name = CommandToken(line, &arguments);
-  if (!name.Length) return result;
-
-  const TuiCommandSpec* command = FindCommand(t, name);
-  if (!command) return result;
-
-  switch (command->Inline) {
-    case TuiCommandInline::None:
-      break;
-    case TuiCommandInline::Debug:
-      if (!arguments.Length)
-        result.DebugEnable = !t->Perf.Visible;
-      else if (StrView_Eq(arguments, SVL("on")))
-        result.DebugEnable = true;
-      else if (StrView_Eq(arguments, SVL("off")))
-        result.DebugEnable = false;
-      else
-        return result;
-      result.Action = TuiCommandInline::Debug;
-      break;
-    case TuiCommandInline::Stop:
-    case TuiCommandInline::CancelTurn:
-      if (!arguments.Length) result.Action = command->Inline;
-      break;
-  }
-  return result;
+static TuiCommandConcurrency CommandConcurrencyFor(const TuiCommandSpec* command,
+                                                   StrView arguments) {
+  if (!command) return TuiCommandConcurrency::IdleOnly;
+  if ((command->Concurrency == TuiCommandConcurrency::Stop ||
+       command->Concurrency == TuiCommandConcurrency::CancelThenRun) &&
+      arguments.Length)
+    return TuiCommandConcurrency::Immediate;
+  return command->Concurrency;
 }
 
 static void RequestCancelLocked(Tui* t) {
@@ -1629,23 +1604,20 @@ static bool UserSubmissionPending(const Tui* t) {
   return false;
 }
 
-static bool RefuseSubmission(Tui* t, StrView input) {
+static bool RefuseSubmission(Tui* t, StrView input, StrView commandName,
+                             TuiCommandConcurrency concurrency) {
   if (!input.Length) return false;
   StrView refusal = {};
   StrView name = {};
   if (IsSlashCommand(input)) {
-    StrView arguments = {};
-    name = CommandToken(input, &arguments);
-    TuiCommandInline action = InlineCommandFor(t, input).Action;
-    if (action == TuiCommandInline::Debug || action == TuiCommandInline::Stop) return false;
-    if (t->AgentRunning && action != TuiCommandInline::CancelTurn)
+    name = commandName;
+    if (concurrency == TuiCommandConcurrency::Stop) return false;
+    if (t->AgentRunning && concurrency == TuiCommandConcurrency::IdleOnly)
       refusal = SVL(" can't run during a turn. Press Esc twice to interrupt, then send it again.");
-  } else if (t->AgentRunning) {
-    if (t->Agent.Steer) return false;
-    refusal = SVL("Can't send during a turn. Press Esc twice to interrupt, then send it again.");
   }
   if (!refusal.Length &&
-      ((t->OperationActive && !t->OperationYields) || UserSubmissionPending(t))) {
+      ((t->OperationActive && !t->OperationYields) ||
+       (!t->AgentRunning && UserSubmissionPending(t)))) {
     name = {};
     refusal = SVL("Clippi is busy; send it again when it finishes.");
   }
@@ -1664,10 +1636,11 @@ static bool RefuseSubmission(Tui* t, StrView input) {
 
 void DoSubmit(Tui* t) {
   StrView input = LineEdit_Text(&t->Edit);
-  if (RefuseSubmission(t, input)) return;
   StrView arguments = {};
   StrView name = CommandToken(input, &arguments);
   const TuiCommandSpec* command = name.Length ? FindCommand(t, name) : nullptr;
+  TuiCommandConcurrency concurrency = CommandConcurrencyFor(command, arguments);
+  if (RefuseSubmission(t, input, name, concurrency)) return;
   bool privateArguments = command && command->PrivateArguments && arguments.Length;
   StrView line = {};
   StrView publicLine = {};
@@ -1685,29 +1658,15 @@ void DoSubmit(Tui* t) {
   ResetCommandPalette(t);
   if (line.Length == 0) return;
   if (IsSlashCommand(line)) {
-    TuiInlineCommand immediate = InlineCommandFor(t, line);
-    if (immediate.Action == TuiCommandInline::Debug) {
-      if (!t->Perf.Visible && immediate.DebugEnable) t->Perf.LastRssSampleMs = 0;
-      t->Perf.Visible = immediate.DebugEnable;
-      TuiDisplayEvent* display =
-          QueueDisplayEvent(t, TuiDisplayEventKind::Notice);
-      SetDisplayPayload(display,
-                        immediate.DebugEnable ? SVL("performance overlay on")
-                                              : SVL("performance overlay off"));
-      t->Follow = true;
-      Wake(t);
-      return;
-    }
-    if (immediate.Action == TuiCommandInline::Stop) {
+    if (concurrency == TuiCommandConcurrency::Stop) {
       if (t->AgentRunning) RequestCancelLocked(t);
       RequestStopLocked(t);
       return;
     }
     bool cancelling =
-        immediate.Action == TuiCommandInline::CancelTurn && t->AgentRunning;
+        concurrency == TuiCommandConcurrency::CancelThenRun && t->AgentRunning;
     if (cancelling) RequestCancelLocked(t);
-    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Command, line,
-                                TuiPermissionMode::Ask})) {
+    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Command, line})) {
       TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Error);
       SetDisplayPayload(display, SVL("Submission queue is full; command was not sent."));
       t->Follow = true;
@@ -1728,28 +1687,14 @@ void DoSubmit(Tui* t) {
     return;
   }
 
-  if (t->AgentRunning && t->Agent.Steer) {
-    StrView error = {};
-    if (t->Agent.Steer(t->Agent.User, line, &error)) {
-      QueueUserDisplayLocked(t, line)->Steer = true;
-    } else {
-      TuiDisplayEvent* display =
-          QueueDisplayEvent(t, TuiDisplayEventKind::Error);
-      SetDisplayPayload(display, error);
-      t->Follow = true;
-      Wake(t);
-    }
-  } else {
-    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Prompt, line,
-                                TuiPermissionMode::Ask})) {
-      TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Error);
-      SetDisplayPayload(display, SVL("Submission queue is full; prompt was not sent."));
-      t->Follow = true;
-      Wake(t);
-      return;
-    }
-    Cond_Signal(&t->SubmitCv);
+  if (!QPush(t, TuiSubmission{TuiSubmissionKind::Prompt, line})) {
+    TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Error);
+    SetDisplayPayload(display, SVL("Submission queue is full; prompt was not sent."));
+    t->Follow = true;
+    Wake(t);
+    return;
   }
+  Cond_Signal(&t->SubmitCv);
 }
 
 bool CompletePaletteSelection(Tui* t, const PaletteQuery& pq, bool trailingSpace,
@@ -2146,23 +2091,17 @@ void HandleKey(Tui* t, const Key& k) {
     return;
   }
 
-  if (k.Kind == KeyKind::Tab && k.Shift && t->Agent.CyclePermission) {
-    TuiPermissionMode mode =
-        t->Agent.CyclePermission(t->Agent.User);
-    SetPermissionMode(t, mode, t->YoloAcknowledged);
-    TuiSubmission changed = {};
-    changed.Kind = TuiSubmissionKind::PermissionMode;
-    changed.Permission = mode;
-    if (QPush(t, changed))
+  if (k.Kind == KeyKind::Tab && k.Shift) {
+    if (QPush(t, TuiSubmission{TuiSubmissionKind::CyclePermission, {}})) {
       Cond_Signal(&t->SubmitCv);
-    else {
+    } else {
       TuiDisplayEvent* display =
           QueueDisplayEvent(t, TuiDisplayEventKind::Error);
       SetDisplayPayload(
           display,
-          SVL("Permission mode changed for this run, but could not be queued for persistence."));
+          SVL("Submission queue is full; permission mode was not changed."));
+      Wake(t);
     }
-    Wake(t);
     return;
   }
 
@@ -2531,7 +2470,7 @@ static void SetCommandsUnlocked(Tui* t, const TuiCommandSpec* commands,
     t->Commands[i].Alias = StrView_Dup(&t->CommandMem, commands[i].Alias);
     t->Commands[i].Description =
         StrView_Dup(&t->CommandMem, commands[i].Description);
-    t->Commands[i].Inline = commands[i].Inline;
+    t->Commands[i].Concurrency = commands[i].Concurrency;
     t->Commands[i].PrivateArguments = commands[i].PrivateArguments;
     t->Commands[i].RequiresArguments = commands[i].RequiresArguments;
     t->Commands[i].Source = commands[i].Source;
@@ -2752,18 +2691,7 @@ void Tui_Stop(Tui* t) {
 }
 
 bool Tui_WaitForSubmit(Tui* t, TuiSubmission* out) {
-  Mutex_Lock(&t->Lock);
-  for (;;) {
-    if (t->Quit || t->Stop) {
-      Mutex_Unlock(&t->Lock);
-      return false;
-    }
-    if (QPop(t, out)) {
-      Mutex_Unlock(&t->Lock);
-      return true;
-    }
-    Cond_Wait(&t->SubmitCv, &t->Lock);
-  }
+  return Tui_WaitForSubmitUntil(t, out, 0) == TuiWaitResult::Submitted;
 }
 
 TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs) {
@@ -2773,6 +2701,12 @@ TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs)
     if (t->Quit || t->Stop) {
       Mutex_Unlock(&t->Lock);
       return TuiWaitResult::Stopped;
+    }
+    if (t->TurnFinishedPending) {
+      t->TurnFinishedPending = false;
+      *out = TuiSubmission{TuiSubmissionKind::TurnFinished, {}};
+      Mutex_Unlock(&t->Lock);
+      return TuiWaitResult::Submitted;
     }
     if (QPop(t, out)) {
       Mutex_Unlock(&t->Lock);
@@ -2800,10 +2734,10 @@ TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs)
 
 bool Tui_SubmissionPending(Tui* t, u32 waitMs) {
   Mutex_Lock(&t->Lock);
-  bool pending = t->QCount || t->Quit || t->Stop;
+  bool pending = t->TurnFinishedPending || t->QCount || t->Quit || t->Stop;
   if (!pending && waitMs) {
     Cond_WaitTimeout(&t->SubmitCv, &t->Lock, waitMs);
-    pending = t->QCount || t->Quit || t->Stop;
+    pending = t->TurnFinishedPending || t->QCount || t->Quit || t->Stop;
   }
   Mutex_Unlock(&t->Lock);
   return pending;
@@ -2815,11 +2749,26 @@ bool Tui_AcceptPrompt(Tui* t, StrView text) {
     Mutex_Unlock(&t->Lock);
     return false;
   }
+  t->TurnFinishedPending = false;
   t->AgentRunning = true;
   QueueUserDisplayLocked(t, text);
   Wake(t);
   Mutex_Unlock(&t->Lock);
   return true;
+}
+
+void Tui_AcceptSteer(Tui* t, StrView text) {
+  Mutex_Lock(&t->Lock);
+  QueueUserDisplayLocked(t, text)->Steer = true;
+  Wake(t);
+  Mutex_Unlock(&t->Lock);
+}
+
+void Tui_NotifyTurnFinished(Tui* t) {
+  Mutex_Lock(&t->Lock);
+  t->TurnFinishedPending = true;
+  Cond_Signal(&t->SubmitCv);
+  Mutex_Unlock(&t->Lock);
 }
 
 void Tui_CommandNotice(Tui* t, StrView text) {

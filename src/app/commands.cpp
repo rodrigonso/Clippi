@@ -945,13 +945,25 @@ static bool HandlePromptTemplateCommand(void* user, const AppCommandUx*,
   return true;
 }
 
-static TuiCommandInline InlineActionFor(AppCommandKind kind) {
-  switch (kind) {
-    case AppCommandKind::Debug: return TuiCommandInline::Debug;
-    case AppCommandKind::Exit: return TuiCommandInline::Stop;
-    case AppCommandKind::Clear: return TuiCommandInline::CancelTurn;
-    default: return TuiCommandInline::None;
+static TuiCommandConcurrency TuiConcurrencyFor(AppCommandConcurrency policy) {
+  switch (policy) {
+    case AppCommandConcurrency::IdleOnly: return TuiCommandConcurrency::IdleOnly;
+    case AppCommandConcurrency::Immediate: return TuiCommandConcurrency::Immediate;
+    case AppCommandConcurrency::QueueAfterTurn: return TuiCommandConcurrency::QueueAfterTurn;
+    case AppCommandConcurrency::CancelThenRun: return TuiCommandConcurrency::CancelThenRun;
+    case AppCommandConcurrency::Stop: return TuiCommandConcurrency::Stop;
   }
+  return TuiCommandConcurrency::IdleOnly;
+}
+
+AppCommandConcurrency RuntimeCommandConcurrency(InteractiveRuntime* rt,
+                                                const AppCommand* command) {
+  if (!command) return AppCommandConcurrency::IdleOnly;
+  if (command->Kind == AppCommandKind::Unknown && rt && rt->Prompt &&
+      command->Name.Length &&
+      PromptTemplates_Find(&rt->Prompt->Templates, command->Name))
+    return AppCommandConcurrency::QueueAfterTurn;
+  return AppCommand_EffectiveConcurrency(command);
 }
 
 static StrView ArgumentHintFor(const AppCommandSpec* command) {
@@ -1006,7 +1018,7 @@ TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
     u32 subCount = 0;
     const StrView* subs = SubcommandsFor(command->Kind, &subCount);
     TuiCommandSpec spec = {command->Name, command->Alias, command->Description,
-                           InlineActionFor(command->Kind)};
+                           TuiConcurrencyFor(command->Concurrency)};
     spec.PrivateArguments =
         command->Kind == AppCommandKind::Auth ||
         command->Kind == AppCommandKind::Permissions;
@@ -1023,14 +1035,16 @@ TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
     StrBuf name = StrBuf_Make(arena, skill.Name.Length + 8);
     StrBuf_AppendCStr(&name, "skill:");
     StrBuf_Append(&name, skill.Name);
-    TuiCommandSpec spec = {StrBuf_View(&name), StrView{}, skill.Description};
+    TuiCommandSpec spec = {StrBuf_View(&name), StrView{}, skill.Description,
+                           TuiCommandConcurrency::QueueAfterTurn};
     spec.Source = TuiCommandSource::Skill;
     spec.ArgumentHint = SVL("[instructions]");
     commands[n++] = spec;
   }
   for (u32 i = 0; i < templateCount; i++) {
     const PromptTemplate& tmpl = rt->Prompt->Templates.Templates.Data[i];
-    TuiCommandSpec spec = {tmpl.Name, StrView{}, tmpl.Description};
+    TuiCommandSpec spec = {tmpl.Name, StrView{}, tmpl.Description,
+                           TuiCommandConcurrency::QueueAfterTurn};
     spec.Source = TuiCommandSource::Template;
     spec.ArgumentHint = tmpl.ArgumentHint;
     commands[n++] = spec;

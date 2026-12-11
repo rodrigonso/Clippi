@@ -16,10 +16,8 @@ enum class TuiPermissionMode : u8 { Ask, Auto, Yolo };
 
 struct TuiAgentHooks {
   void* User;
-  bool (*Steer)(void* user, StrView text, StrView* outError);
   bool (*RequestCancel)(void* user);
   bool (*IsBusy)(void* user);
-  TuiPermissionMode (*CyclePermission)(void* user);
 };
 
 enum class TuiState : u8 {
@@ -37,14 +35,14 @@ enum class TuiModalResult : u8 { None, Pending, Confirmed, Back, Cancelled };
 enum class TuiSubmissionKind : u8 {
   Prompt,
   Command,
-  PermissionMode,
+  CyclePermission,
   PermissionAcknowledged,
+  TurnFinished,
 };
 
 struct TuiSubmission {
   TuiSubmissionKind Kind;
   StrView Text;
-  TuiPermissionMode Permission;
 };
 
 enum class TuiDisplayEventKind : u8 {
@@ -98,11 +96,12 @@ struct TuiToolUpdateSlot {
 
 enum { TUI_TOOL_UPDATE_SLOT_COUNT = 64 };
 
-enum class TuiCommandInline : u8 {
-  None,
-  Debug,
+enum class TuiCommandConcurrency : u8 {
+  IdleOnly,
+  Immediate,
+  QueueAfterTurn,
+  CancelThenRun,
   Stop,
-  CancelTurn,
 };
 
 enum class TuiCommandSource : u8 {
@@ -115,7 +114,7 @@ struct TuiCommandSpec {
   StrView Name;
   StrView Alias;
   StrView Description;
-  TuiCommandInline Inline = TuiCommandInline::None;
+  TuiCommandConcurrency Concurrency = TuiCommandConcurrency::IdleOnly;
   bool PrivateArguments = false;
   bool RequiresArguments = false;
   TuiCommandSource Source = TuiCommandSource::Builtin;
@@ -197,6 +196,7 @@ struct Tui {
 
   TuiSubmission Queue[64];
   u32 QHead, QTail, QCount;
+  bool TurnFinishedPending;
 
   bool Dirty;
   bool InputDirty;
@@ -328,6 +328,8 @@ TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs)
 bool Tui_SubmissionPending(Tui* t, u32 waitMs);
 
 bool Tui_AcceptPrompt(Tui* t, StrView text);
+void Tui_AcceptSteer(Tui* t, StrView text);
+void Tui_NotifyTurnFinished(Tui* t);
 
 void Tui_CommandNotice(Tui* t, StrView text);
 void Tui_CommandError(Tui* t, StrView text);

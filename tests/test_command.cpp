@@ -504,10 +504,67 @@ void TestHandlerOutcomes() {
             exit.Action == AppLoopAction::Exit);
 }
 
+void TestEffectiveConcurrency() {
+  struct Case {
+    StrView Input;
+    AppCommandConcurrency Expected;
+  };
+  const Case cases[] = {
+      {SVL("/debug"), AppCommandConcurrency::Immediate},
+      {SVL("/debug on"), AppCommandConcurrency::Immediate},
+      {SVL("/debug sideways"), AppCommandConcurrency::Immediate},
+      {SVL("/theme"), AppCommandConcurrency::Immediate},
+      {SVL("/theme dark"), AppCommandConcurrency::Immediate},
+      {SVL("/permissions ask"), AppCommandConcurrency::Immediate},
+      {SVL("/permissions auto"), AppCommandConcurrency::Immediate},
+      {SVL("/permissions yolo"), AppCommandConcurrency::Immediate},
+      {SVL("/permissions reset"), AppCommandConcurrency::Immediate},
+      {SVL("/permissions bogus"), AppCommandConcurrency::Immediate},
+      {SVL("/memory"), AppCommandConcurrency::Immediate},
+      {SVL("/dream"), AppCommandConcurrency::Immediate},
+      {SVL("/reload"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/name Sprint 1"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/name --clear"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/memory on"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/memory off"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/memory restore"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/skill:review"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/skill:review focus"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/clear"), AppCommandConcurrency::CancelThenRun},
+      {SVL("/clear extra"), AppCommandConcurrency::Immediate},
+      {SVL("/exit"), AppCommandConcurrency::Stop},
+      {SVL("/quit"), AppCommandConcurrency::Stop},
+      {SVL("/exit now"), AppCommandConcurrency::Immediate},
+      {SVL("/auth"), AppCommandConcurrency::IdleOnly},
+      {SVL("/model"), AppCommandConcurrency::IdleOnly},
+      {SVL("/session"), AppCommandConcurrency::IdleOnly},
+      {SVL("/sessions"), AppCommandConcurrency::IdleOnly},
+      {SVL("/resume"), AppCommandConcurrency::IdleOnly},
+      {SVL("/tree"), AppCommandConcurrency::IdleOnly},
+      {SVL("/checkout abc"), AppCommandConcurrency::IdleOnly},
+      {SVL("/fork"), AppCommandConcurrency::IdleOnly},
+      {SVL("/trust"), AppCommandConcurrency::IdleOnly},
+      {SVL("/permissions"), AppCommandConcurrency::IdleOnly},
+      {SVL("/permissions model"), AppCommandConcurrency::IdleOnly},
+      {SVL("/permissions model fast"), AppCommandConcurrency::IdleOnly},
+      {SVL("/dream watch"), AppCommandConcurrency::IdleOnly},
+      {SVL("/name"), AppCommandConcurrency::IdleOnly},
+      {SVL("/unknown"), AppCommandConcurrency::IdleOnly},
+  };
+  bool allMatch = true;
+  for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    AppCommand parsed = AppCommand_Parse(cases[i].Input);
+    allMatch = (AppCommand_EffectiveConcurrency(&parsed) == cases[i].Expected) &&
+               allMatch;
+  }
+  CHECK(allMatch);
+}
+
 }
 
 void TestCommand() {
   TestParse();
   TestDispatch();
   TestHandlerOutcomes();
+  TestEffectiveConcurrency();
 }

@@ -22,21 +22,6 @@ namespace {
 
 bool g_displayDrainsOk;
 
-struct PermissionCycleState {
-  TuiPermissionMode Mode;
-};
-
-TuiPermissionMode CyclePermission(void* user) {
-  PermissionCycleState* state = (PermissionCycleState*)user;
-  state->Mode =
-      state->Mode == TuiPermissionMode::Ask
-          ? TuiPermissionMode::Auto
-          : state->Mode == TuiPermissionMode::Auto
-                ? TuiPermissionMode::Yolo
-                : TuiPermissionMode::Ask;
-  return state->Mode;
-}
-
 AgentHarnessEvent AssistantRecordEvent(SessionRecord* record, const Message* message) {
   *record = SessionRecord{};
   record->Kind = SessionRecordKind::Message;
@@ -1026,10 +1011,10 @@ static void TestEditorAndQueueMigration(Arena* outer) {
     const StrView* oldHistory = t.Edit.History.Data;
 
     const TuiSubmission expected[] = {
-        {TuiSubmissionKind::PermissionMode, SVL("auto"), TuiPermissionMode::Auto},
-        {TuiSubmissionKind::PermissionMode, StrView{}, TuiPermissionMode::Yolo},
-        {TuiSubmissionKind::PermissionAcknowledged, SVL("ack"), TuiPermissionMode::Yolo},
-        {TuiSubmissionKind::Command, SVL("/status"), TuiPermissionMode::Ask}};
+        {TuiSubmissionKind::CyclePermission, StrView{}},
+        {TuiSubmissionKind::Prompt, SVL("hello")},
+        {TuiSubmissionKind::PermissionAcknowledged, StrView{}},
+        {TuiSubmissionKind::Command, SVL("/status")}};
     t.QHead = 62;
     t.QTail = 2;
     t.QCount = 4;
@@ -1070,7 +1055,7 @@ static void TestEditorAndQueueMigration(Arena* outer) {
     for (u32 i = 0; i < 4 && t.QCount; i++) {
       TuiSubmission actual = {};
       CHECK(Tui_WaitForSubmit(&t, &actual));
-      CHECK_ALL(actual.Kind == expected[i].Kind, actual.Permission == expected[i].Permission,
+      CHECK_ALL(actual.Kind == expected[i].Kind,
                 StrView_Eq(actual.Text, expected[i].Text));
     }
     CHECK(t.QCount == 0);
@@ -1163,8 +1148,8 @@ static void TestSecretText() {
 static void TestPrivateCommandArguments() {
   Arena arena = ArenaCreate();
   TuiCommandSpec commands[] = {
-      {SVL("auth"), {}, SVL("Authentication"), TuiCommandInline::None, true},
-      {SVL("permissions"), {}, SVL("Permissions"), TuiCommandInline::None, true}};
+      {SVL("auth"), {}, SVL("Authentication"), TuiCommandConcurrency::IdleOnly, true},
+      {SVL("permissions"), {}, SVL("Permissions"), TuiCommandConcurrency::IdleOnly, true}};
   TuiOpts opts = {};
   opts.Commands = commands;
   opts.CommandCount = 2;
@@ -1203,21 +1188,21 @@ static void TestCommandPaletteUpgrades() {
   Arena ap2 = ArenaCreate();
   static const StrView kThemeSubs[] = {SVL("auto"), SVL("dark"), SVL("light")};
   TuiCommandSpec rich[] = {
-      {SVL("clear"), {}, SVL("Start a new session"), TuiCommandInline::CancelTurn},
+      {SVL("clear"), {}, SVL("Start a new session"), TuiCommandConcurrency::CancelThenRun},
       {SVL("session"), {}, SVL("Show current session")},
       {SVL("resume"), {}, SVL("Choose a session to resume")},
-      {SVL("checkout"), {}, SVL("Move to a tree entry"), TuiCommandInline::None,
+      {SVL("checkout"), {}, SVL("Move to a tree entry"), TuiCommandConcurrency::IdleOnly,
        false, true, TuiCommandSource::Builtin, SVL("<entry-id>")},
-      {SVL("theme"), {}, SVL("Switch TUI color theme"), TuiCommandInline::None,
+      {SVL("theme"), {}, SVL("Switch TUI color theme"), TuiCommandConcurrency::Immediate,
        false, false, TuiCommandSource::Builtin, SVL("[auto|dark|light]"),
        kThemeSubs, 3},
-      {SVL("debug"), {}, SVL("Toggle overlay"), TuiCommandInline::Debug},
-      {SVL("exit"), SVL("quit"), SVL("Exit Clippi"), TuiCommandInline::Stop},
-      {SVL("skill:pdf"), {}, SVL("Extract PDF text"), TuiCommandInline::None,
+      {SVL("debug"), {}, SVL("Toggle overlay"), TuiCommandConcurrency::Immediate},
+      {SVL("exit"), SVL("quit"), SVL("Exit Clippi"), TuiCommandConcurrency::Stop},
+      {SVL("skill:pdf"), {}, SVL("Extract PDF text"), TuiCommandConcurrency::QueueAfterTurn,
        false, false, TuiCommandSource::Skill, SVL("[instructions]")},
-      {SVL("review"), {}, SVL("Code review prompt"), TuiCommandInline::None,
+      {SVL("review"), {}, SVL("Code review prompt"), TuiCommandConcurrency::QueueAfterTurn,
        false, false, TuiCommandSource::Template, SVL("<path>")},
-      {SVL("memory"), {}, SVL("Memory wiki")},
+      {SVL("memory"), {}, SVL("Memory wiki"), TuiCommandConcurrency::Immediate},
   };
   TuiOpts op2;
   op2.ModelName = SVL("m");
@@ -1287,9 +1272,12 @@ static void TestCommandPaletteUpgrades() {
 
   tp2.AgentRunning = true;
   Tui_ComposeFrame(&tp2, 80, 24);
-  CHECK(ScreenContains(&tp2, "busy"));
+  CHECK_ALL(ScreenContains(&tp2, "cancels"), ScreenContains(&tp2, "queued"),
+            ScreenContains(&tp2, "busy"));
   Feed(&tp2, "\x1b[B\r");
-  CHECK(tp2.Perf.Visible);
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK_ALL(sub.Kind == TuiSubmissionKind::Command,
+            StrView_Eq(sub.Text, SVL("/theme")));
   tp2.AgentRunning = false;
 
   Feed(&tp2, "/qui");
@@ -1909,7 +1897,12 @@ void TestTui() {
 
     t2.AgentRunning = true;
     Feed(&t2, "steer me\r");
-    CHECK_ALL(harness.Queues.Steering.Count == 1, t2.QCount == 0);
+    CHECK(t2.QCount == 1);
+    TuiSubmission steeredSubmission = {};
+    CHECK(Tui_WaitForSubmit(&t2, &steeredSubmission));
+    CHECK_ALL(steeredSubmission.Kind == TuiSubmissionKind::Prompt,
+              StrView_Eq(steeredSubmission.Text, SVL("steer me")));
+    Tui_AcceptSteer(&t2, steeredSubmission.Text);
     DrainDisplay(&t2);
     StrView steerLabel = t2.Model.Entries.Data[t2.Model.Entries.Count - 1].Text.Timestamp;
     CHECK_ALL(!AnyRow(&a2, &t2, "you"), AnyRow(&a2, &t2, "steer me"),
@@ -1918,27 +1911,17 @@ void TestTui() {
 
     u32 entriesAfterSteer = t2.Model.Entries.Count;
     Feed(&t2, "  /model  \r");
-    CHECK_ALL(t2.QCount == 0, harness.Queues.Steering.Count == 1,
+    CHECK_ALL(t2.QCount == 0,
               StrView_Eq(LineEdit_Text(&t2.Edit), SVL("  /model  ")));
     DrainDisplay(&t2);
     CHECK_ALL(t2.Model.Entries.Count == entriesAfterSteer + 1,
               AnyRow(&a2, &t2, "/model can't run during a turn."));
     LineEdit_Clear(&t2.Edit);
 
-    TuiAgentHooks hooks = t2.Agent;
-    t2.Agent.Steer = nullptr;
-    Feed(&t2, "too late\r");
-    CHECK_ALL(t2.QCount == 0, harness.Queues.Steering.Count == 1,
-              StrView_Eq(LineEdit_Text(&t2.Edit), SVL("too late")));
-    DrainDisplay(&t2);
-    CHECK(AnyRow(&a2, &t2, "Can't send during a turn."));
-    t2.Agent = hooks;
-    LineEdit_Clear(&t2.Edit);
-
     TuiSubmission submission = {};
     t2.AgentRunning = false;
     Feed(&t2, "next prompt\r");
-    CHECK_ALL(t2.QCount == 1, harness.Queues.Steering.Count == 1);
+    CHECK(t2.QCount == 1);
     CHECK(Tui_WaitForSubmit(&t2, &submission));
     CHECK_ALL(submission.Kind == TuiSubmissionKind::Prompt,
               StrView_Eq(submission.Text, SVL("next prompt")));
@@ -1986,41 +1969,36 @@ void TestTui() {
     CHECK(InitTestHarness(&ai, &memory, &harness, &script));
 
     TuiCommandSpec commands[] = {
-        {SVL("debug"), {}, SVL("Toggle overlay"), TuiCommandInline::Debug},
-        {SVL("clear"), {}, SVL("New session"), TuiCommandInline::CancelTurn},
-        {SVL("exit"), SVL("quit"), SVL("Exit"), TuiCommandInline::Stop},
+        {SVL("debug"), {}, SVL("Toggle overlay"), TuiCommandConcurrency::Immediate},
+        {SVL("reload"), {}, SVL("Reload prompt"), TuiCommandConcurrency::QueueAfterTurn},
+        {SVL("clear"), {}, SVL("New session"), TuiCommandConcurrency::CancelThenRun},
+        {SVL("exit"), SVL("quit"), SVL("Exit"), TuiCommandConcurrency::Stop},
         {SVL("model"), {}, SVL("Change model")},
     };
     TuiOpts oi;
     oi.ModelName = SVL("m");
     oi.Color = false;
     oi.Commands = commands;
-    oi.CommandCount = 4;
+    oi.CommandCount = 5;
     Tui ti;
     Tui_InitModel(&ti, &ai, oi);
     ti.Agent = TuiBridge_AgentHooks(&harness);
 
     ti.AgentRunning = true;
-    CHECK(!ti.Perf.Visible);
+    TuiSubmission submitted = {};
     Feed(&ti, "/deb\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/debug ")),
-              !ti.Perf.Visible, ti.QCount == 0, ti.Edit.History.Count == 0);
+              ti.QCount == 0, ti.Edit.History.Count == 0);
     Feed(&ti, "\r");
-    CHECK_ALL(ti.Perf.Visible, ti.QCount == 0);
-    DrainDisplay(&ti);
-    CHECK(AnyRow(&ai, &ti, "performance overlay on"));
-    Feed(&ti, "/debug off\r");
-    CHECK_ALL(!ti.Perf.Visible, ti.QCount == 0);
-    Feed(&ti, "/debug on\r");
-    CHECK_ALL(ti.Perf.Visible, ti.QCount == 0);
-    Feed(&ti, "/debug off\r");
-
-    Feed(&ti, "/debug sideways\r");
-    CHECK_ALL(!ti.Perf.Visible, ti.QCount == 0,
-              StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/debug sideways")));
-    DrainDisplay(&ti);
-    CHECK(AnyRow(&ai, &ti, "/debug can't run during a turn."));
-    LineEdit_Clear(&ti.Edit);
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK_ALL(submitted.Kind == TuiSubmissionKind::Command,
+              StrView_Eq(submitted.Text, SVL("/debug ")));
+    Feed(&ti, "/debug off\r/reload\r");
+    CHECK(ti.QCount == 2);
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(StrView_Eq(submitted.Text, SVL("/debug off")));
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(StrView_Eq(submitted.Text, SVL("/reload")));
 
     harness.Running = true;
     Feed(&ti, "/cle\t");
@@ -2052,10 +2030,22 @@ void TestTui() {
     CHECK(AnyRow(&ai, &ti, "/model can't run during a turn."));
     LineEdit_Clear(&ti.Edit);
 
+    for (u32 i = 0; i < 64; i++) Feed(&ti, "/reload\r");
+    CHECK(ti.QCount == 64);
+    Tui_NotifyTurnFinished(&ti);
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(submitted.Kind == TuiSubmissionKind::TurnFinished);
+    for (u32 i = 0; i < 64; i++) CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(ti.QCount == 0);
+    Tui_NotifyTurnFinished(&ti);
+    CHECK(Tui_AcceptPrompt(&ti, SVL("next turn")));
+    CHECK(!Tui_SubmissionPending(&ti, 0));
+
     harness.Running = true;
     Feed(&ti, "/exit now\r");
-    CHECK_ALL(ti.QCount == 0, !ti.Quit);
-    LineEdit_Clear(&ti.Edit);
+    CHECK_ALL(ti.QCount == 1, !ti.Quit);
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(StrView_Eq(submitted.Text, SVL("/exit now")));
     Feed(&ti, "/quit\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/exit ")),
               Atomic_LoadI32(&harness.AbortFlag) == 0, ti.QCount == 0,
@@ -2311,17 +2301,13 @@ void TestTui() {
     CHECK_ALL(paletteSubmission.Kind == TuiSubmissionKind::Prompt,
               StrView_Eq(paletteSubmission.Text, SVL("draft")));
 
-    PermissionCycleState permission = {TuiPermissionMode::Ask};
-    tp.Agent.User = &permission;
-    tp.Agent.CyclePermission = CyclePermission;
     Feed(&tp, "/nam\x1b[Z");
-    CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/nam")),
-              permission.Mode == TuiPermissionMode::Auto);
+    CHECK(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/nam")));
     CHECK(Tui_WaitForSubmit(&tp, &paletteSubmission));
-    CHECK(paletteSubmission.Kind == TuiSubmissionKind::PermissionMode);
+    CHECK(paletteSubmission.Kind == TuiSubmissionKind::CyclePermission);
     Feed(&tp, "\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/name ")),
-              tp.QCount == 0, permission.Mode == TuiPermissionMode::Auto);
+              tp.QCount == 0);
     Feed(&tp, "new name\r");
     CHECK(Tui_WaitForSubmit(&tp, &paletteSubmission));
     CHECK(StrView_Eq(paletteSubmission.Text, SVL("/name new name")));
@@ -3681,24 +3667,22 @@ void TestTui() {
     opts.Permission = TuiPermissionMode::Ask;
     Tui permissions;
     Tui_InitModel(&permissions, &ap, opts);
-    PermissionCycleState cycle = {TuiPermissionMode::Ask};
-    permissions.Agent.User = &cycle;
-    permissions.Agent.CyclePermission = CyclePermission;
 
     Tui_ComposeFrame(&permissions, 80, 12, 1000);
     Feed(&permissions, "\x1b[Z");
     TuiSubmission changed = {};
     CHECK(Tui_WaitForSubmit(&permissions, &changed));
-    CHECK_ALL(changed.Kind == TuiSubmissionKind::PermissionMode,
-              changed.Permission == TuiPermissionMode::Auto,
-              permissions.Permission == TuiPermissionMode::Auto);
+    CHECK(changed.Kind == TuiSubmissionKind::CyclePermission);
+    Tui_SetPermissionMode(&permissions, TuiPermissionMode::Auto, false);
+    CHECK(permissions.Permission == TuiPermissionMode::Auto);
     Tui_ComposeFrame(&permissions, 80, 12, 1100);
     CHECK(ScreenRowContains(&permissions, 11, "auto"));
 
     Feed(&permissions, "\x1b[Z");
     CHECK(Tui_WaitForSubmit(&permissions, &changed));
-    CHECK_ALL(changed.Kind == TuiSubmissionKind::PermissionMode,
-              changed.Permission == TuiPermissionMode::Yolo,
+    CHECK(changed.Kind == TuiSubmissionKind::CyclePermission);
+    Tui_SetPermissionMode(&permissions, TuiPermissionMode::Yolo, false);
+    CHECK_ALL(permissions.Permission == TuiPermissionMode::Yolo,
               permissions.YoloWarningActive);
     for (u64 now = 2000; now <= 6000; now += 1000)
       Tui_ComposeFrame(&permissions, 80, 12, now);
