@@ -94,12 +94,9 @@ static void HydrateMessages(Tui* t, const Message* messages, u32 count) {
           run->Stats.Tools++;
         }
       }
-      if (message->Stop == StopReason::Error)
-        LineModel_AddNotice(&t->Model, EntryKind::Error,
-                            message->ErrorMessage);
-      else if (message->Stop == StopReason::Aborted)
-        LineModel_AddNotice(&t->Model, EntryKind::Info,
-                            SVL("Interrupted by user."));
+      if (AddAssistantStopNotice(&t->Model, message->Stop,
+                                 message->ErrorMessage))
+        run->OutcomeReported = true;
     } else if (message->Kind == Role::ToolResult) {
       if (message->Timestamp > run->LastMs) run->LastMs = message->Timestamp;
       StrView result = HydrationText(&scratch, message);
@@ -171,10 +168,12 @@ void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
   if (!t->AgentRunning) {
     CloseHydratedRun(t, &t->Hydrated);
     ResetRunStats(t, 0);
+    t->RunCancelledForCommand = false;
   } else if (t->Hydrated.Open) {
     t->RunStartMs = t->Hydrated.StartMs;
     t->RunResponses = t->Hydrated.Responses;
     t->RunStats = t->Hydrated.Stats;
+    t->RunOutcomeReported = t->Hydrated.OutcomeReported;
   } else {
     ResetRunStats(t, NowMillis());
   }

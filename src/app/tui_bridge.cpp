@@ -79,9 +79,16 @@ void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev) {
     }
     case AgentHarnessEventKind::TransientTurnEnd:
       break;
-    case AgentHarnessEventKind::TransientAgentEnd:
-      Tui_TurnEnded(t);
+    case AgentHarnessEventKind::TransientAgentEnd: {
+      TuiTurnOutcome outcome =
+          ev->Turn.Outcome == AgentTurnOutcome::Aborted
+              ? TuiTurnOutcome::Aborted
+              : ev->Turn.Outcome == AgentTurnOutcome::Failed
+                    ? TuiTurnOutcome::Failed
+                    : TuiTurnOutcome::Succeeded;
+      Tui_TurnEnded(t, outcome, ev->Turn.Error);
       break;
+    }
     case AgentHarnessEventKind::TransientRetryStart:
       Tui_RetryStarted(t, ev->Retry.Layer == RetryLayer::ProviderRequest,
                        ev->Retry.DelayMs, ev->Retry.Attempt,

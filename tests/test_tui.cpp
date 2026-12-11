@@ -2048,6 +2048,9 @@ void TestTui() {
     CHECK_ALL(Atomic_LoadI32(&harness.AbortFlag) == 1, ti.QCount == 1);
     DrainDisplay(&ti);
     CHECK(AnyRow(&ai, &ti, "Cancelling the current turn"));
+    Tui_TurnEnded(&ti, TuiTurnOutcome::Aborted, SVL("operation cancelled"));
+    DrainDisplay(&ti);
+    CHECK(!AnyRow(&ai, &ti, "Interrupted by user."));
     TuiSubmission cleared = {};
     CHECK(Tui_WaitForSubmit(&ti, &cleared));
     CHECK_ALL(cleared.Kind == TuiSubmissionKind::Command,
@@ -2068,6 +2071,9 @@ void TestTui() {
     CHECK_ALL(ti.QCount == 0, StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/model")));
     DrainDisplay(&ti);
     CHECK(AnyRow(&ai, &ti, "/model can't run during a turn."));
+    Tui_NoticeCommandBusy(&ti, SVL("auth"));
+    DrainDisplay(&ti);
+    CHECK(AnyRow(&ai, &ti, "/auth can't run during a turn."));
     LineEdit_Clear(&ti.Edit);
 
     for (u32 i = 0; i < 64; i++) Feed(&ti, "/reload\r");
@@ -2148,14 +2154,93 @@ void TestTui() {
     CHECK(*Tui_OperationAbort(&te) == 0);
     CHECK(!Tui_EndOperation(&te));
 
+    auto countNotices = [&](EntryKind kind, StrView text) {
+      u32 count = 0;
+      for (u32 i = 0; i < te.Model.Entries.Count; i++) {
+        const Entry* entry = &te.Model.Entries.Data[i];
+        if (entry->Kind == kind &&
+            StrView_Eq(StrBuf_View(&entry->Text.Content), text))
+          count++;
+      }
+      return count;
+    };
+
+    AgentHarnessEvent startEv = {};
+    startEv.Kind = AgentHarnessEventKind::TransientAgentStart;
+    TuiBridge_HarnessEvent(&te, &startEv);
     Message interrupted = {};
     interrupted.Kind = Role::Assistant;
     interrupted.Stop = StopReason::Aborted;
     SessionRecord interruptedRecord = {};
     AgentHarnessEvent event = AssistantRecordEvent(&interruptedRecord, &interrupted);
     TuiBridge_HarnessEvent(&te, &event);
+    AgentHarnessEvent abortedEnd = {};
+    abortedEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    abortedEnd.Turn.Outcome = AgentTurnOutcome::Aborted;
+    TuiBridge_HarnessEvent(&te, &abortedEnd);
     DrainDisplay(&te);
-    CHECK(AnyRow(&ae, &te, "Interrupted by user."));
+    CHECK(countNotices(EntryKind::Info, SVL("Interrupted by user.")) == 1);
+
+    TuiBridge_HarnessEvent(&te, &startEv);
+    TuiBridge_HarnessEvent(&te, &abortedEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Info, SVL("Interrupted by user.")) == 2);
+
+    TuiBridge_HarnessEvent(&te, &startEv);
+    Message errored = {};
+    errored.Kind = Role::Assistant;
+    errored.Stop = StopReason::Error;
+    errored.ErrorMessage = SVL("upstream 502");
+    SessionRecord errorRecord = {};
+    AgentHarnessEvent errorEv = AssistantRecordEvent(&errorRecord, &errored);
+    TuiBridge_HarnessEvent(&te, &errorEv);
+    AgentHarnessEvent failedEnd = {};
+    failedEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    failedEnd.Turn.Outcome = AgentTurnOutcome::Failed;
+    failedEnd.Turn.Error = SVL("upstream 502");
+    TuiBridge_HarnessEvent(&te, &failedEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Error, SVL("upstream 502")) == 1);
+
+    TuiBridge_HarnessEvent(&te, &startEv);
+    AgentHarnessEvent hookFailedEnd = {};
+    hookFailedEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    hookFailedEnd.Turn.Outcome = AgentTurnOutcome::Failed;
+    hookFailedEnd.Turn.Error = SVL("before-tool hook failed");
+    TuiBridge_HarnessEvent(&te, &hookFailedEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Error, SVL("before-tool hook failed")) == 1);
+
+    TuiBridge_HarnessEvent(&te, &startEv);
+    AgentHarnessEvent turnLimitEnd = {};
+    turnLimitEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    turnLimitEnd.Turn.Outcome = AgentTurnOutcome::Succeeded;
+    turnLimitEnd.Turn.Error = SVL("stopped after 10 turns without input");
+    TuiBridge_HarnessEvent(&te, &turnLimitEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Info,
+                       SVL("stopped after 10 turns without input")) == 1);
+
+    StrView lengthNotice =
+        SVL("assistant response hit the output token limit before completing");
+    TuiBridge_HarnessEvent(&te, &startEv);
+    Message truncated = {};
+    truncated.Kind = Role::Assistant;
+    truncated.Stop = StopReason::Length;
+    SessionRecord truncatedRecord = {};
+    AgentHarnessEvent truncatedEv =
+        AssistantRecordEvent(&truncatedRecord, &truncated);
+    TuiBridge_HarnessEvent(&te, &truncatedEv);
+    AgentHarnessEvent truncatedEnd = {};
+    truncatedEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    truncatedEnd.Turn.Outcome = AgentTurnOutcome::Failed;
+    truncatedEnd.Turn.Error = lengthNotice;
+    TuiBridge_HarnessEvent(&te, &truncatedEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Error, lengthNotice) == 1);
+
+    Tui_ReplaceTranscript(&te, &truncated, 1);
+    CHECK(countNotices(EntryKind::Error, lengthNotice) == 1);
 
     Tui_Stop(&te);
     ArenaRelease(&ae);

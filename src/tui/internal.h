@@ -53,6 +53,9 @@ void AdvanceCopyNotice(Tui* t, u64 nowMs);
 
 TuiDisplayEvent* QueueDisplayEvent(Tui* t, TuiDisplayEventKind kind);
 void ResetRunStats(Tui* t, u64 startMs);
+bool AddAssistantStopNotice(LineModel* model, StopReason stop,
+                            StrView errorMessage,
+                            bool suppressAborted = false);
 void SetDisplayPayload(TuiDisplayEvent* ev, StrView text);
 void QueueText(Tui* t, StrView text);
 void ResetDisplay(Tui* t);

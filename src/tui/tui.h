@@ -139,6 +139,7 @@ struct TuiSessionStrings {
 
 struct TuiHydratedRun {
   bool Open;
+  bool OutcomeReported;
   u64 StartMs;
   u64 LastMs;
   u32 Responses;
@@ -245,6 +246,8 @@ struct Tui {
   u64 RunStartMs;
   u32 RunResponses;
   TurnStats RunStats;
+  bool RunOutcomeReported;
+  bool RunCancelledForCommand;
   u64 ThinkingSinceMs;
   TuiHydratedRun Hydrated;
 
@@ -371,6 +374,12 @@ TuiModalResult Tui_ReadText(Tui* t, Arena* arena, StrView title, StrView prompt,
                            TextInputMode mode = TextInputMode::Plain);
 void Tui_OpenCommandPalette(Tui* t);
 
+enum class TuiTurnOutcome : u8 {
+  Succeeded,
+  Aborted,
+  Failed,
+};
+
 void Tui_TurnStarted(Tui* t);
 void Tui_AppendThinkingText(Tui* t, StrView text);
 void Tui_AppendAssistantText(Tui* t, StrView text);
@@ -379,7 +388,9 @@ void Tui_AssistantMessageEnded(Tui* t, StopReason stop, Usage use,
 void Tui_ToolStarted(Tui* t, StrView callId, StrView name, StrView argumentsJson);
 void Tui_ToolProgress(Tui* t, StrView callId, StrView preview);
 void Tui_ToolEnded(Tui* t, StrView callId, StrView preview, bool isError);
-void Tui_TurnEnded(Tui* t);
+void Tui_TurnEnded(Tui* t, TuiTurnOutcome outcome = TuiTurnOutcome::Succeeded,
+                   StrView message = {});
+void Tui_NoticeCommandBusy(Tui* t, StrView commandName);
 void Tui_RetryStarted(Tui* t, bool providerLevel, u32 delayMs, u32 attempt,
                       u32 maxAttempts);
 void Tui_RetryEnded(Tui* t);

@@ -326,23 +326,20 @@ static void RunTuiTurnWorker(void* user) {
   Tui_NotifyTurnFinished(turn->TuiView);
 }
 
-static void EmitFormattedNotice(Tui* tui, StrView prefix, StrView body,
-                                StrView suffix) {
+static void EmitQueuedCommandNotice(Tui* tui, StrView line) {
+  StrView prefix = SVL("Queued for after this turn: ");
   char stack[256];
-  usize total = (usize)prefix.Length + body.Length + suffix.Length;
+  usize total = (usize)prefix.Length + line.Length;
   if (total <= sizeof(stack)) {
-    char* dst = stack;
-    if (prefix.Length) { memcpy(dst, prefix.Data, prefix.Length); dst += prefix.Length; }
-    if (body.Length) { memcpy(dst, body.Data, body.Length); dst += body.Length; }
-    if (suffix.Length) memcpy(dst, suffix.Data, suffix.Length);
+    memcpy(stack, prefix.Data, prefix.Length);
+    if (line.Length) memcpy(stack + prefix.Length, line.Data, line.Length);
     Tui_CommandNotice(tui, StrView{stack, (u32)total});
     return;
   }
   Arena scratch = ArenaCreate(total + 64);
   StrBuf notice = StrBuf_Make(&scratch, (u32)total + 1);
   StrBuf_Append(&notice, prefix);
-  StrBuf_Append(&notice, body);
-  StrBuf_Append(&notice, suffix);
+  StrBuf_Append(&notice, line);
   Tui_CommandNotice(tui, StrBuf_View(&notice));
   ArenaRelease(&scratch);
 }
@@ -352,10 +349,9 @@ static void ReportTuiTurnResult(TuiReplLoop* loop, SessionResult run) {
   loop->ColdDeadline =
       idleMinutes ? MonotonicMillis() + (u64)idleMinutes * 60000 : 0;
   loop->ColdGeneration = loop->Rt->SessionGeneration;
-  if (!SessionResult_IsOk(run))
+  if (run.Status == SessionStatus::Busy ||
+      run.Status == SessionStatus::InvalidState)
     Tui_CommandError(loop->TuiView, run.Message);
-  else if (run.Message.Length)
-    Tui_CommandNotice(loop->TuiView, run.Message);
 }
 
 static void FinishTuiTurn(TuiReplLoop* loop) {
@@ -371,6 +367,19 @@ static bool StartTuiTurn(TuiReplLoop* loop, StrView prompt) {
   bool authenticated = RuntimeCheckAuth(loop->Rt, &loop->Ux, true);
   bool cancelled = Tui_EndOperation(loop->TuiView);
   if (!authenticated || cancelled) return false;
+  Arena summaryMem = ArenaCreate(1024);
+  AgentHarnessSummary summary = {};
+  SessionResult summarized =
+      AgentHarness_Summarize(&summaryMem, loop->Rt->Harness, &summary);
+  ArenaRelease(&summaryMem);
+  if (!SessionResult_IsOk(summarized)) {
+    Tui_CommandError(loop->TuiView, summarized.Message);
+    return false;
+  }
+  if (summary.Faulted) {
+    Tui_CommandError(loop->TuiView, SVL("agent harness is faulted"));
+    return false;
+  }
   Atomic_StoreI32(Tui_Abort(loop->TuiView), 0);
   if (!Tui_AcceptPrompt(loop->TuiView, prompt)) return false;
 
@@ -423,8 +432,7 @@ static void HandleMidTurnCommand(TuiReplLoop* loop, StrView line) {
       break;
     case AppCommandConcurrency::QueueAfterTurn:
       Array_Push(&loop->Pending, StrView_Dup(&loop->PendingMem, line));
-      EmitFormattedNotice(loop->TuiView, SVL("Queued for after this turn: "),
-                          line, StrView{});
+      EmitQueuedCommandNotice(loop->TuiView, line);
       break;
     case AppCommandConcurrency::CancelThenRun:
       AgentHarness_RequestCancel(loop->Rt->Harness);
@@ -435,9 +443,7 @@ static void HandleMidTurnCommand(TuiReplLoop* loop, StrView line) {
       loop->ShouldExit = true;
       break;
     case AppCommandConcurrency::IdleOnly:
-      EmitFormattedNotice(
-          loop->TuiView, parsed.Name.Length ? SVL("/") : StrView{}, parsed.Name,
-          SVL(" can't run during a turn. Press Esc twice to interrupt, then send it again."));
+      Tui_NoticeCommandBusy(loop->TuiView, parsed.Name);
       break;
   }
 }

@@ -567,6 +567,29 @@ void ResetRunStats(Tui* t, u64 startMs) {
   t->RunStartMs = startMs;
   t->RunResponses = 0;
   t->RunStats = {};
+  t->RunOutcomeReported = false;
+}
+
+bool AddAssistantStopNotice(LineModel* model, StopReason stop,
+                            StrView errorMessage, bool suppressAborted) {
+  if (stop == StopReason::Error) {
+    LineModel_AddNotice(
+        model, EntryKind::Error,
+        errorMessage.Length ? errorMessage : SVL("Provider request failed."));
+    return true;
+  }
+  if (stop == StopReason::Aborted) {
+    if (!suppressAborted)
+      LineModel_AddNotice(model, EntryKind::Info, SVL("Interrupted by user."));
+    return true;
+  }
+  if (stop == StopReason::Length) {
+    LineModel_AddNotice(
+        model, EntryKind::Error,
+        SVL("assistant response hit the output token limit before completing"));
+    return true;
+  }
+  return false;
 }
 
 void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
@@ -584,10 +607,9 @@ void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
       t->RunStats.InputTokens += ev.Use.Input;
       t->RunStats.CacheReadTokens += ev.Use.CacheRead;
       t->RunStats.OutputTokens += ev.Use.Output;
-      if (ev.Stop == StopReason::Error)
-        LineModel_AddNotice(&t->Model, EntryKind::Error, DisplayPayload(ev));
-      else if (ev.Stop == StopReason::Aborted)
-        LineModel_AddNotice(&t->Model, EntryKind::Info, SVL("Interrupted by user."));
+      if (AddAssistantStopNotice(&t->Model, ev.Stop, DisplayPayload(ev),
+                                 t->RunCancelledForCommand))
+        t->RunOutcomeReported = true;
       if (t->AgentRunning && t->State == TuiState::Streaming) t->State = TuiState::Thinking;
       break;
     case TuiDisplayEventKind::ToolStart:
@@ -636,6 +658,24 @@ void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
         ResetRunStats(t, ev.Timestamp);
       } else {
         LineModel_SettleTools(&t->Model);
+        if (!t->RunOutcomeReported) {
+          StrView message = DisplayPayload(ev);
+          if (ev.Stop == StopReason::Aborted) {
+            if (!t->RunCancelledForCommand) {
+              if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
+              LineModel_AddNotice(&t->Model, EntryKind::Info,
+                                  SVL("Interrupted by user."));
+            }
+          } else if (ev.Stop == StopReason::Error) {
+            if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
+            LineModel_AddNotice(
+                &t->Model, EntryKind::Error,
+                message.Length ? message : SVL("Run failed."));
+          } else if (message.Length) {
+            if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
+            LineModel_AddNotice(&t->Model, EntryKind::Info, message);
+          }
+        }
         if (t->RunResponses) {
           if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
           TurnStats stats = t->RunStats;
@@ -645,6 +685,7 @@ void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
           LineModel_AddFooter(&t->Model, stats);
         }
         ResetRunStats(t, 0);
+        t->RunCancelledForCommand = false;
       }
       t->State = t->AgentRunning ? TuiState::Thinking : TuiState::Idle;
       SetTransientText(&t->StateTool, {});
@@ -1650,34 +1691,40 @@ static bool UserSubmissionPending(const Tui* t) {
   return false;
 }
 
-static bool RefuseSubmission(Tui* t, StrView input, StrView commandName,
-                             TuiCommandConcurrency concurrency) {
-  if (!input.Length) return false;
-  StrView refusal = {};
-  StrView name = {};
-  if (IsSlashCommand(input)) {
-    name = commandName;
-    if (concurrency == TuiCommandConcurrency::Stop) return false;
-    if (t->AgentRunning && concurrency == TuiCommandConcurrency::IdleOnly)
-      refusal = SVL(" can't run during a turn. Press Esc twice to interrupt, then send it again.");
-  }
-  if (!refusal.Length &&
-      ((t->OperationActive && !t->OperationYields) ||
-       (!t->AgentRunning && UserSubmissionPending(t)))) {
-    name = {};
-    refusal = SVL("Clippi is busy; send it again when it finishes.");
-  }
-  if (!refusal.Length) return false;
+static void QueueBusyCommandNotice(Tui* t, StrView commandName) {
+  StrView refusal = SVL(
+      " can't run during a turn. Press Esc twice to interrupt, then send it again.");
   TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Notice);
-  display->Payload = StrBuf_Make(display->Mem, name.Length + refusal.Length + 2);
-  if (name.Length) {
+  display->Payload =
+      StrBuf_Make(display->Mem, commandName.Length + refusal.Length + 2);
+  if (commandName.Length) {
     StrBuf_AppendChar(&display->Payload, '/');
-    StrBuf_Append(&display->Payload, name);
+    StrBuf_Append(&display->Payload, commandName);
   }
   StrBuf_Append(&display->Payload, refusal);
   t->Follow = true;
   Wake(t);
-  return true;
+}
+
+static bool RefuseSubmission(Tui* t, StrView input, StrView commandName,
+                             TuiCommandConcurrency concurrency) {
+  if (!input.Length) return false;
+  if (IsSlashCommand(input)) {
+    if (concurrency == TuiCommandConcurrency::Stop) return false;
+    if (t->AgentRunning && concurrency == TuiCommandConcurrency::IdleOnly) {
+      QueueBusyCommandNotice(t, commandName);
+      return true;
+    }
+  }
+  if ((t->OperationActive && !t->OperationYields) ||
+      (!t->AgentRunning && UserSubmissionPending(t))) {
+    TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Notice);
+    SetDisplayPayload(display, SVL("Clippi is busy; send it again when it finishes."));
+    t->Follow = true;
+    Wake(t);
+    return true;
+  }
+  return false;
 }
 
 void DoSubmit(Tui* t) {
@@ -1720,6 +1767,7 @@ void DoSubmit(Tui* t) {
       return;
     }
     if (cancelling) {
+      t->RunCancelledForCommand = true;
       StrView prefix = SVL("Cancelling the current turn, then: ");
       TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Notice);
       display->Payload =
@@ -2653,6 +2701,7 @@ bool Tui_ClearSession(Tui* t) {
   t->OperationYields = false;
   Atomic_StoreI32(&t->OperationAbortFlag, 0);
   ResetRunStats(t, 0);
+  t->RunCancelledForCommand = false;
   t->ThinkingSinceMs = 0;
   t->Hydrated = {};
   t->ModalKind = TuiModalKind::None;
@@ -3056,14 +3105,26 @@ void Tui_ToolEnded(Tui* t, StrView callId, StrView preview, bool isError) {
   Mutex_Unlock(&t->Lock);
 }
 
-void Tui_TurnEnded(Tui* t) {
+void Tui_TurnEnded(Tui* t, TuiTurnOutcome outcome, StrView message) {
   Mutex_Lock(&t->Lock);
   t->AgentRunning = false;
   SetTransientText(&t->RetryStatus, {});
   t->LastEscapeMs = 0;
   t->EscapeArmed = false;
-  QueueDisplayEvent(t, TuiDisplayEventKind::AgentEnd)->Timestamp = NowMillis();
+  TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::AgentEnd);
+  display->Timestamp = NowMillis();
+  display->Stop = outcome == TuiTurnOutcome::Aborted ? StopReason::Aborted
+                  : outcome == TuiTurnOutcome::Failed ? StopReason::Error
+                                                      : StopReason::Stop;
+  if (message.Length) SetDisplayPayload(display, message);
   Wake(t);
+  Mutex_Unlock(&t->Lock);
+}
+
+void Tui_NoticeCommandBusy(Tui* t, StrView commandName) {
+  if (!t) return;
+  Mutex_Lock(&t->Lock);
+  QueueBusyCommandNotice(t, commandName);
   Mutex_Unlock(&t->Lock);
 }
 
