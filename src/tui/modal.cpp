@@ -85,14 +85,14 @@ u16 ModalPanelHeight(const Tui* t, u16 rows) {
   if (!t || t->ModalKind == TuiModalKind::None ||
       t->ModalResult != TuiModalResult::Pending)
     return 0;
-  if (rows < kModalMinHeight + 3) return 0;
+  if (rows < kModalMinHeight + 2) return 0;
   u32 matches = ModalMatchCount(t);
   u32 desired =
-      t->ModalKind == TuiModalKind::Select ? (matches ? matches : 1) + 3 : 7;
+      t->ModalKind == TuiModalKind::Select ? (matches ? matches : 1) + 3 : 5;
   u16 cap = (u16)(rows / 2);
   if (cap < kModalMinHeight) cap = kModalMinHeight;
   if (cap > kModalMaxHeight) cap = kModalMaxHeight;
-  if (cap > (u16)(rows - 3)) cap = (u16)(rows - 3);
+  if (cap > (u16)(rows - 2)) cap = (u16)(rows - 2);
   return desired < cap ? (u16)desired : cap;
 }
 
@@ -109,102 +109,105 @@ void PaintModalNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
   u16 panelH = data->Height;
   u16 x0 = data->X;
   u16 y0 = data->Y;
-  u16 x1 = (u16)(x0 + data->Width - 1);
+  u16 xEnd = (u16)(x0 + data->Width);
   u16 y1 = (u16)(y0 + panelH - 1);
   bool compactText = t->ModalKind == TuiModalKind::Text && panelH < 5;
-  Style panel = TuiSt(t, 252, ATTR_NONE);
-  UiRect panelRect{x0, y0, data->Width, panelH};
-  UiCanvas_Fill(canvas, panelRect, panel);
-  UiCanvas_DrawBorder(canvas, panelRect, panel);
 
-  Style path = panel;
-  path.Attr |= ATTR_DIM;
-  u16 titleX = (u16)(x0 + 2);
+  Style base = TuiFg(t, t->Theme.Fg);
+  Style rule = TuiFg(t, t->Theme.Rule);
+  Style muted = TuiFg(t, t->Theme.Muted);
+  Style faint = TuiFg(t, t->Theme.Faint);
+  Style strong = TuiFg(t, t->Theme.FgStrong, ATTR_BOLD);
+
+  UiCanvas_Fill(canvas, UiRect{x0, y0, data->Width, panelH}, base);
+  UiCanvas_DrawHLine(canvas, x0, y0, data->Width, rule);
+  UiCanvas_DrawHLine(canvas, x0, y1, data->Width, rule);
+
+  StrView hint = t->ModalKind == TuiModalKind::Select
+                     ? SVL("\xe2\x86\x91\xe2\x86\x93 move \xc2\xb7 \xe2\x86\xb5 select \xc2\xb7 esc")
+                     : SVL("\xe2\x86\xb5 confirm \xc2\xb7 esc");
+  u16 headerMaxX =
+      PaintPanelHeaderHint(canvas, x0, (u16)(y0 + 1), data->Width, 16, hint, faint);
+
+  u16 titleX = (u16)(x0 + 1);
   if (t->Sess.ModalCategory.Length) {
     titleX = UiCanvas_PutTextClipped(canvas, titleX, (u16)(y0 + 1),
-                                     t->Sess.ModalCategory, path, (u16)(x1 - 1));
-    titleX = UiCanvas_PutTextClipped(canvas, titleX, (u16)(y0 + 1), SVL("  /  "),
-                                     path, (u16)(x1 - 1));
+                                     t->Sess.ModalCategory, muted, headerMaxX);
+    titleX = UiCanvas_PutTextClipped(canvas, titleX, (u16)(y0 + 1), SVL(" / "),
+                                     faint, headerMaxX);
   }
-  Style title = panel;
-  title.Attr |= ATTR_BOLD;
-  UiCanvas_PutTextClipped(
+  Style titleStyle =
+      t->ModalInputTooLong ? TuiFg(t, t->Theme.Err, ATTR_BOLD) : strong;
+  titleX = UiCanvas_PutTextClipped(
       canvas, titleX, (u16)(y0 + 1),
       t->ModalInputTooLong ? SVL("Input too long (8192 bytes maximum)")
-                          : compactText ? t->Sess.ModalPrompt : t->Sess.ModalTitle, title,
-      (u16)(x1 - 1));
+                          : compactText ? t->Sess.ModalPrompt : t->Sess.ModalTitle,
+      titleStyle, headerMaxX);
 
   if (t->ModalKind == TuiModalKind::Select) {
+    StrView filter = LineEdit_Text(&t->ModalEdit);
+    if (filter.Length && titleX + 4 < headerMaxX) {
+      titleX = UiCanvas_PutTextClipped(canvas, titleX, (u16)(y0 + 1),
+                                       SVL("  "), muted, headerMaxX);
+      UiCanvas_PutTextClipped(canvas, titleX, (u16)(y0 + 1), filter,
+                              TuiFg(t, t->Theme.Accent), headerMaxX);
+    }
+
     u32 visible = panelH > 3 ? panelH - 3 : 1;
     if (matchCount == 0) {
       ResetModalMatches(t);
-      Style empty = panel;
-      empty.Attr |= ATTR_DIM;
-      UiCanvas_PutTextClipped(canvas, (u16)(x0 + 2), (u16)(y0 + 2),
-                              SVL("No matching options"), empty,
-                              (u16)(x1 - 1));
+      UiCanvas_PutTextClipped(canvas, (u16)(x0 + 3), (u16)(y0 + 2),
+                              SVL("No matching options"), muted,
+                              (u16)(xEnd - 1));
       UiCanvas_SetCursor(canvas, node->Id, false, 0, 0);
       return;
     }
-    if (t->ModalSelected >= matchCount) t->ModalSelected = 0;
-    if (t->ModalSelected < t->ModalFirst) t->ModalFirst = t->ModalSelected;
-    if (visible && t->ModalSelected >= t->ModalFirst + visible)
-      t->ModalFirst = t->ModalSelected - visible + 1;
-    u32 maxFirst = matchCount > visible ? matchCount - visible : 0;
-    if (t->ModalFirst > maxFirst) t->ModalFirst = maxFirst;
+    ClampListViewport(matchCount, visible, &t->ModalSelected, &t->ModalFirst);
     for (u32 row = 0; row < visible; row++) {
       u32 matchIndex = t->ModalFirst + row;
       u32 optionIndex = 0;
       if (!ModalMatchAt(t, matchIndex, &optionIndex)) break;
       u16 y = (u16)(y0 + 2 + row);
       bool selected = matchIndex == t->ModalSelected;
-      Style option = panel;
-      if (selected) option.Attr |= ATTR_REVERSE;
-      if (selected)
-        UiCanvas_Fill(
-            canvas, UiRect{(u16)(x0 + 1), y, (u16)(x1 - x0 - 1), 1},
-            option);
-      UiCanvas_PutTextClipped(
-          canvas, (u16)(x0 + 2), y,
-          selected ? SVL("\xe2\x80\xba ") : SVL("  "), option,
-          (u16)(x1 - 1));
-      UiCanvas_PutTextClipped(canvas, (u16)(x0 + 4), y,
-                              t->Sess.ModalOptions[optionIndex], option,
-                              (u16)(x1 - 1));
+      Style rowStyle = selected
+                           ? TuiSt(t, t->Theme.FgStrong, t->Theme.SelectBg, ATTR_BOLD)
+                           : TuiFg(t, t->Theme.FgSoft);
+      if (selected) {
+        if (!t->Theme.Color) rowStyle.Attr |= ATTR_REVERSE;
+        UiCanvas_Fill(canvas, UiRect{x0, y, data->Width, 1}, rowStyle);
+      }
+      Style markStyle = selected
+                            ? TuiSt(t, t->Theme.Accent, t->Theme.SelectBg, ATTR_BOLD)
+                            : muted;
+      if (selected && !t->Theme.Color) markStyle.Attr |= ATTR_REVERSE;
+      UiCanvas_PutTextClipped(canvas, (u16)(x0 + 1), y,
+                              selected ? SVL("\xe2\x80\xba ") : SVL("  "),
+                              markStyle, (u16)(xEnd - 1));
+      UiCanvas_PutTextClipped(canvas, (u16)(x0 + 3), y,
+                              t->Sess.ModalOptions[optionIndex], rowStyle,
+                              (u16)(xEnd - 1));
     }
     UiCanvas_SetCursor(canvas, node->Id, false, 0, 0);
     return;
   }
 
-  Style prompt = panel;
-  prompt.Attr |= ATTR_DIM;
-  bool boxed = panelH >= 6;
-  u16 boxTop = (u16)(y1 - 3);
-  if (!compactText && (!boxed || boxTop > (u16)(y0 + 2)))
-    UiCanvas_PutTextClipped(canvas, (u16)(x0 + 2), (u16)(y0 + 2),
-                            t->Sess.ModalPrompt, prompt, (u16)(x1 - 1));
+  if (!compactText && panelH >= 5)
+    UiCanvas_PutTextClipped(canvas, (u16)(x0 + 1), (u16)(y0 + 2),
+                            t->Sess.ModalPrompt, muted, (u16)(xEnd - 1));
 
-  Style edit = panel;
-  u16 editY;
-  u16 textX;
-  u16 textEnd;
-  if (boxed) {
-    UiRect box{(u16)(x0 + 2), boxTop, (u16)(x1 - x0 - 3), 3};
-    UiCanvas_Fill(canvas, box, panel);
-    UiCanvas_DrawBorder(canvas, box, TuiSt(t, 250, ATTR_NONE));
-    editY = (u16)(boxTop + 1);
-    textX = (u16)(x0 + 4);
-    textEnd = (u16)(x1 - 3);
-  } else {
-    edit.Attr |= ATTR_REVERSE;
-    editY = (u16)(y1 - 1);
-    UiCanvas_Fill(canvas, UiRect{(u16)(x0 + 2), editY, (u16)(x1 - x0 - 3), 1},
-                  edit);
-    textX = (u16)(x0 + 3);
-    textEnd = (u16)(x1 - 2);
-  }
-
-  PaintModalEdit(node, canvas, t, textX, textEnd, editY, edit);
+  u16 editY = (u16)(y1 - 1);
+  Style editBg = t->Theme.Color
+                     ? TuiSt(t, t->Theme.FgStrong, t->Theme.SurfaceBg)
+                     : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_NONE);
+  UiCanvas_Fill(canvas, UiRect{x0, editY, data->Width, 1}, editBg);
+  Style promptMark = t->Theme.Color
+                         ? TuiSt(t, t->Theme.Accent, t->Theme.SurfaceBg, ATTR_BOLD)
+                         : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_BOLD);
+  UiCanvas_PutTextClipped(canvas, (u16)(x0 + 1), editY, SVL("\xe2\x80\xba "),
+                          promptMark, (u16)(xEnd - 1));
+  u16 textX = (u16)(x0 + 3);
+  u16 textEnd = (u16)(xEnd > 1 ? xEnd - 1 : xEnd);
+  PaintModalEdit(node, canvas, t, textX, textEnd, editY, editBg);
 }
 
 void ResetModalInput(Tui* t) {

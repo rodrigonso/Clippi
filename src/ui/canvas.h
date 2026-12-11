@@ -17,6 +17,8 @@ u16 UiCanvas_PutText(UiCanvas* canvas, i32 x, i32 y, StrView text,
 u16 UiCanvas_PutTextClipped(UiCanvas* canvas, i32 x, i32 y, StrView text,
                             Style style, i32 maxXExclusive);
 void UiCanvas_Fill(UiCanvas* canvas, UiRect rect, Style style);
+void UiCanvas_DrawHLine(UiCanvas* canvas, i32 x, i32 y, u16 width, Style style,
+                        u32 cp = 0x2500);
 void UiCanvas_DrawBorder(UiCanvas* canvas, UiRect rect, Style style);
 void UiCanvas_TransformStyles(UiCanvas* canvas, UiRect rect,
                               UiStyleTransform transform, void* user);

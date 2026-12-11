@@ -180,6 +180,7 @@ if(CLIPPI_BUILD_CLI)
     src/tui/session.cpp
     src/tui/status.cpp
     src/tui/stream_reveal.cpp
+    src/tui/theme.cpp
     src/tui/linemodel.cpp
     src/tui/toolview.cpp
     src/tui/tui.cpp
@@ -240,9 +241,6 @@ if(CLIPPI_BUILD_CLI)
     endif()
   else()
     target_sources(clippi_cli PRIVATE src/term/term_posix.cpp)
-    if(APPLE)
-      target_link_libraries(clippi_cli PUBLIC "-framework CoreFoundation")
-    endif()
   endif()
   add_executable(clippi src/app/main.cpp)
   clippi_target(clippi)

@@ -30,39 +30,93 @@ bool IsSlashCommand(StrView line) {
   return i < line.Length && line.Data[i] == '/';
 }
 
-u8 CommandMatchTier(const TuiCommandSpec& command, StrView query) {
-  bool exactName =
-      command.Name.Length == query.Length &&
-      StrView_ContainsInsensitiveAscii(command.Name, query);
-  bool exactAlias =
-      command.Alias.Length == query.Length &&
-      StrView_ContainsInsensitiveAscii(command.Alias, query);
-  if (exactName || exactAlias) return 0;
-  if (StrView_ContainsInsensitiveAscii(command.Name, query) ||
-      (command.Alias.Length &&
-       StrView_ContainsInsensitiveAscii(command.Alias, query)))
-    return 1;
-  if (command.Description.Length &&
-      StrView_ContainsInsensitiveAscii(command.Description, query))
-    return 2;
-  return 3;
+constexpr u8 kTextNoMatch = 4;
+constexpr u8 kCommandBusyOffset = 5;
+constexpr u8 kCommandNoMatch = 10;
+
+bool StartsWithInsensitiveAscii(StrView hay, StrView needle) {
+  if (needle.Length > hay.Length) return false;
+  for (u32 i = 0; i < needle.Length; i++) {
+    if (Ascii_ToLower(hay.Data[i]) != Ascii_ToLower(needle.Data[i])) return false;
+  }
+  return true;
 }
 
-bool CommandMatches(const TuiCommandSpec& command, StrView query) {
-  return CommandMatchTier(command, query) < 3;
+bool SubsequenceInsensitiveAscii(StrView hay, StrView needle) {
+  u32 j = 0;
+  for (u32 i = 0; i < hay.Length && j < needle.Length; i++) {
+    if (Ascii_ToLower(hay.Data[i]) == Ascii_ToLower(needle.Data[j])) j++;
+  }
+  return j == needle.Length;
+}
+
+u8 TextMatchTier(StrView hay, StrView query) {
+  if (query.Length == 0) return 0;
+  if (StrView_EqInsensitiveAscii(hay, query)) return 0;
+  if (StartsWithInsensitiveAscii(hay, query)) return 1;
+  if (StrView_ContainsInsensitiveAscii(hay, query)) return 2;
+  if (query.Length >= 2 && SubsequenceInsensitiveAscii(hay, query)) return 3;
+  return kTextNoMatch;
+}
+
+const TuiCommandSpec* FindCommand(const Tui* t, StrView name) {
+  for (u32 i = 0; i < t->CommandCount; i++) {
+    const TuiCommandSpec& candidate = t->Commands[i];
+    if (StrView_Eq(candidate.Name, name) ||
+        (candidate.Alias.Length && StrView_Eq(candidate.Alias, name)))
+      return &candidate;
+  }
+  return nullptr;
+}
+
+bool CommandAllowedNow(const Tui* t, const TuiCommandSpec& command) {
+  return !t->AgentRunning ||
+         command.Concurrency != TuiCommandConcurrency::IdleOnly;
+}
+
+u8 CommandNameTier(StrView name, StrView query) {
+  u8 tier = TextMatchTier(name, query);
+  StrView skillPrefix = SVL("skill:");
+  if (name.Length > skillPrefix.Length &&
+      StartsWithInsensitiveAscii(name, skillPrefix)) {
+    u8 shortTier = TextMatchTier(
+        StrView{name.Data + skillPrefix.Length, name.Length - skillPrefix.Length},
+        query);
+    if (shortTier < tier) tier = shortTier;
+  }
+  return tier;
+}
+
+bool IsAliasMatch(const TuiCommandSpec& command, StrView query) {
+  return query.Length && command.Alias.Length &&
+         CommandNameTier(command.Name, query) == kTextNoMatch &&
+         TextMatchTier(command.Alias, query) < kTextNoMatch;
+}
+
+u8 CommandMatchTier(const Tui* t, const TuiCommandSpec& command, StrView query) {
+  u8 best = CommandNameTier(command.Name, query);
+  if (command.Alias.Length) {
+    u8 aliasTier = TextMatchTier(command.Alias, query);
+    if (aliasTier < best) best = aliasTier;
+  }
+  if (best == kTextNoMatch &&
+      (!command.Description.Length ||
+       !StrView_ContainsInsensitiveAscii(command.Description, query)))
+    return kCommandNoMatch;
+  return CommandAllowedNow(t, command) ? best : (u8)(best + kCommandBusyOffset);
 }
 
 u32 CommandMatchCount(const Tui* t, StrView query) {
   u32 count = 0;
   for (u32 i = 0; i < t->CommandCount; i++)
-    if (CommandMatches(t->Commands[i], query)) count++;
+    if (CommandMatchTier(t, t->Commands[i], query) < kCommandNoMatch) count++;
   return count;
 }
 
 const TuiCommandSpec* CommandMatchAt(const Tui* t, StrView query, u32 matchIndex) {
-  for (u8 tier = 0; tier < 3; tier++) {
+  for (u8 tier = 0; tier < kCommandNoMatch; tier++) {
     for (u32 i = 0; i < t->CommandCount; i++) {
-      if (CommandMatchTier(t->Commands[i], query) != tier) continue;
+      if (CommandMatchTier(t, t->Commands[i], query) != tier) continue;
       if (matchIndex == 0) return &t->Commands[i];
       matchIndex--;
     }
@@ -70,26 +124,79 @@ const TuiCommandSpec* CommandMatchAt(const Tui* t, StrView query, u32 matchIndex
   return nullptr;
 }
 
-bool CommandPaletteQuery(const Tui* t, StrView* out) {
+u32 SubcommandMatchCount(const TuiCommandSpec* command, StrView query) {
+  if (!command || !command->SubcommandCount) return 0;
+  u32 count = 0;
+  for (u32 i = 0; i < command->SubcommandCount; i++)
+    if (TextMatchTier(command->Subcommands[i].Name, query) < kTextNoMatch)
+      count++;
+  return count;
+}
+
+const TuiSubcommandSpec* SubcommandMatchAt(const TuiCommandSpec* command,
+                                           StrView query, u32 matchIndex) {
+  if (!command || !command->SubcommandCount) return nullptr;
+  for (u8 tier = 0; tier < kTextNoMatch; tier++) {
+    for (u32 i = 0; i < command->SubcommandCount; i++) {
+      if (TextMatchTier(command->Subcommands[i].Name, query) != tier) continue;
+      if (matchIndex == 0) return &command->Subcommands[i];
+      matchIndex--;
+    }
+  }
+  return nullptr;
+}
+
+struct PaletteQuery {
+  bool IsSubcommand;
+  const TuiCommandSpec* Command;
+  StrView Query;
+};
+
+bool ResolvePaletteQuery(const Tui* t, PaletteQuery* out) {
   if (!t->Commands || t->CommandCount == 0 || t->CommandPaletteDismissed ||
       t->ModalResult == TuiModalResult::Pending)
     return false;
 
   StrView text = LineEdit_Text(&t->Edit);
-  if (LineEdit_Cursor(&t->Edit) != text.Length) return false;
+  u32 cursor = LineEdit_Cursor(&t->Edit);
   u32 first = 0;
   while (first < text.Length && Ascii_IsSpace(text.Data[first])) first++;
   if (first >= text.Length || text.Data[first] != '/') return false;
-  for (u32 i = first + 1; i < text.Length; i++)
-    if (Ascii_IsSpace(text.Data[i])) return false;
-  *out = StrView{text.Data + first + 1, text.Length - first - 1};
+
+  u32 cmdEnd = first + 1;
+  while (cmdEnd < text.Length && !Ascii_IsSpace(text.Data[cmdEnd])) cmdEnd++;
+
+  if (cmdEnd == text.Length) {
+    if (cursor <= first) return false;
+    *out = PaletteQuery{false, nullptr,
+                        StrView{text.Data + first + 1, cmdEnd - first - 1}};
+    return true;
+  }
+
+  StrView cmdName{text.Data + first + 1, cmdEnd - first - 1};
+  const TuiCommandSpec* cmd = FindCommand(t, cmdName);
+  if (!cmd || cmd->SubcommandCount == 0) return false;
+
+  u32 argStart = cmdEnd;
+  while (argStart < text.Length && Ascii_IsSpace(text.Data[argStart])) argStart++;
+  u32 argEnd = argStart;
+  while (argEnd < text.Length && !Ascii_IsSpace(text.Data[argEnd])) argEnd++;
+  if (argEnd != text.Length || cursor < argStart) return false;
+
+  *out = PaletteQuery{true, cmd, StrView{text.Data + argStart, argEnd - argStart}};
   return true;
+}
+
+u32 PaletteMatchCount(const Tui* t, const PaletteQuery& pq) {
+  return pq.IsSubcommand ? SubcommandMatchCount(pq.Command, pq.Query)
+                         : CommandMatchCount(t, pq.Query);
 }
 
 void ResetCommandPalette(Tui* t) {
   t->CommandPaletteSelected = 0;
   t->CommandPaletteFirst = 0;
   t->CommandPaletteDismissed = false;
+  t->CommandPaletteNavigated = false;
 }
 
 void Wake(Tui* t) {
@@ -460,20 +567,48 @@ void ResetRunStats(Tui* t, u64 startMs) {
   t->RunStartMs = startMs;
   t->RunResponses = 0;
   t->RunStats = {};
+  t->RunOutcomeReported = false;
+}
+
+bool AddAssistantStopNotice(LineModel* model, StopReason stop,
+                            StrView errorMessage, bool suppressAborted) {
+  if (stop == StopReason::Error) {
+    LineModel_AddNotice(
+        model, EntryKind::Error,
+        errorMessage.Length ? errorMessage : SVL("Provider request failed."));
+    return true;
+  }
+  if (stop == StopReason::Aborted) {
+    if (!suppressAborted)
+      LineModel_AddNotice(model, EntryKind::Info, SVL("Interrupted by user."));
+    return true;
+  }
+  if (stop == StopReason::Length) {
+    LineModel_AddNotice(
+        model, EntryKind::Error,
+        SVL("assistant response hit the output token limit before completing"));
+    return true;
+  }
+  return false;
 }
 
 void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
   switch (ev.Kind) {
+    case TuiDisplayEventKind::ThinkingText:
+      if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
+      if (!t->ThinkingSinceMs) t->ThinkingSinceMs = MonotonicMillis();
+      LineModel_AppendThinking(&t->Model, DisplayPayload(ev));
+      break;
     case TuiDisplayEventKind::MessageEnd:
       if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
       t->Use = ev.Use;
       t->RunResponses++;
       t->RunStats.InputTokens += ev.Use.Input;
+      t->RunStats.CacheReadTokens += ev.Use.CacheRead;
       t->RunStats.OutputTokens += ev.Use.Output;
-      if (ev.Stop == StopReason::Error)
-        LineModel_AddNotice(&t->Model, EntryKind::Error, DisplayPayload(ev));
-      else if (ev.Stop == StopReason::Aborted)
-        LineModel_AddNotice(&t->Model, EntryKind::Info, SVL("Interrupted by user."));
+      if (AddAssistantStopNotice(&t->Model, ev.Stop, DisplayPayload(ev),
+                                 t->RunCancelledForCommand))
+        t->RunOutcomeReported = true;
       if (t->AgentRunning && t->State == TuiState::Streaming) t->State = TuiState::Thinking;
       break;
     case TuiDisplayEventKind::ToolStart:
@@ -522,8 +657,17 @@ void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
         ResetRunStats(t, ev.Timestamp);
       } else {
         LineModel_SettleTools(&t->Model);
+        if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
+        if (!t->RunOutcomeReported) {
+          StrView message = DisplayPayload(ev);
+          if (ev.Stop == StopReason::Error && !message.Length)
+            message = SVL("Run failed.");
+          if (!AddAssistantStopNotice(&t->Model, ev.Stop, message,
+                                      t->RunCancelledForCommand) &&
+              message.Length)
+            LineModel_AddNotice(&t->Model, EntryKind::Info, message);
+        }
         if (t->RunResponses) {
-          if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
           TurnStats stats = t->RunStats;
           stats.DurationMs = t->RunStartMs && ev.Timestamp > t->RunStartMs
                                  ? ev.Timestamp - t->RunStartMs
@@ -531,6 +675,7 @@ void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
           LineModel_AddFooter(&t->Model, stats);
         }
         ResetRunStats(t, 0);
+        t->RunCancelledForCommand = false;
       }
       t->State = t->AgentRunning ? TuiState::Thinking : TuiState::Idle;
       SetTransientText(&t->StateTool, {});
@@ -589,85 +734,336 @@ bool PumpDisplay(Tui* t, u64 nowMs) {
 
 struct CommandPaletteComponentData {
   Tui* Controller;
-  StrView Query;
+  PaletteQuery Query;
   u32 MatchCount;
-  u16 TopBorderY;
   u16 Height;
   u16 Cols;
 };
+
+constexpr u32 kCommandPaletteMaxRows = 8;
+
+void MarkMatchMask(StrView text, StrView query, bool* mask, u32 cap) {
+  if (!query.Length || !text.Length) return;
+  u32 len = text.Length < cap ? text.Length : cap;
+  if (query.Length <= len) {
+    u32 bestStart = len;
+    if (StartsWithInsensitiveAscii(text, query)) {
+      bestStart = 0;
+    } else if (text.Length > 6 && StartsWithInsensitiveAscii(text, SVL("skill:")) &&
+               StartsWithInsensitiveAscii(StrView{text.Data + 6, text.Length - 6}, query)) {
+      bestStart = 6;
+    } else {
+      for (u32 i = 0; i + query.Length <= len; i++) {
+        if (StartsWithInsensitiveAscii(StrView{text.Data + i, len - i}, query)) {
+          bestStart = i;
+          break;
+        }
+      }
+    }
+    if (bestStart < len) {
+      for (u32 k = 0; k < query.Length && bestStart + k < len; k++)
+        mask[bestStart + k] = true;
+      return;
+    }
+  }
+  if (query.Length >= 2) {
+    u32 j = 0;
+    for (u32 i = 0; i < len && j < query.Length; i++) {
+      if (Ascii_ToLower(text.Data[i]) == Ascii_ToLower(query.Data[j])) {
+        mask[i] = true;
+        j++;
+      }
+    }
+    if (j != query.Length) Memory_Zero(mask, len);
+  }
+}
+
+void ClampListViewport(u32 count, u32 visible, u32* selected, u32* first) {
+  if (count == 0) {
+    *selected = 0;
+    *first = 0;
+    return;
+  }
+  if (*selected >= count) *selected = 0;
+  if (*selected < *first) *first = *selected;
+  if (visible && *selected >= *first + visible) *first = *selected - visible + 1;
+  u32 maxFirst = count > visible ? count - visible : 0;
+  if (*first > maxFirst) *first = maxFirst;
+}
+
+u16 PaintPanelHeaderHint(UiCanvas* canvas, u16 x0, u16 y, u16 width,
+                         u16 minGap, StrView hint, Style style) {
+  u16 xEnd = (u16)(x0 + width);
+  u16 headerMaxX = (u16)(xEnd > 1 ? xEnd - 1 : xEnd);
+  u32 hintW = TextWidth(hint);
+  if (width > hintW + minGap) {
+    u16 hintX = (u16)(xEnd - hintW - 1);
+    UiCanvas_PutTextClipped(canvas, hintX, y, hint, style, xEnd);
+    headerMaxX = (u16)(hintX > 2 ? hintX - 2 : hintX);
+  }
+  return headerMaxX;
+}
+
+u16 PutRightBadge(UiCanvas* canvas, u16 y, u16 minLeftX, u16 rightX,
+                  StrView badge, Style style) {
+  if (!badge.Length) return rightX;
+  u32 badgeW = TextWidth(badge);
+  if ((u32)minLeftX + badgeW + 2 > rightX) return rightX;
+  u16 badgeX = (u16)(rightX - badgeW);
+  UiCanvas_PutTextClipped(canvas, badgeX, y, badge, style, rightX);
+  return (u16)(badgeX - 2);
+}
+
+u16 PutHighlightedText(UiCanvas* canvas, u16 x, u16 y, StrView text, StrView query,
+                       Style normalSt, Style matchSt, u16 limitX) {
+  if (!query.Length || !text.Length || x >= limitX)
+    return UiCanvas_PutTextClipped(canvas, x, y, text, normalSt, limitX);
+  bool mask[128] = {};
+  MarkMatchMask(text, query, mask, 128);
+  auto cpHighlighted = [&](u32 pos, u32 next) {
+    for (u32 b = pos; b < next && b < 128; b++)
+      if (mask[b]) return true;
+    return false;
+  };
+  u32 i = 0;
+  while (i < text.Length && x < limitX) {
+    u32 next = i;
+    Utf8Decode(text, &next);
+    bool hl = cpHighlighted(i, next);
+    u32 start = i;
+    i = next;
+    while (i < text.Length) {
+      u32 after = i;
+      Utf8Decode(text, &after);
+      if (cpHighlighted(i, after) != hl) break;
+      i = after;
+    }
+    x = UiCanvas_PutTextClipped(canvas, x, y, StrView{text.Data + start, i - start},
+                                hl ? matchSt : normalSt, limitX);
+  }
+  return x;
+}
+
+static StrView ConcurrencyBadge(TuiCommandConcurrency concurrency) {
+  if (concurrency == TuiCommandConcurrency::IdleOnly) return SVL("busy");
+  if (concurrency == TuiCommandConcurrency::QueueAfterTurn) return SVL("queued");
+  if (concurrency == TuiCommandConcurrency::CancelThenRun) return SVL("cancels");
+  return {};
+}
+
+static bool CommandNeedsArgumentsNow(const Tui* t,
+                                     const TuiCommandSpec* command) {
+  return command &&
+         (command->RequiresArguments ||
+          (t->AgentRunning && command->RequiresArgumentsWhileBusy));
+}
+
+StrView CommandBadge(const Tui* t, const TuiCommandSpec& command) {
+  if (t->AgentRunning) {
+    StrView badge = ConcurrencyBadge(command.Concurrency);
+    if (badge.Length) return badge;
+  }
+  if (command.Source == TuiCommandSource::Skill) return SVL("skill");
+  if (command.Source == TuiCommandSource::Template) return SVL("template");
+  return command.ArgumentHint;
+}
 
 void PaintCommandPaletteNode(UiContext*, const UiNode* node,
                              UiCanvas* canvas) {
   CommandPaletteComponentData* data =
       (CommandPaletteComponentData*)node->User;
   Tui* t = data->Controller;
-  if (data->Height < 4 || data->TopBorderY < data->Height) return;
-  u16 y0 = (u16)(data->TopBorderY - data->Height);
-  u16 y1 = (u16)(data->TopBorderY - 1);
-  u16 panelW = data->Cols > 76 ? 72 : (u16)(data->Cols - 2);
-  u16 x0 = 1;
-  u16 x1 = (u16)(x0 + panelW - 1);
-  Style panel = TuiSt(t, 252, ATTR_NONE);
-  UiRect panelRect{x0, y0, (u16)(x1 - x0 + 1),
-                   (u16)(y1 - y0 + 1)};
-  UiCanvas_Fill(canvas, panelRect, panel);
-  UiCanvas_DrawBorder(canvas, panelRect, panel);
+  if (data->Height < 3) return;
+  u16 xEnd = data->Cols;
 
-  Style title = panel;
-  title.Attr |= ATTR_BOLD;
-  UiCanvas_PutTextClipped(canvas, (u16)(x0 + 2), (u16)(y0 + 1),
-                          SVL("Commands"), title, x1);
+  Style base = TuiFg(t, t->Theme.Fg);
+  Style rule = TuiFg(t, t->Theme.Rule);
+  Style strong = TuiFg(t, t->Theme.FgStrong, ATTR_BOLD);
+  Style muted = TuiFg(t, t->Theme.Muted);
+  Style faint = TuiFg(t, t->Theme.Faint);
 
-  u32 visible = data->Height - 3;
+  UiCanvas_Fill(canvas, UiRect{0, 0, data->Cols, data->Height}, base);
+  UiCanvas_DrawHLine(canvas, 0, 0, data->Cols, rule);
+
+  u32 visible = data->Height - 2;
+  ClampListViewport(data->MatchCount, visible, &t->CommandPaletteSelected,
+                    &t->CommandPaletteFirst);
+
+  bool selectedNeedsArgs = false;
+  if (!data->Query.IsSubcommand && data->MatchCount > 0) {
+    const TuiCommandSpec* sel =
+        CommandMatchAt(t, data->Query.Query, t->CommandPaletteSelected);
+    selectedNeedsArgs = CommandNeedsArgumentsNow(t, sel);
+  }
+
+  StrView hint =
+      selectedNeedsArgs
+          ? SVL("\xe2\x86\x91\xe2\x86\x93 move \xc2\xb7 \xe2\x86\xb5 complete \xc2\xb7 esc")
+          : SVL("\xe2\x86\x91\xe2\x86\x93 move \xc2\xb7 tab complete \xc2\xb7 \xe2\x86\xb5 run \xc2\xb7 esc");
+  u16 headerMaxX =
+      PaintPanelHeaderHint(canvas, 0, 1, data->Cols, 18, hint, faint);
+
+  u16 hx = 1;
+  if (data->Query.IsSubcommand && data->Query.Command) {
+    hx = UiCanvas_PutTextClipped(canvas, hx, 1, SVL("/"), strong, headerMaxX);
+    hx = UiCanvas_PutTextClipped(canvas, hx, 1, data->Query.Command->Name, strong,
+                                 headerMaxX);
+  } else {
+    hx = UiCanvas_PutTextClipped(canvas, hx, 1, SVL("Commands"), strong,
+                                 headerMaxX);
+  }
+  if (data->MatchCount > 0 && hx + 4 < headerMaxX) {
+    char countBuf[32];
+    u32 countLen = 0;
+    Put(countBuf, sizeof(countBuf), &countLen, "  ");
+    PutNum(countBuf, sizeof(countBuf), &countLen, t->CommandPaletteSelected + 1);
+    Put(countBuf, sizeof(countBuf), &countLen, "/");
+    PutNum(countBuf, sizeof(countBuf), &countLen, data->MatchCount);
+    UiCanvas_PutTextClipped(canvas, hx, 1, StrView{countBuf, countLen},
+                            faint, headerMaxX);
+  }
+
   if (data->MatchCount == 0) {
-    t->CommandPaletteSelected = 0;
-    t->CommandPaletteFirst = 0;
-    Style empty = panel;
-    empty.Attr |= ATTR_DIM;
-    UiCanvas_PutTextClipped(canvas, (u16)(x0 + 2), (u16)(y0 + 2),
-                            SVL("No matching commands"), empty, x1);
+    UiCanvas_PutTextClipped(
+        canvas, 3, 2,
+        data->Query.IsSubcommand ? SVL("No matching arguments")
+                                 : SVL("No matching commands"),
+        muted, (u16)(xEnd > 1 ? xEnd - 1 : xEnd));
     return;
   }
 
-  if (t->CommandPaletteSelected >= data->MatchCount)
-    t->CommandPaletteSelected = 0;
-  if (t->CommandPaletteSelected < t->CommandPaletteFirst)
-    t->CommandPaletteFirst = t->CommandPaletteSelected;
-  if (t->CommandPaletteSelected >= t->CommandPaletteFirst + visible)
-    t->CommandPaletteFirst = t->CommandPaletteSelected - visible + 1;
-  u32 maxFirst =
-      data->MatchCount > visible ? data->MatchCount - visible : 0;
-  if (t->CommandPaletteFirst > maxFirst) t->CommandPaletteFirst = maxFirst;
+  bool hasScroll = data->MatchCount > visible && data->Cols > 10;
+  u16 rowLimitX = hasScroll ? (u16)(xEnd - 2) : (u16)(xEnd > 1 ? xEnd - 1 : xEnd);
+
+  u32 nameColW = 14;
+  u32 maxNameW = data->Cols / 2;
+  if (maxNameW > 28) maxNameW = 28;
+  if (maxNameW < 10) maxNameW = 10;
+  if (!data->Query.IsSubcommand) {
+    for (u32 row = 0; row < visible; row++) {
+      const TuiCommandSpec* cmd =
+          CommandMatchAt(t, data->Query.Query, t->CommandPaletteFirst + row);
+      if (!cmd) break;
+      u32 w = 1 + TextWidth(cmd->Name);
+      if (IsAliasMatch(*cmd, data->Query.Query))
+        w += 4 + TextWidth(cmd->Alias);
+      if (w > nameColW) nameColW = w;
+    }
+    if (nameColW > maxNameW) nameColW = maxNameW;
+  }
+
+  ScrollbarGeometry scrollGeom =
+      hasScroll ? CalcScrollbarGeometry(data->MatchCount, (u16)visible,
+                                        t->CommandPaletteFirst)
+                : ScrollbarGeometry{};
+  Style thumbSt = TuiFg(t, t->Theme.ScrollThumb);
+  Style trackSt = TuiFg(t, t->Theme.Rule);
 
   for (u32 row = 0; row < visible; row++) {
     u32 matchIndex = t->CommandPaletteFirst + row;
-    const TuiCommandSpec* command =
-        CommandMatchAt(t, data->Query, matchIndex);
-    if (!command) break;
-    u16 y = (u16)(y0 + 2 + row);
+    if (matchIndex >= data->MatchCount) break;
+    u16 y = (u16)(2 + row);
     bool selected = matchIndex == t->CommandPaletteSelected;
-    Style option = panel;
-    if (selected) {
-      option.Attr |= ATTR_REVERSE;
-      UiCanvas_Fill(canvas,
-                    UiRect{(u16)(x0 + 1), y, (u16)(x1 - x0 - 1), 1},
-                    option);
-    }
+    u8 selAttr = selected && !t->Theme.Color ? ATTR_REVERSE : ATTR_NONE;
+    Style bgFill = selected
+                       ? TuiSt(t, t->Theme.FgStrong, t->Theme.SelectBg, selAttr)
+                       : base;
+    if (selected) UiCanvas_Fill(canvas, UiRect{0, y, data->Cols, 1}, bgFill);
+
+    const TuiCommandSpec* command =
+        data->Query.IsSubcommand
+            ? nullptr
+            : CommandMatchAt(t, data->Query.Query, matchIndex);
+    const TuiSubcommandSpec* sub =
+        data->Query.IsSubcommand
+            ? SubcommandMatchAt(data->Query.Command, data->Query.Query,
+                                matchIndex)
+            : nullptr;
+    if (data->Query.IsSubcommand ? !sub : !command) break;
+
+    bool allowed =
+        data->Query.IsSubcommand
+            ? (!t->AgentRunning ||
+               sub->Concurrency != TuiCommandConcurrency::IdleOnly)
+            : CommandAllowedNow(t, *command);
+    u8 matchAttr = (u8)(ATTR_BOLD | (t->Theme.Color ? ATTR_NONE : ATTR_UNDERLINE));
+    Style markSt = selected
+                       ? TuiSt(t, allowed ? t->Theme.Accent : t->Theme.Muted,
+                               t->Theme.SelectBg, (u8)(ATTR_BOLD | selAttr))
+                       : muted;
+    Style nameSt =
+        selected
+            ? TuiSt(t, allowed ? t->Theme.FgStrong : t->Theme.Muted,
+                    t->Theme.SelectBg, (u8)((allowed ? ATTR_BOLD : ATTR_NONE) | selAttr))
+            : TuiFg(t, allowed ? t->Theme.FgStrong : t->Theme.Faint);
+    Style matchSt =
+        selected
+            ? TuiSt(t, allowed ? t->Theme.Accent : t->Theme.FgSoft,
+                    t->Theme.SelectBg, (u8)(matchAttr | selAttr))
+            : TuiFg(t, allowed ? t->Theme.Accent : t->Theme.Muted, matchAttr);
+
     u16 x = UiCanvas_PutTextClipped(
-        canvas, (u16)(x0 + 2), y,
-        selected ? SVL("\xe2\x80\xba ") : SVL("  "), option, x1);
-    Style name = option;
-    name.Attr |= ATTR_BOLD;
-    x = UiCanvas_PutTextClipped(canvas, x, y, SVL("/"), name, x1);
-    x = UiCanvas_PutTextClipped(canvas, x, y, command->Name, name, x1);
-    u16 descriptionX = (u16)(x0 + 18);
-    if (descriptionX < x + 2) descriptionX = (u16)(x + 2);
-    Style description = option;
-    description.Attr |= ATTR_DIM;
-    UiCanvas_PutTextClipped(canvas, descriptionX, y,
-                            command->Description, description, x1);
+        canvas, 1, y, selected ? SVL("\xe2\x80\xba ") : SVL("  "), markSt, rowLimitX);
+    if (data->Query.IsSubcommand) {
+      Style badgeSt = selected
+                          ? TuiSt(t, t->Theme.Muted, t->Theme.SelectBg, selAttr)
+                          : faint;
+      StrView badge =
+          t->AgentRunning ? ConcurrencyBadge(sub->Concurrency) : StrView{};
+      u16 subLimitX = PutRightBadge(canvas, y, (u16)(x + TextWidth(sub->Name)),
+                                    rowLimitX, badge, badgeSt);
+      PutHighlightedText(canvas, x, y, sub->Name, data->Query.Query, nameSt,
+                         matchSt, subLimitX);
+    } else {
+      Style descSt = selected
+                         ? TuiSt(t, allowed ? t->Theme.FgSoft : t->Theme.Muted,
+                                 t->Theme.SelectBg, selAttr)
+                         : (allowed ? muted : faint);
+      Style badgeSt = selected
+                          ? TuiSt(t, t->Theme.Muted, t->Theme.SelectBg, selAttr)
+                          : faint;
+
+      x = UiCanvas_PutTextClipped(canvas, x, y, SVL("/"), nameSt, rowLimitX);
+      bool matchedByName =
+          data->Query.Query.Length &&
+          CommandNameTier(command->Name, data->Query.Query) < kTextNoMatch;
+      bool matchedByAlias = IsAliasMatch(*command, data->Query.Query);
+      x = PutHighlightedText(canvas, x, y, command->Name,
+                             matchedByName ? data->Query.Query : StrView{},
+                             nameSt, matchSt, rowLimitX);
+      if (matchedByAlias && x + 4 < rowLimitX) {
+        x = UiCanvas_PutTextClipped(canvas, x, y, SVL(" (/"), descSt, rowLimitX);
+        x = PutHighlightedText(canvas, x, y, command->Alias, data->Query.Query,
+                               descSt, matchSt, rowLimitX);
+        x = UiCanvas_PutTextClipped(canvas, x, y, SVL(")"), descSt, rowLimitX);
+      }
+
+      u16 descX = (u16)(3 + nameColW + 2);
+      if (descX < x + 2) descX = (u16)(x + 2);
+      StrView badge = CommandBadge(t, *command);
+      u16 descLimitX = PutRightBadge(canvas, y, (u16)(descX + 13), rowLimitX,
+                                     badge, badgeSt);
+      if (descX < descLimitX && command->Description.Length) {
+        bool matchedByDesc = data->Query.Query.Length && !matchedByName && !matchedByAlias;
+        PutHighlightedText(canvas, descX, y, command->Description,
+                           matchedByDesc ? data->Query.Query : StrView{},
+                           descSt, matchSt, descLimitX);
+      }
+    }
+
+    if (hasScroll) {
+      bool onThumb =
+          row >= scrollGeom.ThumbTop && row < (u32)scrollGeom.ThumbTop + scrollGeom.ThumbH;
+      Style st = onThumb ? thumbSt : trackSt;
+      if (selected && t->Theme.Color) st.Bg = t->Theme.SelectBg;
+      UiCanvas_PutTextClipped(canvas, (u16)(xEnd - 1), y,
+                              onThumb ? SVL("\xe2\x94\x83") : SVL("\xe2\x94\x82"),
+                              st, xEnd);
+    }
   }
 }
+
+bool EventCommandPaletteNode(UiContext*, UiNode* node, const UiEvent& event);
 
 struct TranscriptLayout {
   u16 Cols;
@@ -790,12 +1186,27 @@ u8 MascotFrameAt(u32 phaseMs, u32* untilChangeMs) {
 }
 
 void PaintEmptyState(const Tui* t, UiCanvas* canvas, u16 top, u16 rows, u16 cols, u8 frame) {
-  StrView title = SVL("Clippi");
-  StrView hint = SVL("Ask anything, or type / for commands");
-  u16 height = (u16)(kMascotRows + 3);
-  if (rows < height || cols < hint.Length + 2) return;
+  StrView name = SVL("Clippi");
+  StrView hints = SVL("/model \xc2\xb7 /theme \xc2\xb7 /sessions \xc2\xb7 /dream \xc2\xb7 shift+tab permissions");
+  char subBuf[160] = {};
+  u32 subLen = 0;
+  if (t->ModelName.Length) {
+    PutView(subBuf, sizeof(subBuf), &subLen, t->ModelName);
+    if (t->Profile.Effort != ModelEffort::None) {
+      Put(subBuf, sizeof(subBuf), &subLen, " \xc2\xb7 effort: ");
+      PutView(subBuf, sizeof(subBuf), &subLen, ModelEffort_Name(t->Profile.Effort));
+    }
+  }
+  StrView sub{subBuf, subLen};
+
+  bool showHints = cols >= TextWidth(hints) + 2;
+  u16 textRows = (u16)(1 + (sub.Length ? 1 : 0) + (showHints ? 2 : 0));
+  u16 height = (u16)(kMascotRows + 1 + textRows);
+  if (rows < height || cols < kMascotCols + 2) return;
+
   u16 y = (u16)(top + (rows - height) / 2);
   u16 x = (u16)((cols - kMascotCols) / 2);
+  Style mascotStyle = TuiFg(t, t->Theme.FgSoft);
   const u16* pixels = kMascotFrames[frame];
   for (u16 r = 0; r < kMascotRows; r++) {
     u16 upper = pixels[2 * r];
@@ -806,14 +1217,36 @@ void PaintEmptyState(const Tui* t, UiCanvas* canvas, u16 top, u16 rows, u16 cols
       bool b = (lower & bit) != 0;
       if (!a && !b) continue;
       UiCanvas_PutChar(canvas, x + c, y + r, a && b ? 0x2588u : a ? 0x2580u : 0x2584u,
-                       StyleDefault());
+                       mascotStyle);
     }
   }
   y = (u16)(y + kMascotRows + 1);
-  UiCanvas_PutText(canvas, (cols - (u16)title.Length) / 2, y, title,
-                   StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_BOLD));
-  UiCanvas_PutText(canvas, (cols - (u16)hint.Length) / 2, y + 1, hint,
-                   TuiSt(t, 244, ATTR_NONE));
+
+  u32 titleCells = name.Length + (t->Version.Length ? 2 + t->Version.Length : 0);
+  if (cols > titleCells) {
+    u16 tx = (u16)((cols - titleCells) / 2);
+    tx = UiCanvas_PutTextClipped(canvas, tx, y, name,
+                                 TuiFg(t, t->Theme.FgStrong, ATTR_BOLD), cols);
+    if (t->Version.Length) {
+      tx = UiCanvas_PutTextClipped(canvas, tx, y, SVL(" v"),
+                                   TuiFg(t, t->Theme.Muted), cols);
+      UiCanvas_PutTextClipped(canvas, tx, y, t->Version,
+                              TuiFg(t, t->Theme.Muted), cols);
+    }
+  }
+  y++;
+  if (sub.Length) {
+    u32 subCells = TextWidth(sub);
+    u16 sx = cols > subCells ? (u16)((cols - subCells) / 2) : 0;
+    UiCanvas_PutTextClipped(canvas, sx, y, sub, TuiFg(t, t->Theme.Muted), cols);
+    y++;
+  }
+  if (showHints) {
+    y++;
+    u32 hintCells = TextWidth(hints);
+    u16 hx = (u16)((cols - hintCells) / 2);
+    UiCanvas_PutTextClipped(canvas, hx, y, hints, TuiFg(t, t->Theme.Faint), cols);
+  }
 }
 
 bool EventTranscriptNode(UiContext* ui, UiNode* node, const UiEvent& event);
@@ -830,8 +1263,8 @@ void CancelTranscriptCapture(void* persistent) {
 
 Style SelectionTransform(Style style, void* user) {
   Tui* t = (Tui*)user;
-  if (t->Color)
-    style.Bg = SELECTION_BG;
+  if (t->Theme.Color)
+    style.Bg = t->Theme.SelectBg;
   else if (style.Attr & ATTR_UNDERLINE)
     style.Attr |= ATTR_REVERSE;
   else
@@ -840,8 +1273,8 @@ Style SelectionTransform(Style style, void* user) {
 }
 
 Style TranscriptHoverStyle(const Tui* t, Style style) {
-  if (t->Color)
-    style.Bg = 235;
+  if (t->Theme.Color)
+    style.Bg = t->Theme.HoverBg;
   else
     style.Attr |= ATTR_DIM;
   return style;
@@ -899,12 +1332,10 @@ void PaintTranscriptNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
   t->LastScrollbarThumbTop = geometry.ThumbTop;
   t->LastScrollbarThumbH = geometry.ThumbH;
   u16 x = (u16)(t->Scr.Cols - 1);
-  Style track =
-      t->Color ? StyleMake(238, COL_DEFAULT, ATTR_NONE)
-               : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_DIM);
-  Style thumb =
-      t->Color ? StyleMake(250, COL_DEFAULT, ATTR_NONE)
-               : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_BOLD);
+  Style track = t->Theme.Color ? TuiFg(t, t->Theme.Rule)
+                               : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_DIM);
+  Style thumb = t->Theme.Color ? TuiFg(t, t->Theme.ScrollThumb)
+                               : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_BOLD);
   for (u16 y = 0; y < data->Height; y++)
     UiCanvas_PutChar(canvas, x, y, 0x2595, track);
   for (u16 y = 0; y < geometry.ThumbH; y++)
@@ -930,8 +1361,11 @@ void UpdateThinkingRow(Tui* t, u64 nowMs) {
   ViewportAnchor anchor = CaptureViewportAnchor(t);
   bool changed = false;
   if (!due) {
+    u64 elapsed = t->ThinkingSinceMs && nowMs > t->ThinkingSinceMs
+                      ? nowMs - t->ThinkingSinceMs
+                      : 0;
     t->ThinkingSinceMs = 0;
-    changed = LineModel_EndThinking(&t->Model);
+    changed = LineModel_EndThinking(&t->Model, elapsed);
   } else {
     if (!t->ThinkingSinceMs || nowMs < t->ThinkingSinceMs) t->ThinkingSinceMs = nowMs;
     if (nowMs - t->ThinkingSinceMs >= kThinkingDelayMs)
@@ -940,6 +1374,24 @@ void UpdateThinkingRow(Tui* t, u64 nowMs) {
   if (!changed) return;
   LineModel_Layout(&t->Model);
   RestoreViewportAnchor(t, anchor);
+}
+
+struct ComposerChromeData {
+  Tui* Controller;
+  u16 TopY;
+  u16 InputY;
+  u16 BottomY;
+  u16 Cols;
+};
+
+void PaintComposerChromeNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
+  ComposerChromeData* data = (ComposerChromeData*)node->User;
+  Tui* t = data->Controller;
+  Style rule = TuiFg(t, t->Theme.Rule);
+  UiCanvas_DrawHLine(canvas, 0, data->TopY, data->Cols, rule);
+  UiCanvas_DrawHLine(canvas, 0, data->BottomY, data->Cols, rule);
+  UiCanvas_PutTextClipped(canvas, 1, data->InputY, SVL("\xe2\x80\xba"),
+                          TuiFg(t, t->Theme.FgStrong, ATTR_BOLD), data->Cols);
 }
 
 void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
@@ -964,7 +1416,6 @@ void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
     if (t->YoloWarningVisibleMs >= 4000) {
       TuiSubmission acknowledged = {};
       acknowledged.Kind = TuiSubmissionKind::PermissionAcknowledged;
-      acknowledged.Permission = TuiPermissionMode::Yolo;
       if (QPush(t, acknowledged)) {
         t->YoloAcknowledged = true;
         t->YoloWarningActive = false;
@@ -1015,7 +1466,7 @@ void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
   if (inputH < 1) inputH = 1;
 
   u16 statusY = (u16)(rows - 1);
-  u16 maxInput = (u16)(rows - 5);
+  u16 maxInput = (u16)(rows - 4);
   if (inputH > maxInput) inputH = maxInput;
   if (inputH < 1) inputH = 1;
   u16 bottomBorderY = (u16)(statusY - 1);
@@ -1024,23 +1475,27 @@ void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
 
   u16 modalH = ModalPanelHeight(t, rows);
 
-  StrView commandQuery = {};
-  bool commandPalette = CommandPaletteQuery(t, &commandQuery);
-  u32 commandMatches = commandPalette ? CommandMatchCount(t, commandQuery) : 0;
+  PaletteQuery commandQuery = {};
+  bool commandPalette = ResolvePaletteQuery(t, &commandQuery);
+  u32 commandMatches = commandPalette ? PaletteMatchCount(t, commandQuery) : 0;
   u16 paletteH = 0;
   if (commandPalette) {
     u32 visible = commandMatches ? commandMatches : 1;
-    if (visible > 6) visible = 6;
-    u16 desired = (u16)(visible + 3);
-    if (topBorderY >= 4) paletteH = desired < topBorderY ? desired : topBorderY;
+    if (visible > kCommandPaletteMaxRows) visible = kCommandPaletteMaxRows;
+    u16 desired = (u16)(visible + 2);
+    if (topBorderY >= 3) paletteH = desired < topBorderY ? desired : topBorderY;
   }
   u16 blockTopY = modalH ? (u16)(statusY - modalH) : topBorderY;
-  u16 cwdY = (u16)(blockTopY - 1);
-  u16 paneH = cwdY > 1 ? (u16)(cwdY - 1) : cwdY;
+  u16 composerGap = blockTopY >= 6 ? (u16)3
+                    : (blockTopY >= 4 ? (u16)2 : (blockTopY >= 2 ? (u16)1 : (u16)0));
+  u16 paneH = (u16)(blockTopY - composerGap);
   TranscriptLayout transcript =
       LayoutTranscript(t, cols, paneH, sizeChanged || paneH != t->LastPaneH);
 
-  if (t->HasMouse && t->MouseY < paneH &&
+  bool pointerInPalette =
+      commandPalette && paletteH && t->HasMouse &&
+      t->MouseY >= (u16)(topBorderY - paletteH) && t->MouseY < topBorderY;
+  if (t->HasMouse && !pointerInPalette && t->MouseY < paneH &&
       (!t->ScrollbarVisible || t->MouseX != ScrollbarX(t))) {
     const SpanLine* hoverLine = LineModel_At(&t->Model, transcript.Top + t->MouseY);
     t->HoveredEntryId = hoverLine && hoverLine->IsEntryStart ? hoverLine->EntryId : 0;
@@ -1094,29 +1549,35 @@ void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
   transcriptNode.Layout = Positioned(0, 0, cols, paneH);
   Ui_Leaf(&t->Ui, transcriptNode);
 
-  BuildCwdComponent(t, cwdY, cols);
-
   if (!modalH) {
-    UiBorderProps inputBorder = {};
-    inputBorder.Layout =
-        Positioned(0, topBorderY, cols, (u16)(inputH + 2));
-    inputBorder.StyleValue = TuiSt(t, 250, ATTR_NONE);
-    Ui_BeginBorder(&t->Ui, Ui_Key(SVL("composer-border")), inputBorder);
-    Ui_EndContainer(&t->Ui);
+    ComposerChromeData* chromeData =
+        (ComposerChromeData*)Ui_FrameAlloc(&t->Ui, sizeof(ComposerChromeData),
+                                           alignof(ComposerChromeData));
+    *chromeData = ComposerChromeData{t, topBorderY, inputTop, bottomBorderY, cols};
+    UiNodeDesc chromeNode = {};
+    chromeNode.Kind = UiNodeKind::Custom;
+    chromeNode.Key = Ui_Key(SVL("composer-chrome"));
+    chromeNode.Ops.Paint = PaintComposerChromeNode;
+    chromeNode.User = chromeData;
+    chromeNode.Layout.Width = Ui_Fill();
+    chromeNode.Layout.Height = Ui_Fill();
+    Ui_Leaf(&t->Ui, chromeNode);
 
     t->InputUi.Edit = &t->Edit;
     t->InputUi.FirstRow = firstRow;
     UiTextInputProps inputProps = {};
-    inputProps.Layout =
-        Positioned(1, inputTop, (u16)(cols - 2), inputH);
+    inputProps.Layout = Positioned(3, inputTop, textW, inputH);
     inputProps.State = &t->InputUi;
-    inputProps.TextStyle = StyleDefault();
+    inputProps.TextStyle = TuiFg(t, t->Theme.FgStrong);
     inputProps.SelectionStyle =
-        t->Color ? StyleMake(COL_DEFAULT, SELECTION_BG, ATTR_NONE)
-                 : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_UNDERLINE);
+        t->Theme.Color ? TuiSt(t, t->Theme.FgStrong, t->Theme.SelectBg)
+                       : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_UNDERLINE);
+    inputProps.Placeholder =
+        SVL("Ask anything, steer mid-turn, or type / for commands\xe2\x80\xa6");
+    inputProps.PlaceholderStyle = TuiFg(t, t->Theme.Faint);
     inputProps.WrapWidth = textW;
-    inputProps.InsetLeft = 1;
-    inputProps.InsetRight = 1;
+    inputProps.InsetLeft = 0;
+    inputProps.InsetRight = 0;
     inputProps.OnSubmit = ComposerSubmit;
     inputProps.OnChange = ComposerChanged;
     inputProps.OnInteract = ComposerInteract;
@@ -1136,14 +1597,15 @@ void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
             &t->Ui, sizeof(CommandPaletteComponentData),
             alignof(CommandPaletteComponentData));
     *paletteData = CommandPaletteComponentData{
-        t, commandQuery, commandMatches, topBorderY, paletteH, cols};
+        t, commandQuery, commandMatches, paletteH, cols};
     UiNodeDesc paletteNode = {};
     paletteNode.Kind = UiNodeKind::Custom;
     paletteNode.Key = Ui_Key(SVL("command-palette"));
     paletteNode.Ops.Paint = PaintCommandPaletteNode;
+    paletteNode.Ops.Event = EventCommandPaletteNode;
     paletteNode.User = paletteData;
-    paletteNode.Layout.Width = Ui_Fill();
-    paletteNode.Layout.Height = Ui_Fill();
+    paletteNode.Layout =
+        Positioned(0, (u16)(topBorderY - paletteH), cols, paletteH);
     Ui_Leaf(&t->Ui, paletteNode);
   }
 
@@ -1197,50 +1659,26 @@ static StrView CommandToken(StrView line, StrView* outArguments) {
   return name;
 }
 
-struct TuiInlineCommand {
-  TuiCommandInline Action;
-  bool DebugEnable;
-};
-
-static const TuiCommandSpec* FindCommand(const Tui* t, StrView name) {
-  for (u32 i = 0; i < t->CommandCount; i++) {
-    const TuiCommandSpec& candidate = t->Commands[i];
-    if (StrView_Eq(candidate.Name, name) ||
-        (candidate.Alias.Length && StrView_Eq(candidate.Alias, name)))
-      return &candidate;
+static TuiCommandConcurrency CommandConcurrencyFor(const TuiCommandSpec* command,
+                                                   StrView arguments) {
+  if (!command) return TuiCommandConcurrency::IdleOnly;
+  if (!arguments.Length)
+    return command->RequiresArgumentsWhileBusy
+               ? TuiCommandConcurrency::IdleOnly
+               : command->Concurrency;
+  if (command->Concurrency == TuiCommandConcurrency::Stop ||
+      command->Concurrency == TuiCommandConcurrency::CancelThenRun)
+    return TuiCommandConcurrency::Immediate;
+  if (command->Subcommands && command->SubcommandCount) {
+    u32 verbLen = 0;
+    while (verbLen < arguments.Length && !Ascii_IsSpace(arguments.Data[verbLen]))
+      verbLen++;
+    StrView verb{arguments.Data, verbLen};
+    for (u32 i = 0; i < command->SubcommandCount; i++)
+      if (StrView_Eq(command->Subcommands[i].Name, verb))
+        return command->Subcommands[i].Concurrency;
   }
-  return nullptr;
-}
-
-static TuiInlineCommand InlineCommandFor(const Tui* t, StrView line) {
-  TuiInlineCommand result = {TuiCommandInline::None, false};
-  StrView arguments = {};
-  StrView name = CommandToken(line, &arguments);
-  if (!name.Length) return result;
-
-  const TuiCommandSpec* command = FindCommand(t, name);
-  if (!command) return result;
-
-  switch (command->Inline) {
-    case TuiCommandInline::None:
-      break;
-    case TuiCommandInline::Debug:
-      if (!arguments.Length)
-        result.DebugEnable = !t->Perf.Visible;
-      else if (StrView_Eq(arguments, SVL("on")))
-        result.DebugEnable = true;
-      else if (StrView_Eq(arguments, SVL("off")))
-        result.DebugEnable = false;
-      else
-        return result;
-      result.Action = TuiCommandInline::Debug;
-      break;
-    case TuiCommandInline::Stop:
-    case TuiCommandInline::CancelTurn:
-      if (!arguments.Length) result.Action = command->Inline;
-      break;
-  }
-  return result;
+  return command->Concurrency;
 }
 
 static void RequestCancelLocked(Tui* t) {
@@ -1256,45 +1694,54 @@ static bool UserSubmissionPending(const Tui* t) {
   return false;
 }
 
-static bool RefuseSubmission(Tui* t, StrView input) {
-  if (!input.Length) return false;
-  StrView refusal = {};
-  StrView name = {};
-  if (IsSlashCommand(input)) {
-    StrView arguments = {};
-    name = CommandToken(input, &arguments);
-    TuiCommandInline action = InlineCommandFor(t, input).Action;
-    if (action == TuiCommandInline::Debug || action == TuiCommandInline::Stop) return false;
-    if (t->AgentRunning && action != TuiCommandInline::CancelTurn)
-      refusal = SVL(" can't run during a turn. Press Esc twice to interrupt, then send it again.");
-  } else if (t->AgentRunning) {
-    if (t->Agent.Steer) return false;
-    refusal = SVL("Can't send during a turn. Press Esc twice to interrupt, then send it again.");
-  }
-  if (!refusal.Length &&
-      ((t->OperationActive && !t->OperationYields) || UserSubmissionPending(t))) {
-    name = {};
-    refusal = SVL("Clippi is busy; send it again when it finishes.");
-  }
-  if (!refusal.Length) return false;
+static void QueueBusyCommandNotice(Tui* t, StrView commandName) {
+  StrView refusal = SVL(
+      " can't run during a turn. Press Esc twice to interrupt, then send it again.");
   TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Notice);
-  display->Payload = StrBuf_Make(display->Mem, name.Length + refusal.Length + 2);
-  if (name.Length) {
+  display->Payload =
+      StrBuf_Make(display->Mem, commandName.Length + refusal.Length + 2);
+  if (commandName.Length) {
     StrBuf_AppendChar(&display->Payload, '/');
-    StrBuf_Append(&display->Payload, name);
+    StrBuf_Append(&display->Payload, commandName);
   }
   StrBuf_Append(&display->Payload, refusal);
   t->Follow = true;
   Wake(t);
-  return true;
+}
+
+static void QueueNoticeLocked(Tui* t, TuiDisplayEventKind kind, StrView text) {
+  TuiDisplayEvent* display = QueueDisplayEvent(t, kind);
+  SetDisplayPayload(display, text);
+  t->Follow = true;
+  Wake(t);
+}
+
+static bool RefuseSubmission(Tui* t, StrView input, StrView commandName,
+                             TuiCommandConcurrency concurrency) {
+  if (!input.Length) return false;
+  if (IsSlashCommand(input)) {
+    if (concurrency == TuiCommandConcurrency::Stop) return false;
+    if (t->AgentRunning && concurrency == TuiCommandConcurrency::IdleOnly) {
+      QueueBusyCommandNotice(t, commandName);
+      return true;
+    }
+  }
+  if ((t->OperationActive && !t->OperationYields) ||
+      (!t->AgentRunning && UserSubmissionPending(t))) {
+    QueueNoticeLocked(t, TuiDisplayEventKind::Notice,
+                      SVL("Clippi is busy; send it again when it finishes."));
+    return true;
+  }
+  return false;
 }
 
 void DoSubmit(Tui* t) {
   StrView input = LineEdit_Text(&t->Edit);
-  if (RefuseSubmission(t, input)) return;
   StrView arguments = {};
   StrView name = CommandToken(input, &arguments);
   const TuiCommandSpec* command = name.Length ? FindCommand(t, name) : nullptr;
+  TuiCommandConcurrency concurrency = CommandConcurrencyFor(command, arguments);
+  if (RefuseSubmission(t, input, name, concurrency)) return;
   bool privateArguments = command && command->PrivateArguments && arguments.Length;
   StrView line = {};
   StrView publicLine = {};
@@ -1312,36 +1759,21 @@ void DoSubmit(Tui* t) {
   ResetCommandPalette(t);
   if (line.Length == 0) return;
   if (IsSlashCommand(line)) {
-    TuiInlineCommand immediate = InlineCommandFor(t, line);
-    if (immediate.Action == TuiCommandInline::Debug) {
-      if (!t->Perf.Visible && immediate.DebugEnable) t->Perf.LastRssSampleMs = 0;
-      t->Perf.Visible = immediate.DebugEnable;
-      TuiDisplayEvent* display =
-          QueueDisplayEvent(t, TuiDisplayEventKind::Notice);
-      SetDisplayPayload(display,
-                        immediate.DebugEnable ? SVL("performance overlay on")
-                                              : SVL("performance overlay off"));
-      t->Follow = true;
-      Wake(t);
-      return;
-    }
-    if (immediate.Action == TuiCommandInline::Stop) {
+    if (concurrency == TuiCommandConcurrency::Stop) {
       if (t->AgentRunning) RequestCancelLocked(t);
       RequestStopLocked(t);
       return;
     }
     bool cancelling =
-        immediate.Action == TuiCommandInline::CancelTurn && t->AgentRunning;
-    if (cancelling) RequestCancelLocked(t);
-    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Command, line,
-                                TuiPermissionMode::Ask})) {
-      TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Error);
-      SetDisplayPayload(display, SVL("Submission queue is full; command was not sent."));
-      t->Follow = true;
-      Wake(t);
+        concurrency == TuiCommandConcurrency::CancelThenRun && t->AgentRunning;
+    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Command, line})) {
+      QueueNoticeLocked(t, TuiDisplayEventKind::Error,
+                        SVL("Submission queue is full; command was not sent."));
       return;
     }
     if (cancelling) {
+      RequestCancelLocked(t);
+      t->RunCancelledForCommand = true;
       StrView prefix = SVL("Cancelling the current turn, then: ");
       TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Notice);
       display->Payload =
@@ -1355,42 +1787,107 @@ void DoSubmit(Tui* t) {
     return;
   }
 
-  if (t->AgentRunning && t->Agent.Steer) {
-    StrView error = {};
-    if (t->Agent.Steer(t->Agent.User, line, &error)) {
-      QueueUserDisplayLocked(t, line)->Steer = true;
-    } else {
-      TuiDisplayEvent* display =
-          QueueDisplayEvent(t, TuiDisplayEventKind::Error);
-      SetDisplayPayload(display, error);
-      t->Follow = true;
-      Wake(t);
-    }
-  } else {
-    if (!QPush(t, TuiSubmission{TuiSubmissionKind::Prompt, line,
-                                TuiPermissionMode::Ask})) {
-      TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Error);
-      SetDisplayPayload(display, SVL("Submission queue is full; prompt was not sent."));
-      t->Follow = true;
-      Wake(t);
-      return;
-    }
-    Cond_Signal(&t->SubmitCv);
+  if (!QPush(t, TuiSubmission{TuiSubmissionKind::Prompt, line})) {
+    QueueNoticeLocked(t, TuiDisplayEventKind::Error,
+                      SVL("Submission queue is full; prompt was not sent."));
+    return;
   }
+  Cond_Signal(&t->SubmitCv);
 }
 
-bool CompletePaletteCommand(Tui* t, StrView query) {
-  u32 matchCount = CommandMatchCount(t, query);
-  if (matchCount == 0) return false;
+bool CompletePaletteSelection(Tui* t, const PaletteQuery& pq, bool trailingSpace,
+                              bool submit) {
+  u32 matchCount = PaletteMatchCount(t, pq);
+  if (matchCount == 0) {
+    if (submit) DoSubmit(t);
+    return false;
+  }
   if (t->CommandPaletteSelected >= matchCount) t->CommandPaletteSelected = 0;
+
+  if (pq.IsSubcommand) {
+    const TuiSubcommandSpec* sub =
+        SubcommandMatchAt(pq.Command, pq.Query, t->CommandPaletteSelected);
+    if (!sub || !sub->Name.Length) return false;
+    FocusComposer(t);
+    LineEdit_Clear(&t->Edit);
+    LineEdit_InsertText(&t->Edit, SVL("/"));
+    LineEdit_InsertText(&t->Edit, pq.Command->Name);
+    LineEdit_InsertChar(&t->Edit, ' ');
+    LineEdit_InsertText(&t->Edit, sub->Name);
+    ResetCommandPalette(t);
+    if (submit) DoSubmit(t);
+    return true;
+  }
+
   const TuiCommandSpec* command =
-      CommandMatchAt(t, query, t->CommandPaletteSelected);
+      CommandMatchAt(t, pq.Query, t->CommandPaletteSelected);
   if (!command) return false;
+  bool needsArgs = CommandNeedsArgumentsNow(t, command);
+  bool addSpace = trailingSpace || (submit && needsArgs);
+  bool shouldSubmit = submit && !needsArgs;
   FocusComposer(t);
   LineEdit_Clear(&t->Edit);
   LineEdit_InsertText(&t->Edit, SVL("/"));
   LineEdit_InsertText(&t->Edit, command->Name);
+  if (addSpace) LineEdit_InsertChar(&t->Edit, ' ');
   ResetCommandPalette(t);
+  if (shouldSubmit) DoSubmit(t);
+  return true;
+}
+
+bool PaletteRowAt(const Tui* t, const UiNode* node, u32 matchCount, i32 eventY,
+                  u32* outIndex) {
+  if (matchCount == 0 || node->Rect.Height <= 2) return false;
+  i32 row = eventY - (node->Rect.Y + 2);
+  if (row < 0 || (u32)row >= (u32)(node->Rect.Height - 2)) return false;
+  u32 idx = t->CommandPaletteFirst + (u32)row;
+  if (idx >= matchCount) return false;
+  *outIndex = idx;
+  return true;
+}
+
+bool EventCommandPaletteNode(UiContext*, UiNode* node, const UiEvent& event) {
+  CommandPaletteComponentData* data = (CommandPaletteComponentData*)node->User;
+  Tui* t = data->Controller;
+  if (event.Kind != UiEventKind::Wheel && event.Kind != UiEventKind::MouseMove &&
+      event.Kind != UiEventKind::MouseDown && event.Kind != UiEventKind::MouseUp)
+    return false;
+
+  PaletteQuery pq = {};
+  if (!ResolvePaletteQuery(t, &pq)) return true;
+  u32 matchCount = PaletteMatchCount(t, pq);
+
+  if (event.Kind == UiEventKind::Wheel) {
+    if (matchCount > 0) {
+      i32 next = (i32)t->CommandPaletteSelected + event.Delta;
+      if (next < 0) next = 0;
+      if (next >= (i32)matchCount) next = (i32)matchCount - 1;
+      t->CommandPaletteSelected = (u32)next;
+      t->CommandPaletteNavigated = true;
+    }
+    return true;
+  }
+
+  if (event.Kind == UiEventKind::MouseMove) {
+    t->HoveredEntryId = 0;
+    u32 idx = 0;
+    if (PaletteRowAt(t, node, matchCount, event.Y, &idx)) {
+      t->CommandPaletteSelected = idx;
+      t->CommandPaletteNavigated = true;
+    }
+    return true;
+  }
+
+  if (event.Kind == UiEventKind::MouseDown) {
+    u32 idx = 0;
+    if (PaletteRowAt(t, node, matchCount, event.Y, &idx)) {
+      t->CommandPaletteSelected = idx;
+      t->CommandPaletteNavigated = true;
+      CompletePaletteSelection(t, pq, false, true);
+    }
+    return true;
+  }
+
   return true;
 }
 
@@ -1649,10 +2146,12 @@ void HandleKey(Tui* t, const Key& k) {
   if (k.Kind != KeyKind::None && k.Kind != KeyKind::MouseMove)
     ClearCopyNotice(t);
   if (k.Kind == KeyKind::Escape) {
+    PaletteQuery escPalette = {};
+    bool paletteOpen = ResolvePaletteQuery(t, &escPalette);
     bool canArm =
         t->ModalResult != TuiModalResult::Pending &&
         ((t->AgentRunning && !Atomic_LoadI32(&t->AbortFlag)) ||
-         (!t->AgentRunning && !t->OperationActive));
+         (!t->AgentRunning && !t->OperationActive && !paletteOpen));
     if (canArm) {
       u64 now = MonotonicMillis();
       bool doubleEscape =
@@ -1661,9 +2160,7 @@ void HandleKey(Tui* t, const Key& k) {
       t->EscapeArmed = !doubleEscape;
       if (doubleEscape) {
         if (t->AgentRunning) {
-          if (!t->Agent.RequestCancel ||
-              !t->Agent.RequestCancel(t->Agent.User))
-            Atomic_StoreI32(&t->AbortFlag, 1);
+          RequestCancelLocked(t);
         } else {
           FocusComposer(t);
           LineEdit_Clear(&t->Edit);
@@ -1692,47 +2189,72 @@ void HandleKey(Tui* t, const Key& k) {
     return;
   }
 
-  if (k.Kind == KeyKind::Tab && k.Shift && t->Agent.CyclePermission) {
-    TuiPermissionMode mode =
-        t->Agent.CyclePermission(t->Agent.User);
-    SetPermissionMode(t, mode, t->YoloAcknowledged);
-    TuiSubmission changed = {};
-    changed.Kind = TuiSubmissionKind::PermissionMode;
-    changed.Permission = mode;
-    if (QPush(t, changed))
+  if (k.Kind == KeyKind::Tab && k.Shift) {
+    if (QPush(t, TuiSubmission{TuiSubmissionKind::CyclePermission, {}})) {
       Cond_Signal(&t->SubmitCv);
-    else {
-      TuiDisplayEvent* display =
-          QueueDisplayEvent(t, TuiDisplayEventKind::Error);
-      SetDisplayPayload(
-          display,
-          SVL("Permission mode changed for this run, but could not be queued for persistence."));
+    } else {
+      QueueNoticeLocked(
+          t, TuiDisplayEventKind::Error,
+          SVL("Submission queue is full; permission mode was not changed."));
     }
-    Wake(t);
     return;
   }
 
-  StrView commandQuery = {};
-  if (CommandPaletteQuery(t, &commandQuery)) {
-    u32 matchCount = CommandMatchCount(t, commandQuery);
+  PaletteQuery commandQuery = {};
+  if (ResolvePaletteQuery(t, &commandQuery)) {
+    u32 matchCount = PaletteMatchCount(t, commandQuery);
     if (t->CommandPaletteSelected >= matchCount) t->CommandPaletteSelected = 0;
     switch (k.Kind) {
       case KeyKind::Up:
-        if (t->CommandPaletteSelected > 0) t->CommandPaletteSelected--;
+      case KeyKind::CtrlP:
+        if (matchCount > 0) {
+          t->CommandPaletteSelected =
+              t->CommandPaletteSelected > 0 ? t->CommandPaletteSelected - 1
+                                            : matchCount - 1;
+          t->CommandPaletteNavigated = true;
+        }
         return;
       case KeyKind::Down:
-        if (t->CommandPaletteSelected + 1 < matchCount) t->CommandPaletteSelected++;
+      case KeyKind::CtrlN:
+        if (matchCount > 0) {
+          t->CommandPaletteSelected =
+              (t->CommandPaletteSelected + 1) % matchCount;
+          t->CommandPaletteNavigated = true;
+        }
+        return;
+      case KeyKind::PageUp:
+        if (matchCount > 0) {
+          t->CommandPaletteSelected =
+              t->CommandPaletteSelected > kCommandPaletteMaxRows
+                  ? t->CommandPaletteSelected - kCommandPaletteMaxRows
+                  : 0;
+          t->CommandPaletteNavigated = true;
+        }
+        return;
+      case KeyKind::PageDown:
+        if (matchCount > 0) {
+          u32 next = t->CommandPaletteSelected + kCommandPaletteMaxRows;
+          t->CommandPaletteSelected = next < matchCount ? next : matchCount - 1;
+          t->CommandPaletteNavigated = true;
+        }
         return;
       case KeyKind::Tab:
         if (!k.Shift && !k.Ctrl && !k.Alt) {
-          if (CompletePaletteCommand(t, commandQuery))
-            LineEdit_InsertChar(&t->Edit, ' ');
+          CompletePaletteSelection(t, commandQuery, !commandQuery.IsSubcommand,
+                                   false);
           return;
         }
         break;
       case KeyKind::Enter:
-        CompletePaletteCommand(t, commandQuery);
-        DoSubmit(t);
+        if (commandQuery.IsSubcommand &&
+            !t->CommandPaletteNavigated &&
+            (commandQuery.Command->FreeformArguments ||
+             (commandQuery.Query.Length == 0 &&
+              !CommandNeedsArgumentsNow(t, commandQuery.Command)))) {
+          DoSubmit(t);
+        } else {
+          CompletePaletteSelection(t, commandQuery, false, true);
+        }
         return;
       case KeyKind::Escape:
         t->CommandPaletteDismissed = true;
@@ -1855,9 +2377,7 @@ void HandleKey(Tui* t, const Key& k) {
       if (t->OperationActive)
         Atomic_StoreI32(&t->OperationAbortFlag, 1);
       else if (t->AgentRunning) {
-        if (!t->Agent.RequestCancel ||
-            !t->Agent.RequestCancel(t->Agent.User))
-          Atomic_StoreI32(&t->AbortFlag, 1);
+        RequestCancelLocked(t);
       }
       else if (!LineEdit_Empty(&t->Edit)) {
         LineEdit_Clear(&t->Edit);
@@ -2036,19 +2556,35 @@ static void SetCommandsUnlocked(Tui* t, const TuiCommandSpec* commands,
   ArenaReset(&t->CommandMem);
   t->Commands = nullptr;
   t->CommandCount = 0;
-  t->CommandPaletteSelected = 0;
-  t->CommandPaletteFirst = 0;
-  t->CommandPaletteDismissed = false;
+  ResetCommandPalette(t);
   if (!commands || !count) return;
   t->Commands = ArenaPushArray(&t->CommandMem, TuiCommandSpec, count);
   t->CommandCount = count;
   for (u32 i = 0; i < count; i++) {
+    t->Commands[i] = {};
     t->Commands[i].Name = StrView_Dup(&t->CommandMem, commands[i].Name);
     t->Commands[i].Alias = StrView_Dup(&t->CommandMem, commands[i].Alias);
     t->Commands[i].Description =
         StrView_Dup(&t->CommandMem, commands[i].Description);
-    t->Commands[i].Inline = commands[i].Inline;
+    t->Commands[i].Concurrency = commands[i].Concurrency;
     t->Commands[i].PrivateArguments = commands[i].PrivateArguments;
+    t->Commands[i].RequiresArguments = commands[i].RequiresArguments;
+    t->Commands[i].RequiresArgumentsWhileBusy =
+        commands[i].RequiresArgumentsWhileBusy;
+    t->Commands[i].Source = commands[i].Source;
+    t->Commands[i].ArgumentHint =
+        StrView_Dup(&t->CommandMem, commands[i].ArgumentHint);
+    if (commands[i].Subcommands && commands[i].SubcommandCount) {
+      TuiSubcommandSpec* subs = ArenaPushArray(&t->CommandMem, TuiSubcommandSpec,
+                                               commands[i].SubcommandCount);
+      for (u32 j = 0; j < commands[i].SubcommandCount; j++) {
+        subs[j].Name =
+            StrView_Dup(&t->CommandMem, commands[i].Subcommands[j].Name);
+        subs[j].Concurrency = commands[i].Subcommands[j].Concurrency;
+      }
+      t->Commands[i].Subcommands = subs;
+      t->Commands[i].SubcommandCount = commands[i].SubcommandCount;
+    }
   }
 }
 
@@ -2065,9 +2601,11 @@ void Tui_SetCommands(Tui* t, const TuiCommandSpec* commands, u32 count) {
 void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts) {
   memset(t, 0, sizeof(*t));
   t->Mem = mem;
-  t->Color = opts.Color;
-  t->Accent = opts.Accent ? opts.Accent : DEFAULT_ACCENT_FG;
+  t->TrueColor = opts.TrueColor;
+  t->ThemeMode = opts.Theme;
+  t->Theme = TuiTheme_Make(TuiTheme_Resolve(opts.Theme), opts.Color);
   t->ModelName = StrView_Dup(mem, opts.ModelName);
+  t->Version = StrView_Dup(mem, opts.Version);
   t->Profile = opts.Profile;
   SetPermissionMode(t, opts.Permission, opts.YoloAcknowledged);
   t->CommandMem = ArenaCreate((usize)64 << 20);
@@ -2085,16 +2623,14 @@ void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts) {
   }
   t->ScreenMem = ArenaCreate();
   t->ScreenUp = true;
-  Screen_Init(&t->Scr, &t->ScreenMem, nullptr, nullptr);
+  Screen_Init(&t->Scr, &t->ScreenMem, nullptr, nullptr, opts.TrueColor);
   Ui_Init(&t->Ui);
-  t->Ui.BorderCorners =
-      opts.Rounded ? UiBorderCorners::Rounded : UiBorderCorners::Square;
   t->UiUp = true;
   t->SessionMem = ArenaCreate();
   t->ToolUpdateMem = ArenaCreate();
   t->ToolUpdateUp = true;
   t->RevealMem = ArenaCreate();
-  LineModel_Init(&t->Model, &t->SessionMem, 80, 5000, opts.Color, opts.Rounded, t->Accent);
+  LineModel_Init(&t->Model, &t->SessionMem, 80, 5000, t->Theme.Color, t->Theme.Kind);
   LineEdit_Init(&t->Edit, &t->SessionMem);
   t->InputUi.Edit = &t->Edit;
   ResetModalInput(t);
@@ -2124,7 +2660,6 @@ bool Tui_ClearSession(Tui* t) {
   t->Ui.Active = 0;
   u16 width = t->Model.Width;
   u32 cap = t->Model.Cap;
-  bool rounded = t->Model.Rounded;
   Arena nextSession = ArenaCreate();
   TuiSubmission preserved[64] = {};
   u32 preservedCount = t->QCount;
@@ -2137,7 +2672,7 @@ bool Tui_ClearSession(Tui* t) {
   LineModel_Release(&t->Model);
   ArenaRelease(&t->SessionMem);
   t->SessionMem = nextSession;
-  LineModel_Init(&t->Model, &t->SessionMem, width, cap, t->Color, rounded, t->Accent);
+  LineModel_Init(&t->Model, &t->SessionMem, width, cap, t->Theme.Color, t->Theme.Kind);
   LineEdit_Init(&t->Edit, &t->SessionMem);
   t->InputUi = UiTextInputState{&t->Edit, 0, false};
   ResetModalInput(t);
@@ -2160,13 +2695,12 @@ bool Tui_ClearSession(Tui* t) {
   t->ContextTokens = 0;
   t->Spinner = 0;
   t->SpinnerStartMs = 0;
-  t->CommandPaletteSelected = 0;
-  t->CommandPaletteFirst = 0;
-  t->CommandPaletteDismissed = false;
+  ResetCommandPalette(t);
   t->OperationActive = false;
   t->OperationYields = false;
   Atomic_StoreI32(&t->OperationAbortFlag, 0);
   ResetRunStats(t, 0);
+  t->RunCancelledForCommand = false;
   t->ThinkingSinceMs = 0;
   t->Hydrated = {};
   t->ModalKind = TuiModalKind::None;
@@ -2259,18 +2793,7 @@ void Tui_Stop(Tui* t) {
 }
 
 bool Tui_WaitForSubmit(Tui* t, TuiSubmission* out) {
-  Mutex_Lock(&t->Lock);
-  for (;;) {
-    if (t->Quit || t->Stop) {
-      Mutex_Unlock(&t->Lock);
-      return false;
-    }
-    if (QPop(t, out)) {
-      Mutex_Unlock(&t->Lock);
-      return true;
-    }
-    Cond_Wait(&t->SubmitCv, &t->Lock);
-  }
+  return Tui_WaitForSubmitUntil(t, out, 0) == TuiWaitResult::Submitted;
 }
 
 TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs) {
@@ -2280,6 +2803,12 @@ TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs)
     if (t->Quit || t->Stop) {
       Mutex_Unlock(&t->Lock);
       return TuiWaitResult::Stopped;
+    }
+    if (t->TurnFinishedPending) {
+      t->TurnFinishedPending = false;
+      *out = TuiSubmission{TuiSubmissionKind::TurnFinished, {}};
+      Mutex_Unlock(&t->Lock);
+      return TuiWaitResult::Submitted;
     }
     if (QPop(t, out)) {
       Mutex_Unlock(&t->Lock);
@@ -2307,10 +2836,10 @@ TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs)
 
 bool Tui_SubmissionPending(Tui* t, u32 waitMs) {
   Mutex_Lock(&t->Lock);
-  bool pending = t->QCount || t->Quit || t->Stop;
+  bool pending = t->TurnFinishedPending || t->QCount || t->Quit || t->Stop;
   if (!pending && waitMs) {
     Cond_WaitTimeout(&t->SubmitCv, &t->Lock, waitMs);
-    pending = t->QCount || t->Quit || t->Stop;
+    pending = t->TurnFinishedPending || t->QCount || t->Quit || t->Stop;
   }
   Mutex_Unlock(&t->Lock);
   return pending;
@@ -2322,6 +2851,7 @@ bool Tui_AcceptPrompt(Tui* t, StrView text) {
     Mutex_Unlock(&t->Lock);
     return false;
   }
+  t->TurnFinishedPending = false;
   t->AgentRunning = true;
   QueueUserDisplayLocked(t, text);
   Wake(t);
@@ -2329,21 +2859,29 @@ bool Tui_AcceptPrompt(Tui* t, StrView text) {
   return true;
 }
 
+void Tui_AcceptSteer(Tui* t, StrView text) {
+  Mutex_Lock(&t->Lock);
+  QueueUserDisplayLocked(t, text)->Steer = true;
+  Wake(t);
+  Mutex_Unlock(&t->Lock);
+}
+
+void Tui_NotifyTurnFinished(Tui* t) {
+  Mutex_Lock(&t->Lock);
+  t->TurnFinishedPending = true;
+  Cond_Signal(&t->SubmitCv);
+  Mutex_Unlock(&t->Lock);
+}
+
 void Tui_CommandNotice(Tui* t, StrView text) {
   Mutex_Lock(&t->Lock);
-  TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Notice);
-  SetDisplayPayload(display, text);
-  t->Follow = true;
-  Wake(t);
+  QueueNoticeLocked(t, TuiDisplayEventKind::Notice, text);
   Mutex_Unlock(&t->Lock);
 }
 
 void Tui_CommandError(Tui* t, StrView text) {
   Mutex_Lock(&t->Lock);
-  TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::Error);
-  SetDisplayPayload(display, text);
-  t->Follow = true;
-  Wake(t);
+  QueueNoticeLocked(t, TuiDisplayEventKind::Error, text);
   Mutex_Unlock(&t->Lock);
 }
 
@@ -2360,17 +2898,15 @@ bool Tui_UpdateDebugOverlay(Tui* t, TuiToggleAction action) {
   return visible;
 }
 
-bool Tui_UpdateRounded(Tui* t, TuiToggleAction action) {
+TuiThemeKind Tui_SetTheme(Tui* t, TuiThemeMode mode) {
   Mutex_Lock(&t->Lock);
-  bool rounded = action == TuiToggleAction::Toggle
-                     ? !t->Model.Rounded
-                     : action == TuiToggleAction::Enable;
-  t->Ui.BorderCorners =
-      rounded ? UiBorderCorners::Rounded : UiBorderCorners::Square;
-  LineModel_SetRounded(&t->Model, rounded);
+  t->ThemeMode = mode;
+  TuiThemeKind kind = TuiTheme_Resolve(mode);
+  t->Theme = TuiTheme_Make(kind, t->Theme.Color);
+  LineModel_SetTheme(&t->Model, t->Theme);
   Wake(t);
   Mutex_Unlock(&t->Lock);
-  return rounded;
+  return kind;
 }
 
 void Tui_SetModelProfile(Tui* t, StrView modelName,
@@ -2480,6 +3016,23 @@ void Tui_TurnStarted(Tui* t) {
   Mutex_Unlock(&t->Lock);
 }
 
+void Tui_AppendThinkingText(Tui* t, StrView text) {
+  if (!text.Length) return;
+  Mutex_Lock(&t->Lock);
+  TuiDisplayEvent* last =
+      HasQueuedDisplayEvents(t)
+          ? &t->DisplayLast->Events[t->DisplayLast->Count - 1]
+          : nullptr;
+  if (last && last->Kind == TuiDisplayEventKind::ThinkingText) {
+    StrBuf_Append(&last->Payload, text);
+  } else {
+    TuiDisplayEvent* ev = QueueDisplayEvent(t, TuiDisplayEventKind::ThinkingText);
+    SetDisplayPayload(ev, text);
+  }
+  Wake(t);
+  Mutex_Unlock(&t->Lock);
+}
+
 void Tui_AppendAssistantText(Tui* t, StrView text) {
   Mutex_Lock(&t->Lock);
   QueueText(t, text);
@@ -2545,14 +3098,26 @@ void Tui_ToolEnded(Tui* t, StrView callId, StrView preview, bool isError) {
   Mutex_Unlock(&t->Lock);
 }
 
-void Tui_TurnEnded(Tui* t) {
+void Tui_TurnEnded(Tui* t, TuiTurnOutcome outcome, StrView message) {
   Mutex_Lock(&t->Lock);
   t->AgentRunning = false;
   SetTransientText(&t->RetryStatus, {});
   t->LastEscapeMs = 0;
   t->EscapeArmed = false;
-  QueueDisplayEvent(t, TuiDisplayEventKind::AgentEnd)->Timestamp = NowMillis();
+  TuiDisplayEvent* display = QueueDisplayEvent(t, TuiDisplayEventKind::AgentEnd);
+  display->Timestamp = NowMillis();
+  display->Stop = outcome == TuiTurnOutcome::Aborted ? StopReason::Aborted
+                  : outcome == TuiTurnOutcome::Failed ? StopReason::Error
+                                                      : StopReason::Stop;
+  if (message.Length) SetDisplayPayload(display, message);
   Wake(t);
+  Mutex_Unlock(&t->Lock);
+}
+
+void Tui_NoticeCommandBusy(Tui* t, StrView commandName) {
+  if (!t) return;
+  Mutex_Lock(&t->Lock);
+  QueueBusyCommandNotice(t, commandName);
   Mutex_Unlock(&t->Lock);
 }
 

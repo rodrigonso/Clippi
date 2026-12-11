@@ -73,6 +73,8 @@ struct UiTextInputProps {
   UiTextInputState* State;
   Style TextStyle;
   Style SelectionStyle;
+  StrView Placeholder;
+  Style PlaceholderStyle;
   u16 WrapWidth;
   u16 InsetLeft;
   u16 InsetRight;

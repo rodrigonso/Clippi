@@ -19,7 +19,7 @@ enum class AppCommandKind : u8 {
   Memory,
   Dream,
   Debug,
-  Rounded,
+  Theme,
   Skill,
   Exit,
   Unknown,
@@ -31,6 +31,19 @@ enum class AppCommandArgumentPolicy : u8 {
   Required,
 };
 
+enum class AppCommandConcurrency : u8 {
+  IdleOnly,
+  Immediate,
+  QueueAfterTurn,
+  CancelThenRun,
+  Stop,
+};
+
+struct AppSubcommandSpec {
+  StrView Name;
+  AppCommandConcurrency Concurrency;
+};
+
 struct AppCommandSpec {
   AppCommandKind Kind;
   StrView Name;
@@ -38,6 +51,11 @@ struct AppCommandSpec {
   StrView Description;
   StrView Usage;
   AppCommandArgumentPolicy Arguments;
+  AppCommandConcurrency Concurrency;
+  const AppSubcommandSpec* Subcommands;
+  u32 SubcommandCount;
+  bool BareIdleOnly;
+  bool FreeformArguments;
 };
 
 u32 AppCommandSpec_Count();
@@ -52,6 +70,7 @@ struct AppCommand {
 };
 
 AppCommand AppCommand_Parse(StrView input);
+AppCommandConcurrency AppCommand_EffectiveConcurrency(const AppCommand* command);
 
 enum class AppLoopAction : u8 {
   Continue,
@@ -103,7 +122,7 @@ struct AppCommandHandlers {
   AppCommandArgHandlerFn Memory;
   AppCommandArgHandlerFn Dream;
   AppCommandArgHandlerFn Debug;
-  AppCommandArgHandlerFn Rounded;
+  AppCommandArgHandlerFn Theme;
   AppCommandSkillHandlerFn Skill;
   AppCommandTemplateHandlerFn PromptTemplate;
 };

@@ -37,6 +37,15 @@ u8 Color_NearestXterm256(u8 r, u8 g, u8 b) {
   return (u8)(16 + 36 * ri + 6 * gi + bi);
 }
 
+u8 Color_ToXterm256(Color c) {
+  switch (Color_Kind(c)) {
+    case ColorKind::Indexed: return Color_Idx(c);
+    case ColorKind::Rgb: return Color_NearestXterm256(Color_R(c), Color_G(c), Color_B(c));
+    case ColorKind::Default: return 0;
+  }
+  return 0;
+}
+
 u32 CharWidth(u32 cp) {
   if (cp == 0) return 1;
 

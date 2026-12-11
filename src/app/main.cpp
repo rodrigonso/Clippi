@@ -294,17 +294,209 @@ static void RunColdCacheWork(InteractiveRuntime* rt, const AppCommandUx* ux) {
   ArenaRelease(&scratch);
 }
 
+struct TuiTurnWorker {
+  Thread Worker;
+  AgentHarness* Harness;
+  Tui* TuiView;
+  Arena PromptMem;
+  StrView Prompt;
+  SessionResult Result;
+  u64 StartGeneration;
+  u64 PumpEndGeneration;
+  bool Active;
+  volatile i32 Finished;
+};
+
+struct TuiReplLoop {
+  InteractiveRuntime* Rt;
+  Tui* TuiView;
+  AppCommandHandlers Handlers;
+  AppCommandUx Ux;
+  TuiTurnWorker Turn;
+  Arena PendingMem;
+  Array<StrView> Pending;
+  u32 PendingHead;
+  u64 ColdDeadline;
+  u64 ColdGeneration;
+  bool ShouldExit;
+};
+
+static void RunTuiTurnWorker(void* user) {
+  TuiTurnWorker* turn = (TuiTurnWorker*)user;
+  turn->Result = RunHarnessPrompt(turn->Harness, turn->Prompt);
+  Atomic_StoreI32(&turn->Finished, 1);
+  Tui_NotifyTurnFinished(turn->TuiView);
+}
+
+static void EmitQueuedCommandNotice(Tui* tui, StrView line) {
+  StrView prefix = SVL("Queued for after this turn: ");
+  char stack[256];
+  usize total = (usize)prefix.Length + line.Length;
+  if (total <= sizeof(stack)) {
+    memcpy(stack, prefix.Data, prefix.Length);
+    if (line.Length) memcpy(stack + prefix.Length, line.Data, line.Length);
+    Tui_CommandNotice(tui, StrView{stack, (u32)total});
+    return;
+  }
+  Arena scratch = ArenaCreate(total + 64);
+  StrBuf notice = StrBuf_Make(&scratch, (u32)total + 1);
+  StrBuf_Append(&notice, prefix);
+  StrBuf_Append(&notice, line);
+  Tui_CommandNotice(tui, StrBuf_View(&notice));
+  ArenaRelease(&scratch);
+}
+
+static void ResetPendingCommands(TuiReplLoop* loop) {
+  loop->PendingHead = 0;
+  ArenaReset(&loop->PendingMem);
+  ArenaTrim(&loop->PendingMem, 0);
+  loop->Pending = Array_Make<StrView>(&loop->PendingMem, 8);
+}
+
+static void FinalizeTuiTurn(TuiReplLoop* loop, SessionResult run) {
+  if (AgentHarness_RunGeneration(loop->Rt->Harness) > loop->Turn.StartGeneration) {
+    HarnessEventPump_WaitTurnEnd(loop->Rt->EventPump,
+                                 loop->Turn.PumpEndGeneration + 1);
+  } else {
+    Tui_TurnEnded(loop->TuiView, TuiTurnOutcome::Failed, run.Message);
+  }
+  u32 idleMinutes = RuntimeCacheIdleMinutes(loop->Rt);
+  loop->ColdDeadline =
+      idleMinutes ? MonotonicMillis() + (u64)idleMinutes * 60000 : 0;
+  loop->ColdGeneration = loop->Rt->SessionGeneration;
+}
+
+static void FinishTuiTurn(TuiReplLoop* loop) {
+  if (!loop->Turn.Active) return;
+  Thread_Join(&loop->Turn.Worker);
+  loop->Turn.Active = false;
+  Atomic_StoreI32(&loop->Turn.Finished, 0);
+  FinalizeTuiTurn(loop, loop->Turn.Result);
+}
+
+static bool StartTuiTurn(TuiReplLoop* loop, StrView prompt) {
+  Tui_BeginOperation(loop->TuiView, SVL("Resolving credentials"));
+  bool authenticated = RuntimeCheckAuth(loop->Rt, &loop->Ux, true);
+  bool cancelled = Tui_EndOperation(loop->TuiView);
+  if (!authenticated || cancelled) return false;
+  Arena summaryMem = ArenaCreate(1024);
+  AgentHarnessSummary summary = {};
+  SessionResult summarized =
+      AgentHarness_Summarize(&summaryMem, loop->Rt->Harness, &summary);
+  ArenaRelease(&summaryMem);
+  if (!SessionResult_IsOk(summarized)) {
+    Tui_CommandError(loop->TuiView, summarized.Message);
+    return false;
+  }
+  if (summary.Faulted) {
+    Tui_CommandError(loop->TuiView, SVL("agent harness is faulted"));
+    return false;
+  }
+  Atomic_StoreI32(Tui_Abort(loop->TuiView), 0);
+  if (!Tui_AcceptPrompt(loop->TuiView, prompt)) return false;
+
+  ArenaReset(&loop->Turn.PromptMem);
+  ArenaTrim(&loop->Turn.PromptMem, 0);
+  loop->Turn.Harness = loop->Rt->Harness;
+  loop->Turn.TuiView = loop->TuiView;
+  loop->Turn.Prompt = StrView_Dup(&loop->Turn.PromptMem, prompt);
+  loop->Turn.Result = {};
+  loop->Turn.StartGeneration = AgentHarness_RunGeneration(loop->Rt->Harness);
+  loop->Turn.PumpEndGeneration =
+      HarnessEventPump_CompletedTurns(loop->Rt->EventPump);
+  Atomic_StoreI32(&loop->Turn.Finished, 0);
+  if (!Thread_Start(&loop->Turn.Worker, RunTuiTurnWorker, &loop->Turn)) {
+    SessionResult run = RunHarnessPrompt(loop->Rt->Harness, loop->Turn.Prompt);
+    FinalizeTuiTurn(loop, run);
+    return false;
+  }
+  loop->Turn.Active = true;
+  return true;
+}
+
+static void ExecuteIdleTuiCommand(TuiReplLoop* loop, StrView line) {
+  AppCommandDispatchResult command =
+      RuntimeDispatchCommand(loop->Rt, line, &loop->Handlers, &loop->Ux);
+  if (command.Action == AppLoopAction::Exit) {
+    loop->ShouldExit = true;
+    return;
+  }
+  if (command.Action == AppLoopAction::ResetSession)
+    RuntimeResetSession(loop->Rt, &loop->Ux);
+  if (loop->Rt->PendingPrompt.Length)
+    StartTuiTurn(loop, loop->Rt->PendingPrompt);
+}
+
+static void DrainPendingTuiCommands(TuiReplLoop* loop) {
+  while (!loop->Turn.Active && !loop->ShouldExit &&
+         loop->PendingHead < loop->Pending.Count) {
+    StrView line = loop->Pending.Data[loop->PendingHead++];
+    ExecuteIdleTuiCommand(loop, line);
+  }
+  if (loop->PendingHead >= loop->Pending.Count) ResetPendingCommands(loop);
+}
+
+static void HandleMidTurnCommand(TuiReplLoop* loop, StrView line) {
+  AppCommand parsed = AppCommand_Parse(line);
+  switch (RuntimeCommandConcurrency(loop->Rt, &parsed)) {
+    case AppCommandConcurrency::Immediate:
+      RuntimeDispatchCommand(loop->Rt, line, &loop->Handlers, &loop->Ux);
+      break;
+    case AppCommandConcurrency::QueueAfterTurn:
+      Array_Push(&loop->Pending, StrView_Dup(&loop->PendingMem, line));
+      EmitQueuedCommandNotice(loop->TuiView, line);
+      break;
+    case AppCommandConcurrency::CancelThenRun:
+      ResetPendingCommands(loop);
+      AgentHarness_RequestCancel(loop->Rt->Harness);
+      Array_Push(&loop->Pending, StrView_Dup(&loop->PendingMem, line));
+      break;
+    case AppCommandConcurrency::Stop:
+      AgentHarness_RequestCancel(loop->Rt->Harness);
+      loop->ShouldExit = true;
+      break;
+    case AppCommandConcurrency::IdleOnly:
+      Tui_NoticeCommandBusy(loop->TuiView, parsed.Name);
+      break;
+  }
+}
+
+static void HandlePromptSubmission(TuiReplLoop* loop, StrView text) {
+  while (loop->Turn.Active) {
+    if (Atomic_LoadI32(&loop->Turn.Finished)) {
+      FinishTuiTurn(loop);
+      DrainPendingTuiCommands(loop);
+      if (loop->ShouldExit) return;
+      continue;
+    }
+    SessionResult steered = AgentHarness_QueueSteeringIfRunning(
+        loop->Rt->Harness, text, loop->Turn.StartGeneration);
+    if (SessionResult_IsOk(steered)) {
+      Tui_AcceptSteer(loop->TuiView, text);
+      return;
+    }
+    if (steered.Status == SessionStatus::InvalidState) {
+      FinishTuiTurn(loop);
+      DrainPendingTuiCommands(loop);
+      if (loop->ShouldExit) return;
+      continue;
+    }
+    Tui_CommandError(loop->TuiView, steered.Message);
+    return;
+  }
+  StartTuiTurn(loop, text);
+}
+
 static void RunTuiRepl(InteractiveRuntime* rt) {
   TuiOpts opts;
   opts.ModelName = rt->CurrentModel.Id;
+  opts.Version = SVL(CLIPPI_VERSION);
   opts.Profile = rt->Harness->Config.Stream.Profile;
   opts.Permission = TuiBridge_ToTuiPermissionMode(rt->PermissionMode);
   opts.YoloAcknowledged = rt->YoloAcknowledged;
   opts.Color = (getenv("NO_COLOR") == nullptr);
-  opts.Rounded = rt->Rounded;
-  u8 accentR = 0, accentG = 0, accentB = 0;
-  if (opts.Color && Term_SystemAccent(&accentR, &accentG, &accentB))
-    opts.Accent = Color_NearestXterm256(accentR, accentG, accentB);
+  opts.TrueColor = opts.Color && Term_SupportsTrueColor();
+  opts.Theme = rt->Theme;
   u32 catalogCount = 0;
   opts.Commands = RuntimeCommandCatalog(rt, rt->Mem, &catalogCount);
   opts.CommandCount = catalogCount;
@@ -351,62 +543,65 @@ static void RunTuiRepl(InteractiveRuntime* rt) {
                           rt->ProjectTrusted, SVL("Prompt context loaded.")));
   EmitPromptDiagnostics(rt->Prompt, &commandUx);
   StartUpdateCheck(rt, &commandUx);
-  AppCommandHandlers handlers = RuntimeCommandHandlers(rt);
-  u64 coldDeadline = 0;
-  u64 coldGeneration = 0;
-  for (;;) {
-    MaybeCompactTuiSession(rt, &tui);
+  TuiReplLoop loop = {};
+  loop.Rt = rt;
+  loop.TuiView = &tui;
+  loop.Handlers = RuntimeCommandHandlers(rt);
+  loop.Ux = commandUx;
+  loop.Turn.PromptMem = ArenaCreate((usize)16 << 20);
+  loop.PendingMem = ArenaCreate((usize)16 << 20);
+  loop.Pending = Array_Make<StrView>(&loop.PendingMem, 8);
+  while (!loop.ShouldExit) {
+    if (!loop.Turn.Active) MaybeCompactTuiSession(rt, &tui);
     TuiSubmission submission = {};
-    TuiWaitResult waited = Tui_WaitForSubmitUntil(&tui, &submission, coldDeadline);
+    TuiWaitResult waited = Tui_WaitForSubmitUntil(
+        &tui, &submission, loop.Turn.Active ? 0 : loop.ColdDeadline);
     if (waited == TuiWaitResult::Stopped) break;
     if (waited == TuiWaitResult::Deadline) {
-      coldDeadline = 0;
-      if (coldGeneration == rt->SessionGeneration) RunColdCacheWork(rt, &commandUx);
+      loop.ColdDeadline = 0;
+      if (loop.ColdGeneration == rt->SessionGeneration)
+        RunColdCacheWork(rt, &loop.Ux);
       continue;
     }
-    if (submission.Kind == TuiSubmissionKind::PermissionMode) {
-      AgentPermissionMode mode =
-          TuiBridge_FromTuiPermissionMode(submission.Permission);
-      rt->PermissionMode = mode;
-      rt->PersistedPermissionMode = mode;
-      rt->PermissionModeOverridden = false;
-      if (!RuntimePersistSettings(rt))
-        EmitCommandError(
-            &commandUx,
-            SVL("Permission mode changed, but settings could not be saved."));
-      continue;
+    switch (submission.Kind) {
+      case TuiSubmissionKind::TurnFinished:
+        if (loop.Turn.Active && Atomic_LoadI32(&loop.Turn.Finished)) {
+          FinishTuiTurn(&loop);
+          DrainPendingTuiCommands(&loop);
+        }
+        break;
+      case TuiSubmissionKind::CyclePermission: {
+        AgentPermissionMode mode = AgentHarness_CyclePermissionMode(rt->Harness);
+        if (!RuntimeCommitPermissionMode(rt, mode))
+          EmitCommandError(
+              &loop.Ux,
+              SVL("Permission mode changed, but settings could not be saved."));
+        break;
+      }
+      case TuiSubmissionKind::PermissionAcknowledged:
+        rt->YoloAcknowledged = true;
+        if (!RuntimePersistSettings(rt))
+          EmitCommandError(&loop.Ux,
+                           SVL("Yolo acknowledgement could not be saved."));
+        break;
+      case TuiSubmissionKind::Command:
+        if (loop.Turn.Active)
+          HandleMidTurnCommand(&loop, submission.Text);
+        else
+          ExecuteIdleTuiCommand(&loop, submission.Text);
+        break;
+      case TuiSubmissionKind::Prompt:
+        HandlePromptSubmission(&loop, submission.Text);
+        break;
     }
-    if (submission.Kind == TuiSubmissionKind::PermissionAcknowledged) {
-      rt->YoloAcknowledged = true;
-      if (!RuntimePersistSettings(rt))
-        EmitCommandError(
-            &commandUx,
-            SVL("Yolo acknowledgement could not be saved."));
-      continue;
-    }
-    if (submission.Kind == TuiSubmissionKind::Command) {
-      AppCommandDispatchResult command =
-          RuntimeDispatchCommand(rt, submission.Text, &handlers, &commandUx);
-      if (command.Action == AppLoopAction::Exit) break;
-      if (command.Action == AppLoopAction::ResetSession) RuntimeResetSession(rt, &commandUx);
-      if (!rt->PendingPrompt.Length) continue;
-      submission.Text = rt->PendingPrompt;
-    }
-    Tui_BeginOperation(&tui, SVL("Resolving credentials"));
-    bool authenticated = RuntimeCheckAuth(rt, &commandUx, true);
-    bool cancelled = Tui_EndOperation(&tui);
-    if (!authenticated || cancelled) continue;
-    Atomic_StoreI32(Tui_Abort(&tui), 0);
-    if (!Tui_AcceptPrompt(&tui, submission.Text)) continue;
-    SessionResult run = RunHarnessPrompt(rt->Harness, submission.Text);
-    u32 idleMinutes = RuntimeCacheIdleMinutes(rt);
-    coldDeadline = idleMinutes ? MonotonicMillis() + (u64)idleMinutes * 60000 : 0;
-    coldGeneration = rt->SessionGeneration;
-    if (!SessionResult_IsOk(run))
-      Tui_CommandError(&tui, run.Message);
-    else if (run.Message.Length)
-      Tui_CommandNotice(&tui, run.Message);
   }
+  if (loop.Turn.Active) {
+    AgentHarness_RequestCancel(rt->Harness);
+    Thread_Join(&loop.Turn.Worker);
+    loop.Turn.Active = false;
+  }
+  ArenaRelease(&loop.PendingMem);
+  ArenaRelease(&loop.Turn.PromptMem);
   StopHarnessEventPump(&pump);
   rt->EventPump = nullptr;
   Tui_Stop(&tui);
@@ -849,7 +1044,7 @@ int main(int argc, char** argv) {
       cli.TrustOverride != ProjectTrustOverride::Unspecified;
   runtime.TrustOverride = cli.TrustOverride;
   runtime.DefaultTrust = selected.Settings.DefaultTrust;
-  runtime.Rounded = selected.Settings.Rounded;
+  runtime.Theme = selected.Settings.Theme;
   runtime.Prompt = &promptContext;
   RuntimeSetPromptOptions(&runtime, &promptOptions);
   runtime.Auth = &appAuth;

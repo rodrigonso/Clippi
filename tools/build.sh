@@ -123,6 +123,9 @@ configure_args=(-S "$root" -B "$build_dir"
   "-DCLIPPI_BUILD_EXAMPLES=$example_option"
   "-DCLIPPI_STATIC_LINUX=$static_option"
   "-DCLIPPI_SANITIZE=$sanitize")
+if [[ ! -f "$build_dir/CMakeCache.txt" && -z "${CMAKE_GENERATOR:-}" ]] && command -v ninja >/dev/null 2>&1; then
+  configure_args+=(-G Ninja)
+fi
 if ((core == 0)); then
   if [[ -n "$curl_archive" ]]; then
     [[ "$curl_archive" == /* ]] || curl_archive="$PWD/$curl_archive"

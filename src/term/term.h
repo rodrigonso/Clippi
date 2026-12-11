@@ -21,7 +21,9 @@ struct Term {
 
 bool Term_IsInteractive();
 
-bool Term_SystemAccent(u8* r, u8* g, u8* b);
+bool Term_SupportsTrueColor();
+
+bool Term_PrefersLightTheme();
 
 bool Term_Enter(Term* t);
 

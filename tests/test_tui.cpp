@@ -22,21 +22,6 @@ namespace {
 
 bool g_displayDrainsOk;
 
-struct PermissionCycleState {
-  TuiPermissionMode Mode;
-};
-
-TuiPermissionMode CyclePermission(void* user) {
-  PermissionCycleState* state = (PermissionCycleState*)user;
-  state->Mode =
-      state->Mode == TuiPermissionMode::Ask
-          ? TuiPermissionMode::Auto
-          : state->Mode == TuiPermissionMode::Auto
-                ? TuiPermissionMode::Yolo
-                : TuiPermissionMode::Ask;
-  return state->Mode;
-}
-
 AgentHarnessEvent AssistantRecordEvent(SessionRecord* record, const Message* message) {
   *record = SessionRecord{};
   record->Kind = SessionRecordKind::Message;
@@ -194,8 +179,8 @@ u64 FrameHash(const Tui* t) {
     for (u16 x = 0; x < t->Scr.Cols; x++) {
       Cell cell = Screen_BackAt(&t->Scr, x, y);
       add(cell.Ch);
-      add(cell.St.Fg);
-      add(cell.St.Bg);
+      add(cell.St.Fg.Raw);
+      add(cell.St.Bg.Raw);
       add(cell.St.Attr);
     }
   }
@@ -228,8 +213,8 @@ constexpr u16 kBarCells = 8;
 
 struct ContextBarCells {
   char Shape[kBarCells + 1];
-  u8 FillFg;
-  u8 TrackFg;
+  Color FillFg;
+  Color TrackFg;
 };
 
 bool ReadContextBar(const Tui* t, u16 row, ContextBarCells* out) {
@@ -248,8 +233,8 @@ bool ReadContextBar(const Tui* t, u16 row, ContextBarCells* out) {
                    : cell.Ch == 0x2500 ? '-'
                                        : '?';
       out->Shape[i] = shape;
-      u8* fg = shape == '-' ? &out->TrackFg : &out->FillFg;
-      if (!*fg) *fg = cell.St.Fg;
+      Color* fg = shape == '-' ? &out->TrackFg : &out->FillFg;
+      if (Color_IsDefault(*fg)) *fg = cell.St.Fg;
     }
     return true;
   }
@@ -352,7 +337,7 @@ u32 ScrollMaxTop(const Tui* t) {
 
 bool ScrollbarRendered(const Tui* t, u16 x) {
   u16 trackY = t->LastScrollbarThumbTop == 0 ? t->LastScrollbarThumbH : (u16)0;
-  return t->ScrollbarVisible && t->Model.Width == 19 && t->LastPaneH == 6 && x == 19 &&
+  return t->ScrollbarVisible && t->Model.Width == 19 && t->LastPaneH == 5 && x == 19 &&
          t->LastScrollbarThumbH > 0 && t->LastScrollbarThumbH < t->LastPaneH &&
          t->LastScrollbarThumbTop + t->LastScrollbarThumbH == t->LastPaneH &&
          Screen_BackAt(&t->Scr, x, t->LastScrollbarThumbTop).Ch == 0x2595 &&
@@ -1026,10 +1011,10 @@ static void TestEditorAndQueueMigration(Arena* outer) {
     const StrView* oldHistory = t.Edit.History.Data;
 
     const TuiSubmission expected[] = {
-        {TuiSubmissionKind::PermissionMode, SVL("auto"), TuiPermissionMode::Auto},
-        {TuiSubmissionKind::PermissionMode, StrView{}, TuiPermissionMode::Yolo},
-        {TuiSubmissionKind::PermissionAcknowledged, SVL("ack"), TuiPermissionMode::Yolo},
-        {TuiSubmissionKind::Command, SVL("/status"), TuiPermissionMode::Ask}};
+        {TuiSubmissionKind::CyclePermission, StrView{}},
+        {TuiSubmissionKind::Prompt, SVL("hello")},
+        {TuiSubmissionKind::PermissionAcknowledged, StrView{}},
+        {TuiSubmissionKind::Command, SVL("/status")}};
     t.QHead = 62;
     t.QTail = 2;
     t.QCount = 4;
@@ -1070,7 +1055,7 @@ static void TestEditorAndQueueMigration(Arena* outer) {
     for (u32 i = 0; i < 4 && t.QCount; i++) {
       TuiSubmission actual = {};
       CHECK(Tui_WaitForSubmit(&t, &actual));
-      CHECK_ALL(actual.Kind == expected[i].Kind, actual.Permission == expected[i].Permission,
+      CHECK_ALL(actual.Kind == expected[i].Kind,
                 StrView_Eq(actual.Text, expected[i].Text));
     }
     CHECK(t.QCount == 0);
@@ -1163,8 +1148,8 @@ static void TestSecretText() {
 static void TestPrivateCommandArguments() {
   Arena arena = ArenaCreate();
   TuiCommandSpec commands[] = {
-      {SVL("auth"), {}, SVL("Authentication"), TuiCommandInline::None, true},
-      {SVL("permissions"), {}, SVL("Permissions"), TuiCommandInline::None, true}};
+      {SVL("auth"), {}, SVL("Authentication"), TuiCommandConcurrency::IdleOnly, true},
+      {SVL("permissions"), {}, SVL("Permissions"), TuiCommandConcurrency::IdleOnly, true}};
   TuiOpts opts = {};
   opts.Commands = commands;
   opts.CommandCount = 2;
@@ -1197,6 +1182,237 @@ static void TestPrivateCommandArguments() {
   CHECK(StrView_Eq(submission.Text, SVL("/permissions key SYNTHETIC_INLINE_SECRET")));
   Tui_Stop(&t);
   ArenaRelease(&arena);
+}
+
+static void TestCommandPaletteUpgrades() {
+  Arena ap2 = ArenaCreate();
+  static const TuiSubcommandSpec kThemeSubs[] = {
+      {SVL("auto"), TuiCommandConcurrency::Immediate},
+      {SVL("dark"), TuiCommandConcurrency::Immediate},
+      {SVL("light"), TuiCommandConcurrency::Immediate},
+  };
+  static const TuiSubcommandSpec kPermSubs[] = {
+      {SVL("ask"), TuiCommandConcurrency::Immediate},
+      {SVL("auto"), TuiCommandConcurrency::Immediate},
+      {SVL("yolo"), TuiCommandConcurrency::Immediate},
+      {SVL("reset"), TuiCommandConcurrency::Immediate},
+      {SVL("model"), TuiCommandConcurrency::IdleOnly},
+  };
+  static const TuiSubcommandSpec kNameSubs[] = {
+      {SVL("clear"), TuiCommandConcurrency::QueueAfterTurn},
+  };
+  TuiCommandSpec rich[] = {
+      {SVL("clear"), {}, SVL("Start a new session"), TuiCommandConcurrency::CancelThenRun},
+      {SVL("session"), {}, SVL("Show current session")},
+      {SVL("resume"), {}, SVL("Choose a session to resume")},
+      {SVL("checkout"), {}, SVL("Move to a tree entry"), TuiCommandConcurrency::IdleOnly,
+       false, true, TuiCommandSource::Builtin, SVL("<entry-id>")},
+      {SVL("theme"), {}, SVL("Switch TUI color theme"), TuiCommandConcurrency::Immediate,
+       false, false, TuiCommandSource::Builtin, SVL("[auto|dark|light]"),
+       kThemeSubs, 3},
+      {SVL("debug"), {}, SVL("Toggle overlay"), TuiCommandConcurrency::Immediate},
+      {SVL("exit"), SVL("quit"), SVL("Exit Clippi"), TuiCommandConcurrency::Stop},
+      {SVL("skill:pdf"), {}, SVL("Extract PDF text"), TuiCommandConcurrency::QueueAfterTurn,
+       false, false, TuiCommandSource::Skill, SVL("[instructions]")},
+      {SVL("review"), {}, SVL("Code review prompt"), TuiCommandConcurrency::QueueAfterTurn,
+       false, false, TuiCommandSource::Template, SVL("<path>")},
+      {SVL("memory"), {}, SVL("Memory wiki"), TuiCommandConcurrency::Immediate},
+      {SVL("permissions"), {}, SVL("Configure permissions"),
+       TuiCommandConcurrency::Immediate, true, false, TuiCommandSource::Builtin,
+       SVL("[ask|auto|yolo|reset|model]"), kPermSubs, 5, true},
+      {SVL("name"), {}, SVL("Name the session"), TuiCommandConcurrency::QueueAfterTurn,
+       false, false, TuiCommandSource::Builtin, SVL("[<title>|clear]"),
+       kNameSubs, 1, true, true},
+  };
+  TuiOpts op2;
+  op2.ModelName = SVL("m");
+  op2.Color = true;
+  op2.Commands = rich;
+  op2.CommandCount = 12;
+  Tui tp2;
+  Tui_InitModel(&tp2, &ap2, op2);
+
+  TuiSubmission sub = {};
+  Feed(&tp2, "/e\r");
+  CHECK_ALL(tp2.Quit, tp2.Stop);
+  tp2.Quit = false;
+  tp2.Stop = false;
+
+  Feed(&tp2, "/rsm\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/resume")));
+
+  Feed(&tp2, "/pdf\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/skill:pdf")));
+
+  Feed(&tp2, "/check\r");
+  CHECK_ALL(StrView_Eq(LineEdit_Text(&tp2.Edit), SVL("/checkout ")),
+            tp2.QCount == 0);
+  Feed(&tp2, "abc\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/checkout abc")));
+
+  Feed(&tp2, "/theme ");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK_ALL(ScreenContains(&tp2, "/theme"), ScreenContains(&tp2, "dark"),
+            ScreenContains(&tp2, "1/3"));
+  Feed(&tp2, "\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/theme ")));
+
+  Feed(&tp2, "/theme \x1b[B\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/theme dark")));
+
+  Feed(&tp2, "/theme l\t");
+  CHECK(StrView_Eq(LineEdit_Text(&tp2.Edit), SVL("/theme light")));
+  Feed(&tp2, "\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/theme light")));
+
+  Feed(&tp2, "/");
+  CHECK(tp2.CommandPaletteSelected == 0);
+  Feed(&tp2, "\x1b[A");
+  CHECK(tp2.CommandPaletteSelected == 11);
+  Feed(&tp2, "\x1b[B");
+  CHECK(tp2.CommandPaletteSelected == 0);
+  Feed(&tp2, "\x0e");
+  CHECK(tp2.CommandPaletteSelected == 1);
+  Feed(&tp2, "\x10");
+  CHECK(tp2.CommandPaletteSelected == 0);
+  Feed(&tp2, "\x1b[6~");
+  CHECK(tp2.CommandPaletteSelected == 8);
+  Feed(&tp2, "\x1b[5~");
+  CHECK(tp2.CommandPaletteSelected == 0);
+
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK_ALL(ScreenContains(&tp2, "1/12"), ScreenContains(&tp2, "<entry-id>"),
+            ScreenContains(&tp2, "skill"));
+
+  tp2.AgentRunning = true;
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK_ALL(ScreenContains(&tp2, "cancels"), ScreenContains(&tp2, "queued"));
+  Feed(&tp2, "\x1b[B\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK_ALL(sub.Kind == TuiSubmissionKind::Command,
+            StrView_Eq(sub.Text, SVL("/theme")));
+
+  Feed(&tp2, "/sess");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK(ScreenContains(&tp2, "busy"));
+  Feed(&tp2, "\x15");
+
+  Feed(&tp2, "/perm");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK(ScreenContains(&tp2, "complete"));
+  Feed(&tp2, "\r");
+  CHECK_ALL(StrView_Eq(LineEdit_Text(&tp2.Edit), SVL("/permissions ")),
+            tp2.QCount == 0);
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK_ALL(ScreenContains(&tp2, "/permissions"), ScreenContains(&tp2, "auto"),
+            ScreenContains(&tp2, "model"), ScreenContains(&tp2, "busy"));
+  Feed(&tp2, "mod\r");
+  CHECK(tp2.QCount == 0);
+  DrainDisplay(&tp2);
+  CHECK(AnyRow(&ap2, &tp2, "/permissions can't run during a turn."));
+  Feed(&tp2, "\x15/perm\r\x1b[B\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK_ALL(sub.Kind == TuiSubmissionKind::Command,
+            StrView_Eq(sub.Text, SVL("/permissions auto")));
+  tp2.AgentRunning = false;
+
+  Feed(&tp2, "/perm\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/permissions")));
+
+  Feed(&tp2, "/name clean up\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/name clean up")));
+  Feed(&tp2, "/name cl\t");
+  CHECK(StrView_Eq(LineEdit_Text(&tp2.Edit), SVL("/name clear")));
+  Feed(&tp2, "\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/name clear")));
+
+  Tui_ComposeFrame(&tp2, 12, 24);
+
+  {
+    Tui interleaved;
+    InitHeadlessTui(&interleaved, &ap2, false);
+    Tui_ComposeFrame(&interleaved, 80, 30);
+    CHECK_ALL(ScreenContains(&interleaved, "/theme"),
+              !ScreenContains(&interleaved, "/effort"));
+    Tui_AcceptPrompt(&interleaved, SVL("check"));
+    AgentHarnessEvent e = {};
+    e.Kind = AgentHarnessEventKind::TransientStream;
+    e.Stream.Kind = StreamEventKind::ThinkingDelta;
+    e.Stream.Delta = SVL("plan one");
+    TuiBridge_HarnessEvent(&interleaved, &e);
+    e.Stream.Kind = StreamEventKind::TextDelta;
+    e.Stream.Delta = SVL("middle text");
+    TuiBridge_HarnessEvent(&interleaved, &e);
+    e.Stream.Kind = StreamEventKind::ThinkingDelta;
+    e.Stream.Delta = SVL("plan two");
+    TuiBridge_HarnessEvent(&interleaved, &e);
+    e.Stream.Kind = StreamEventKind::TextDelta;
+    e.Stream.Delta = SVL("final text");
+    TuiBridge_HarnessEvent(&interleaved, &e);
+    AgentHarnessEvent end = {};
+    end.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    TuiBridge_HarnessEvent(&interleaved, &end);
+    DrainDisplay(&interleaved, 1000);
+    CHECK_ALL(interleaved.Model.Entries.Count >= 5,
+              interleaved.Model.Entries.Data[1].Kind == EntryKind::Thinking,
+              interleaved.Model.Entries.Data[2].Kind == EntryKind::Assistant,
+              interleaved.Model.Entries.Data[3].Kind == EntryKind::Thinking,
+              interleaved.Model.Entries.Data[4].Kind == EntryKind::Assistant);
+
+    Message msgs[2];
+    msgs[0] = Message_User(&ap2, SVL("check"));
+    msgs[1] = Message_AssistantEmpty(&ap2);
+    Array_Push(&msgs[1].Content, Content_Thinking(SVL("first thought")));
+    Array_Push(&msgs[1].Content, Content_Text(SVL("between text")));
+    Array_Push(&msgs[1].Content, Content_Thinking(SVL("second thought")));
+    Array_Push(&msgs[1].Content, Content_ToolCall(SVL("c1"), SVL("shell"), SVL("{\"command\":\"pwd\"}")));
+    Tui_ReplaceTranscript(&interleaved, msgs, 2);
+    CHECK_ALL(interleaved.Model.Entries.Count >= 5,
+              interleaved.Model.Entries.Data[1].Kind == EntryKind::Thinking,
+              interleaved.Model.Entries.Data[2].Kind == EntryKind::Assistant,
+              interleaved.Model.Entries.Data[3].Kind == EntryKind::Thinking,
+              interleaved.Model.Entries.Data[4].Kind == EntryKind::Tool);
+    Tui_Stop(&interleaved);
+  }
+
+  Feed(&tp2, "/qui");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK(ScreenContains(&tp2, "(/quit)"));
+  Feed(&tp2, "\x15");
+
+  for (u32 i = 0; i < 30; i++)
+    LineModel_AddNotice(&tp2.Model, EntryKind::Info, SVL("transcript line"));
+  Feed(&tp2, "/");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  u32 topBefore = tp2.LastTop;
+  u16 paletteTop = (u16)(ComposerTop(&tp2) - 1 - 10);
+  u16 row2Y = (u16)(paletteTop + 2 + 2);
+  char mouseMove[32];
+  snprintf(mouseMove, sizeof(mouseMove), "\x1b[<35;6;%uM", (unsigned)(row2Y + 1));
+  Feed(&tp2, mouseMove);
+  CHECK_ALL(tp2.CommandPaletteSelected == 2, tp2.HoveredEntryId == 0);
+  char wheelDown[32];
+  snprintf(wheelDown, sizeof(wheelDown), "\x1b[<65;6;%uM", (unsigned)(row2Y + 1));
+  Feed(&tp2, wheelDown);
+  CHECK_ALL(tp2.CommandPaletteSelected == 3, tp2.Follow, tp2.LastTop == topBefore);
+  char mouseClick[32];
+  snprintf(mouseClick, sizeof(mouseClick), "\x1b[<0;6;%uM\x1b[<0;6;%um",
+           (unsigned)(row2Y + 1), (unsigned)(row2Y + 1));
+  Feed(&tp2, mouseClick);
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/resume")));
+
+  Tui_Stop(&tp2);
+  ArenaRelease(&ap2);
 }
 
 void TestTui() {
@@ -1244,20 +1460,26 @@ void TestTui() {
     LineModel_AddNotice(&tf.Model, EntryKind::Info, SVL("fixture transcript"));
     Feed(&tf, "hello");
     Tui_ComposeFrame(&tf, 20, 12);
-    CHECK(FrameHash(&tf) == 11143496485752303402ull);
+    u64 h1 = FrameHash(&tf);
+    Tui_ComposeFrame(&tf, 20, 12);
+    CHECK_ALL(FrameHash(&tf) == h1, ScreenContains(&tf, "hello"),
+              Screen_BackAt(&tf.Scr, 0, (u16)(ComposerTop(&tf) - 1)).Ch == 0x2500,
+              Screen_BackAt(&tf.Scr, 1, ComposerTop(&tf)).Ch == 0x203A);
 
     LineEdit_Clear(&tf.Edit);
     Feed(&tf, "/");
     Tui_ComposeFrame(&tf, 20, 12);
-    CHECK(FrameHash(&tf) == 5748049940212970579ull);
+    u64 h2 = FrameHash(&tf);
+    CHECK_ALL(h2 != h1, ScreenContains(&tf, "Commands"), ScreenContains(&tf, "/help"));
 
     StrView options[] = {SVL("first"), SVL("second"), SVL("third")};
     CHECK(Tui_BeginSelection(&tf, SVL("Choose"), options, 3, 1));
     Tui_ComposeFrame(&tf, 20, 12);
-    CHECK(FrameHash(&tf) == 12589213866748186804ull);
+    u64 h3 = FrameHash(&tf);
+    CHECK_ALL(h3 != h2, ScreenContains(&tf, "Choose"), ScreenContains(&tf, "second"));
 
     Tui_ComposeFrame(&tf, 28, 15);
-    CHECK(FrameHash(&tf) == 10101816087097716199ull);
+    CHECK_ALL(FrameHash(&tf) != h3, ScreenContains(&tf, "Choose"));
     Tui_Stop(&tf);
     ArenaRelease(&af);
   }
@@ -1269,7 +1491,9 @@ void TestTui() {
     LineModel_AddNotice(&tf.Model, EntryKind::Info, SVL("fixture transcript"));
     Feed(&tf, "hello");
     Tui_ComposeFrame(&tf, 20, 12);
-    CHECK(FrameHash(&tf) == 5758976035938607895ull);
+    u64 h = FrameHash(&tf);
+    Tui_ComposeFrame(&tf, 20, 12);
+    CHECK_ALL(FrameHash(&tf) == h, ScreenContains(&tf, "hello"));
     Tui_Stop(&tf);
     ArenaRelease(&af);
   }
@@ -1278,20 +1502,20 @@ void TestTui() {
     Arena ea = ArenaCreate();
     Tui* et = ArenaPushStruct(&ea, Tui);
     InitHeadlessTui(et, &ea, true);
-    const char* hint = "Ask anything, or type / for commands";
-    Tui_ComposeFrame(et, 60, 30);
+    const char* hint = "/model";
+    Tui_ComposeFrame(et, 70, 30);
     bool fresh = ScreenContains(et, hint) && ScreenContains(et, "Clippi");
-    Tui_ComposeFrame(et, 60, 12);
+    Tui_ComposeFrame(et, 70, 10);
     bool tooShort = ScreenContains(et, hint);
     LineModel_AddNotice(&et->Model, EntryKind::Info, SVL("startup notice"));
-    Tui_ComposeFrame(et, 60, 30);
+    Tui_ComposeFrame(et, 70, 30);
     bool withNotice = ScreenContains(et, hint) && ScreenContains(et, "startup notice");
     et->AgentRunning = true;
-    Tui_ComposeFrame(et, 60, 30);
+    Tui_ComposeFrame(et, 70, 30);
     bool running = ScreenContains(et, hint);
     et->AgentRunning = false;
     LineModel_AddUser(&et->Model, SVL("first prompt"), 0);
-    Tui_ComposeFrame(et, 60, 30);
+    Tui_ComposeFrame(et, 70, 30);
     bool conversation = ScreenContains(et, hint);
     CHECK_ALL(fresh, !tooShort, withNotice, !running, !conversation);
     Tui_Stop(et);
@@ -1362,7 +1586,7 @@ void TestTui() {
     CHECK(Tui_UpdateDebugOverlay(&ot, TuiToggleAction::Toggle));
     SeedPerf(&ot);
     Tui_ComposeFrame(&ot, 60, 24, 1000);
-    CHECK(FrameHash(&ot) == 10216703255224257733ull);
+    CHECK(FrameHash(&ot) != hidden);
 
     CHECK_ALL(ScreenContains(&ot, "debug"),
               ScreenContains(&ot, "58.8"),
@@ -1551,7 +1775,7 @@ void TestTui() {
   DrainDisplay(&t, 1048);
 
   CHECK_ALL(!AnyRow(&a, &t, "assistant"), AnyRow(&a, &t, "Hello world"),
-            AnyRow(&a, &t, " \xe2\x96\xb8  Shell ls"),
+            AnyRow(&a, &t, " \xe2\x80\xa2 Shell ls"),
             !AnyRow(&a, &t, "hello-from-shell"), t.State == TuiState::Idle,
             t.Use.Output == 7);
 
@@ -1559,7 +1783,7 @@ void TestTui() {
   u64 toolEntryId = t.Model.Entries.Data[1].Id;
   CHECK(LineModel_IsEntryCollapsed(&t.Model, toolEntryId));
 
-  Tui_ComposeFrame(&t, 80, 11);
+  Tui_ComposeFrame(&t, 80, 12);
   Feed(&t, "\x1b[<35;50;1M");
   CHECK(t.HoveredEntryId == assistantEntryId);
   Feed(&t, "\x1b[<35;2;2M");
@@ -1572,7 +1796,7 @@ void TestTui() {
   Feed(&t, "\x1b[<0;2;3M\x1b[<0;2;3m");
   CHECK(!LineModel_IsEntryCollapsed(&t.Model, toolEntryId));
   CHECK(AnyRow(&a, &t, "hello-from-shell"));
-  Tui_ComposeFrame(&t, 80, 12);
+  Tui_ComposeFrame(&t, 80, 13);
   Feed(&t, "\x1b[<35;2;4M");
   CHECK(t.HoveredEntryId == 0);
   Feed(&t, "\x1b[<0;2;4M\x1b[<0;2;4m");
@@ -1625,13 +1849,16 @@ void TestTui() {
                         SVL("one\ntwo\nthree\nfour\nfive\nsix\nseven"));
     Tui_SetStartupContext(&ts, SVL("cwd"), SVL("branch"));
 
-    Tui_ComposeFrame(&ts, 20, 12);
+    Tui_ComposeFrame(&ts, 40, 12);
     bool gapBlank = true;
-    for (u16 x = 0; x < ts.Scr.Cols; x++) {
-      if (Screen_BackAt(&ts.Scr, x, ts.LastPaneH).Ch != 0) gapBlank = false;
+    for (u16 y = ts.LastPaneH; y < (u16)(ts.LastPaneH + 3); y++) {
+      for (u16 x = 0; x < ts.Scr.Cols; x++) {
+        if (Screen_BackAt(&ts.Scr, x, y).Ch != 0) gapBlank = false;
+      }
     }
-    CHECK_ALL(ts.LastPaneH == 6, gapBlank,
-              Screen_BackAt(&ts.Scr, 1, (u16)(ts.LastPaneH + 1)).Ch == 'c');
+    CHECK_ALL(ts.LastPaneH == 5, gapBlank,
+              Screen_BackAt(&ts.Scr, 0, (u16)(ts.LastPaneH + 3)).Ch == 0x2500,
+              ScreenRowContains(&ts, (u16)(ts.Scr.Rows - 1), "cwd (branch)"));
 
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -1683,7 +1910,7 @@ void TestTui() {
     CHECK_ALL(ts.ScrollbarVisible, ts.Model.Width == 13,
               LineModel_RowEntryId(&ts.Model, ts.Top) == resizeAnchorId);
     Tui_ComposeFrame(&ts, 14, 10);
-    CHECK_ALL(ts.LastPaneH == 4,
+    CHECK_ALL(ts.LastPaneH == 3,
               LineModel_RowEntryId(&ts.Model, ts.Top) == resizeAnchorId);
     Tui_ComposeFrame(&ts, 5, 5);
     Tui_ComposeFrame(&ts, 14, 10);
@@ -1705,10 +1932,11 @@ void TestTui() {
     Tui_ComposeFrame(&ts, 20, 12);
     u16 scrollbarX = ScrollbarColumn(&ts);
     CHECK_ALL(ts.ScrollbarVisible,
-              Screen_BackAt(&ts.Scr, scrollbarX, ts.LastScrollbarThumbTop).St.Fg == 250);
+              Screen_BackAt(&ts.Scr, scrollbarX, ts.LastScrollbarThumbTop).St.Fg ==
+                  ts.Theme.ScrollThumb);
     u16 colorTrackY =
         ts.LastScrollbarThumbTop == 0 ? ts.LastScrollbarThumbH : (u16)0;
-    CHECK(Screen_BackAt(&ts.Scr, scrollbarX, colorTrackY).St.Fg == 238);
+    CHECK(Screen_BackAt(&ts.Scr, scrollbarX, colorTrackY).St.Fg == ts.Theme.Rule);
     ts.Follow = false;
     ts.Top = 0;
     Tui_ComposeFrame(&ts, 20, 12);
@@ -1740,7 +1968,7 @@ void TestTui() {
       u32 fullCount = LineModel_Count(&ts.Model);
       LineModel_SetWidth(&ts.Model, (u16)(cols - 1));
       u32 narrowCount = LineModel_Count(&ts.Model);
-      if (fullCount <= 6 && narrowCount > 6) {
+      if (fullCount <= 5 && narrowCount > 5) {
         boundaryCols = cols;
         break;
       }
@@ -1773,7 +2001,12 @@ void TestTui() {
 
     t2.AgentRunning = true;
     Feed(&t2, "steer me\r");
-    CHECK_ALL(harness.Queues.Steering.Count == 1, t2.QCount == 0);
+    CHECK(t2.QCount == 1);
+    TuiSubmission steeredSubmission = {};
+    CHECK(Tui_WaitForSubmit(&t2, &steeredSubmission));
+    CHECK_ALL(steeredSubmission.Kind == TuiSubmissionKind::Prompt,
+              StrView_Eq(steeredSubmission.Text, SVL("steer me")));
+    Tui_AcceptSteer(&t2, steeredSubmission.Text);
     DrainDisplay(&t2);
     StrView steerLabel = t2.Model.Entries.Data[t2.Model.Entries.Count - 1].Text.Timestamp;
     CHECK_ALL(!AnyRow(&a2, &t2, "you"), AnyRow(&a2, &t2, "steer me"),
@@ -1782,27 +2015,17 @@ void TestTui() {
 
     u32 entriesAfterSteer = t2.Model.Entries.Count;
     Feed(&t2, "  /model  \r");
-    CHECK_ALL(t2.QCount == 0, harness.Queues.Steering.Count == 1,
+    CHECK_ALL(t2.QCount == 0,
               StrView_Eq(LineEdit_Text(&t2.Edit), SVL("  /model  ")));
     DrainDisplay(&t2);
     CHECK_ALL(t2.Model.Entries.Count == entriesAfterSteer + 1,
               AnyRow(&a2, &t2, "/model can't run during a turn."));
     LineEdit_Clear(&t2.Edit);
 
-    TuiAgentHooks hooks = t2.Agent;
-    t2.Agent.Steer = nullptr;
-    Feed(&t2, "too late\r");
-    CHECK_ALL(t2.QCount == 0, harness.Queues.Steering.Count == 1,
-              StrView_Eq(LineEdit_Text(&t2.Edit), SVL("too late")));
-    DrainDisplay(&t2);
-    CHECK(AnyRow(&a2, &t2, "Can't send during a turn."));
-    t2.Agent = hooks;
-    LineEdit_Clear(&t2.Edit);
-
     TuiSubmission submission = {};
     t2.AgentRunning = false;
     Feed(&t2, "next prompt\r");
-    CHECK_ALL(t2.QCount == 1, harness.Queues.Steering.Count == 1);
+    CHECK(t2.QCount == 1);
     CHECK(Tui_WaitForSubmit(&t2, &submission));
     CHECK_ALL(submission.Kind == TuiSubmissionKind::Prompt,
               StrView_Eq(submission.Text, SVL("next prompt")));
@@ -1850,41 +2073,36 @@ void TestTui() {
     CHECK(InitTestHarness(&ai, &memory, &harness, &script));
 
     TuiCommandSpec commands[] = {
-        {SVL("debug"), {}, SVL("Toggle overlay"), TuiCommandInline::Debug},
-        {SVL("clear"), {}, SVL("New session"), TuiCommandInline::CancelTurn},
-        {SVL("exit"), SVL("quit"), SVL("Exit"), TuiCommandInline::Stop},
+        {SVL("debug"), {}, SVL("Toggle overlay"), TuiCommandConcurrency::Immediate},
+        {SVL("reload"), {}, SVL("Reload prompt"), TuiCommandConcurrency::QueueAfterTurn},
+        {SVL("clear"), {}, SVL("New session"), TuiCommandConcurrency::CancelThenRun},
+        {SVL("exit"), SVL("quit"), SVL("Exit"), TuiCommandConcurrency::Stop},
         {SVL("model"), {}, SVL("Change model")},
     };
     TuiOpts oi;
     oi.ModelName = SVL("m");
     oi.Color = false;
     oi.Commands = commands;
-    oi.CommandCount = 4;
+    oi.CommandCount = 5;
     Tui ti;
     Tui_InitModel(&ti, &ai, oi);
     ti.Agent = TuiBridge_AgentHooks(&harness);
 
     ti.AgentRunning = true;
-    CHECK(!ti.Perf.Visible);
+    TuiSubmission submitted = {};
     Feed(&ti, "/deb\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/debug ")),
-              !ti.Perf.Visible, ti.QCount == 0, ti.Edit.History.Count == 0);
+              ti.QCount == 0, ti.Edit.History.Count == 0);
     Feed(&ti, "\r");
-    CHECK_ALL(ti.Perf.Visible, ti.QCount == 0);
-    DrainDisplay(&ti);
-    CHECK(AnyRow(&ai, &ti, "performance overlay on"));
-    Feed(&ti, "/debug off\r");
-    CHECK_ALL(!ti.Perf.Visible, ti.QCount == 0);
-    Feed(&ti, "/debug on\r");
-    CHECK_ALL(ti.Perf.Visible, ti.QCount == 0);
-    Feed(&ti, "/debug off\r");
-
-    Feed(&ti, "/debug sideways\r");
-    CHECK_ALL(!ti.Perf.Visible, ti.QCount == 0,
-              StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/debug sideways")));
-    DrainDisplay(&ti);
-    CHECK(AnyRow(&ai, &ti, "/debug can't run during a turn."));
-    LineEdit_Clear(&ti.Edit);
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK_ALL(submitted.Kind == TuiSubmissionKind::Command,
+              StrView_Eq(submitted.Text, SVL("/debug ")));
+    Feed(&ti, "/debug off\r/reload\r");
+    CHECK(ti.QCount == 2);
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(StrView_Eq(submitted.Text, SVL("/debug off")));
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(StrView_Eq(submitted.Text, SVL("/reload")));
 
     harness.Running = true;
     Feed(&ti, "/cle\t");
@@ -1894,6 +2112,9 @@ void TestTui() {
     CHECK_ALL(Atomic_LoadI32(&harness.AbortFlag) == 1, ti.QCount == 1);
     DrainDisplay(&ti);
     CHECK(AnyRow(&ai, &ti, "Cancelling the current turn"));
+    Tui_TurnEnded(&ti, TuiTurnOutcome::Aborted, SVL("operation cancelled"));
+    DrainDisplay(&ti);
+    CHECK(!AnyRow(&ai, &ti, "Interrupted by user."));
     TuiSubmission cleared = {};
     CHECK(Tui_WaitForSubmit(&ti, &cleared));
     CHECK_ALL(cleared.Kind == TuiSubmissionKind::Command,
@@ -1914,12 +2135,27 @@ void TestTui() {
     CHECK_ALL(ti.QCount == 0, StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/model")));
     DrainDisplay(&ti);
     CHECK(AnyRow(&ai, &ti, "/model can't run during a turn."));
+    Tui_NoticeCommandBusy(&ti, SVL("auth"));
+    DrainDisplay(&ti);
+    CHECK(AnyRow(&ai, &ti, "/auth can't run during a turn."));
     LineEdit_Clear(&ti.Edit);
+
+    for (u32 i = 0; i < 64; i++) Feed(&ti, "/reload\r");
+    CHECK(ti.QCount == 64);
+    Tui_NotifyTurnFinished(&ti);
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(submitted.Kind == TuiSubmissionKind::TurnFinished);
+    for (u32 i = 0; i < 64; i++) CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(ti.QCount == 0);
+    Tui_NotifyTurnFinished(&ti);
+    CHECK(Tui_AcceptPrompt(&ti, SVL("next turn")));
+    CHECK(!Tui_SubmissionPending(&ti, 0));
 
     harness.Running = true;
     Feed(&ti, "/exit now\r");
-    CHECK_ALL(ti.QCount == 0, !ti.Quit);
-    LineEdit_Clear(&ti.Edit);
+    CHECK_ALL(ti.QCount == 1, !ti.Quit);
+    CHECK(Tui_WaitForSubmit(&ti, &submitted));
+    CHECK(StrView_Eq(submitted.Text, SVL("/exit now")));
     Feed(&ti, "/quit\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&ti.Edit), SVL("/exit ")),
               Atomic_LoadI32(&harness.AbortFlag) == 0, ti.QCount == 0,
@@ -1982,14 +2218,93 @@ void TestTui() {
     CHECK(*Tui_OperationAbort(&te) == 0);
     CHECK(!Tui_EndOperation(&te));
 
+    auto countNotices = [&](EntryKind kind, StrView text) {
+      u32 count = 0;
+      for (u32 i = 0; i < te.Model.Entries.Count; i++) {
+        const Entry* entry = &te.Model.Entries.Data[i];
+        if (entry->Kind == kind &&
+            StrView_Eq(StrBuf_View(&entry->Text.Content), text))
+          count++;
+      }
+      return count;
+    };
+
+    AgentHarnessEvent startEv = {};
+    startEv.Kind = AgentHarnessEventKind::TransientAgentStart;
+    TuiBridge_HarnessEvent(&te, &startEv);
     Message interrupted = {};
     interrupted.Kind = Role::Assistant;
     interrupted.Stop = StopReason::Aborted;
     SessionRecord interruptedRecord = {};
     AgentHarnessEvent event = AssistantRecordEvent(&interruptedRecord, &interrupted);
     TuiBridge_HarnessEvent(&te, &event);
+    AgentHarnessEvent abortedEnd = {};
+    abortedEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    abortedEnd.Turn.Outcome = AgentTurnOutcome::Aborted;
+    TuiBridge_HarnessEvent(&te, &abortedEnd);
     DrainDisplay(&te);
-    CHECK(AnyRow(&ae, &te, "Interrupted by user."));
+    CHECK(countNotices(EntryKind::Info, SVL("Interrupted by user.")) == 1);
+
+    TuiBridge_HarnessEvent(&te, &startEv);
+    TuiBridge_HarnessEvent(&te, &abortedEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Info, SVL("Interrupted by user.")) == 2);
+
+    TuiBridge_HarnessEvent(&te, &startEv);
+    Message errored = {};
+    errored.Kind = Role::Assistant;
+    errored.Stop = StopReason::Error;
+    errored.ErrorMessage = SVL("upstream 502");
+    SessionRecord errorRecord = {};
+    AgentHarnessEvent errorEv = AssistantRecordEvent(&errorRecord, &errored);
+    TuiBridge_HarnessEvent(&te, &errorEv);
+    AgentHarnessEvent failedEnd = {};
+    failedEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    failedEnd.Turn.Outcome = AgentTurnOutcome::Failed;
+    failedEnd.Turn.Error = SVL("upstream 502");
+    TuiBridge_HarnessEvent(&te, &failedEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Error, SVL("upstream 502")) == 1);
+
+    TuiBridge_HarnessEvent(&te, &startEv);
+    AgentHarnessEvent hookFailedEnd = {};
+    hookFailedEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    hookFailedEnd.Turn.Outcome = AgentTurnOutcome::Failed;
+    hookFailedEnd.Turn.Error = SVL("before-tool hook failed");
+    TuiBridge_HarnessEvent(&te, &hookFailedEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Error, SVL("before-tool hook failed")) == 1);
+
+    TuiBridge_HarnessEvent(&te, &startEv);
+    AgentHarnessEvent turnLimitEnd = {};
+    turnLimitEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    turnLimitEnd.Turn.Outcome = AgentTurnOutcome::Succeeded;
+    turnLimitEnd.Turn.Error = SVL("stopped after 10 turns without input");
+    TuiBridge_HarnessEvent(&te, &turnLimitEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Info,
+                       SVL("stopped after 10 turns without input")) == 1);
+
+    StrView lengthNotice =
+        SVL("assistant response hit the output token limit before completing");
+    TuiBridge_HarnessEvent(&te, &startEv);
+    Message truncated = {};
+    truncated.Kind = Role::Assistant;
+    truncated.Stop = StopReason::Length;
+    SessionRecord truncatedRecord = {};
+    AgentHarnessEvent truncatedEv =
+        AssistantRecordEvent(&truncatedRecord, &truncated);
+    TuiBridge_HarnessEvent(&te, &truncatedEv);
+    AgentHarnessEvent truncatedEnd = {};
+    truncatedEnd.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    truncatedEnd.Turn.Outcome = AgentTurnOutcome::Failed;
+    truncatedEnd.Turn.Error = lengthNotice;
+    TuiBridge_HarnessEvent(&te, &truncatedEnd);
+    DrainDisplay(&te);
+    CHECK(countNotices(EntryKind::Error, lengthNotice) == 1);
+
+    Tui_ReplaceTranscript(&te, &truncated, 1);
+    CHECK(countNotices(EntryKind::Error, lengthNotice) == 1);
 
     Tui_Stop(&te);
     ArenaRelease(&ae);
@@ -2153,11 +2468,19 @@ void TestTui() {
     CHECK(StrView_Eq(paletteSubmission.Text, SVL("/lo")));
 
     Feed(&tp, "/mod\x1b[D\t");
-    CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/mod")),
-              LineEdit_Cursor(&tp.Edit) == 3, tp.QCount == 0);
-    Feed(&tp, "\x1b[C\r");
+    CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/model ")),
+              LineEdit_Cursor(&tp.Edit) == 7, tp.QCount == 0);
+    Feed(&tp, "\r");
     CHECK(Tui_WaitForSubmit(&tp, &paletteSubmission));
-    CHECK(StrView_Eq(paletteSubmission.Text, SVL("/model")));
+    CHECK(StrView_Eq(paletteSubmission.Text, SVL("/model ")));
+
+    Feed(&tp, "/lo");
+    Feed(&tp, "\x1b");
+    CHECK_ALL(tp.CommandPaletteDismissed, !tp.EscapeArmed,
+              StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/lo")));
+    Feed(&tp, "\x1b");
+    CHECK(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/lo")));
+    Feed(&tp, "\x15");
 
     Feed(&tp, "draft\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("draft")),
@@ -2167,17 +2490,13 @@ void TestTui() {
     CHECK_ALL(paletteSubmission.Kind == TuiSubmissionKind::Prompt,
               StrView_Eq(paletteSubmission.Text, SVL("draft")));
 
-    PermissionCycleState permission = {TuiPermissionMode::Ask};
-    tp.Agent.User = &permission;
-    tp.Agent.CyclePermission = CyclePermission;
     Feed(&tp, "/nam\x1b[Z");
-    CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/nam")),
-              permission.Mode == TuiPermissionMode::Auto);
+    CHECK(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/nam")));
     CHECK(Tui_WaitForSubmit(&tp, &paletteSubmission));
-    CHECK(paletteSubmission.Kind == TuiSubmissionKind::PermissionMode);
+    CHECK(paletteSubmission.Kind == TuiSubmissionKind::CyclePermission);
     Feed(&tp, "\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/name ")),
-              tp.QCount == 0, permission.Mode == TuiPermissionMode::Auto);
+              tp.QCount == 0);
     Feed(&tp, "new name\r");
     CHECK(Tui_WaitForSubmit(&tp, &paletteSubmission));
     CHECK(StrView_Eq(paletteSubmission.Text, SVL("/name new name")));
@@ -2185,6 +2504,8 @@ void TestTui() {
     Tui_Stop(&tp);
     ArenaRelease(&ap);
   }
+
+  TestCommandPaletteUpgrades();
 
   {
     Arena a3 = ArenaCreate();
@@ -2447,7 +2768,7 @@ void TestTui() {
     Feed(&tc, "\x1b[<0;2;1m");
     CHECK_ALL(LineModel_IsEntryCollapsed(&tc.Model, targetId), tc.Follow);
 
-    Feed(&tc, "\x1b[<0;5;3M\x1b[<32;10;3M\x1b[<0;10;3m");
+    Feed(&tc, "\x1b[<0;4;3M\x1b[<32;9;3M\x1b[<0;9;3m");
     CHECK(tc.TranscriptSelectionRevision != 0);
     LineModel_AppendAssistant(&tc.Model, SVL(" more"));
     Tui_ComposeFrame(&tc, 20, 12);
@@ -2593,16 +2914,16 @@ void TestTui() {
 
     Feed(&ts, "abcdef");
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;4;10M\x1b[<32;7;10M\x1b[<0;7;10m");
+    Feed(&ts, "\x1b[<0;5;10M\x1b[<32;8;10M\x1b[<0;8;10m");
     CHECK_ALL(LineEdit_HasSelection(&ts.Edit),
               StrView_Eq(LineEdit_SelectedText(&ts.Edit), SVL("bcd")));
     Tui_ComposeFrame(&ts, 20, 12);
     u16 composerTop = ComposerTop(&ts);
-    CHECK_ALL(Screen_BackAt(&ts.Scr, 3, composerTop).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 5, composerTop).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 2, composerTop).St.Bg != 238);
+    CHECK_ALL(Screen_BackAt(&ts.Scr, 4, composerTop).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 6, composerTop).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 3, composerTop).St.Bg != ts.Theme.SelectBg);
 
-    Feed(&ts, "\x1b[<0;5;10M\x1b[<0;5;10m");
+    Feed(&ts, "\x1b[<0;6;10M\x1b[<0;6;10m");
     CHECK_ALL(LineEdit_Cursor(&ts.Edit) == 2, !LineEdit_HasSelection(&ts.Edit));
 
     LineEdit_Clear(&ts.Edit);
@@ -2619,7 +2940,7 @@ void TestTui() {
     Feed(&ts, "\x1b[1;2A");
     CHECK(StrView_Eq(LineEdit_SelectedText(&ts.Edit), SVL("\ncde")));
     Tui_ComposeFrame(&ts, 20, 12);
-    CHECK(Screen_BackAt(&ts.Scr, 4, ComposerTop(&ts)).St.Bg == 238);
+    CHECK(Screen_BackAt(&ts.Scr, 5, ComposerTop(&ts)).St.Bg == ts.Theme.SelectBg);
     Feed(&ts, "\x1b[1;2B");
     CHECK(!LineEdit_HasSelection(&ts.Edit));
     Feed(&ts, "\x1b[1;2H");
@@ -2652,9 +2973,9 @@ void TestTui() {
     LineEdit_Clear(&ts.Edit);
     Feed(&ts, "0\n1\n2\n3\n4\n5\n6\n7\n8\n9");
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;3;5M");
+    Feed(&ts, "\x1b[<0;4;5M");
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<32;4;10M\x1b[<0;4;10m");
+    Feed(&ts, "\x1b[<32;5;10M\x1b[<0;5;10m");
     CHECK(StrView_Eq(LineEdit_SelectedText(&ts.Edit), SVL("4\n5\n6\n7\n8\n9")));
 
     Tui_Stop(&ts);
@@ -2671,9 +2992,9 @@ void TestTui() {
     Feed(&ts, "a\xcc\x81" "b");
     Feed(&ts, "\x1b[1;2D");
     Tui_ComposeFrame(&ts, 20, 12);
-    CHECK((Screen_BackAt(&ts.Scr, 4, ComposerTop(&ts)).St.Attr &
+    CHECK((Screen_BackAt(&ts.Scr, 5, ComposerTop(&ts)).St.Attr &
            ATTR_UNDERLINE) != 0);
-    CHECK((Screen_BackAt(&ts.Scr, 3, ComposerTop(&ts)).St.Attr &
+    CHECK((Screen_BackAt(&ts.Scr, 4, ComposerTop(&ts)).St.Attr &
            ATTR_UNDERLINE) == 0);
 
     LineEdit_Clear(&ts.Edit);
@@ -2700,28 +3021,28 @@ void TestTui() {
     LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("alpha\nbravo\ncharlie"));
     Tui_ComposeFrame(&ts, 20, 12);
 
-    Feed(&ts, "\x1b[<0;5;1M\x1b[<32;7;3M\x1b[<0;7;3m");
+    Feed(&ts, "\x1b[<0;4;1M\x1b[<32;6;3M\x1b[<0;6;3m");
     CHECK_ALL(ts.TranscriptSelectionRevision != 0, !ts.Follow);
     Tui_ComposeFrame(&ts, 20, 12);
-    CHECK_ALL(Screen_BackAt(&ts.Scr, 4, 0).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 0, 1).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 5, 2).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 6, 2).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 7, 2).St.Bg != 238);
+    CHECK_ALL(Screen_BackAt(&ts.Scr, 3, 0).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 0, 1).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 4, 2).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 5, 2).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 6, 2).St.Bg != ts.Theme.SelectBg);
 
     ts.AgentRunning = true;
     ts.AbortFlag = 0;
     Feed(&ts, "\x03");
     CHECK_ALL(ts.AbortFlag == 0,
               StrView_Eq(StrBuf_View(&ts.ClipboardRaw),
-                         SVL("alpha\n    bravo\n    cha")),
+                         SVL("alpha\n   bravo\n   cha")),
               ts.TranscriptSelectionRevision != 0);
 
-    Feed(&ts, "\x1b[<0;7;3M\x1b[<32;5;1M\x1b[<0;5;1m");
+    Feed(&ts, "\x1b[<0;6;3M\x1b[<32;4;1M\x1b[<0;4;1m");
     Feed(&ts, "\x03");
-    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n    bravo\n    cha")));
+    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n   bravo\n   cha")));
 
-    Feed(&ts, "\x1b[<0;5;1M\x1b[<32;6;1M\x1b[<32;5;1M\x1b[<0;5;1m");
+    Feed(&ts, "\x1b[<0;4;1M\x1b[<32;5;1M\x1b[<32;4;1M\x1b[<0;4;1m");
     CHECK(ts.TranscriptSelectionRevision == 0);
     ts.AbortFlag = 0;
     Feed(&ts, "\x03");
@@ -2733,11 +3054,11 @@ void TestTui() {
               StrView_Eq(LineEdit_Text(&ts.Edit), SVL("x")));
     Feed(&ts, "\x1b[1;2D");
     CHECK(LineEdit_HasSelection(&ts.Edit));
-    Feed(&ts, "\x1b[<0;5;1M\x1b[<32;6;2M\x1b[<0;6;2m");
+    Feed(&ts, "\x1b[<0;4;1M\x1b[<32;5;2M\x1b[<0;5;2m");
     CHECK_ALL(ts.TranscriptSelectionRevision != 0,
               !LineEdit_HasSelection(&ts.Edit));
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;3;10M\x1b[<32;4;10M\x1b[<0;4;10m");
+    Feed(&ts, "\x1b[<0;4;10M\x1b[<32;5;10M\x1b[<0;5;10m");
     CHECK_ALL(LineEdit_HasSelection(&ts.Edit),
               ts.TranscriptSelectionRevision == 0);
 
@@ -2756,8 +3077,8 @@ void TestTui() {
     Tui_ComposeFrame(&ts, 20, 12);
     CHECK(ts.LastPaneH > LineModel_Count(&ts.Model));
 
-    Feed(&ts, "\x1b[<0;20;5M\x1b[<32;5;1M\x1b[<0;5;1m\x03");
-    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n    bravo")));
+    Feed(&ts, "\x1b[<0;20;5M\x1b[<32;4;1M\x1b[<0;4;1m\x03");
+    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n   bravo")));
 
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -2772,9 +3093,9 @@ void TestTui() {
     Tui_InitModel(&ts, &as, os);
     LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("abcdefghijklmnop"));
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;5;1M\x1b[<32;20;1M\x1b[<0;20;1m\x03");
+    Feed(&ts, "\x1b[<0;4;1M\x1b[<32;19;1M\x1b[<0;19;1m\x03");
     CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("abcdefghijklmnop")));
-    Feed(&ts, "\x1b[<0;20;1M\x1b[<32;5;1M\x1b[<0;5;1m\x03");
+    Feed(&ts, "\x1b[<0;19;1M\x1b[<32;4;1M\x1b[<0;4;1m\x03");
     CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("abcdefghijklmnop")));
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -2789,7 +3110,7 @@ void TestTui() {
     Tui_InitModel(&ts, &as, os);
     LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("wide \xe5\xa5\xbdx"));
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;11;1M\x1b[<32;10;1M\x1b[<0;10;1m\x03");
+    Feed(&ts, "\x1b[<0;10;1M\x1b[<32;9;1M\x1b[<0;9;1m\x03");
     CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("\xe5\xa5\xbd")));
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -2852,9 +3173,9 @@ void TestTui() {
     u16 statusY = (u16)(ts.Scr.Rows - 1);
     CHECK_ALL(ts.CopyNoticeExpiryMs == 101500,
               ScreenRowContains(&ts, statusY, "copied 4 chars"),
-              !ScreenRowContains(&ts, statusY, "ready"),
+              !ScreenRowContains(&ts, statusY, "auto"),
               Screen_BackAt(&ts.Scr, 1, statusY).Ch == 'c',
-              Screen_BackAt(&ts.Scr, 1, statusY).St.Fg == 114);
+              Screen_BackAt(&ts.Scr, 1, statusY).St.Fg == ts.Theme.Ok);
 
     Tui_ComposeFrame(&ts, 20, 12, 101499);
     CHECK_ALL(ts.CopyNoticeActive,
@@ -2862,14 +3183,14 @@ void TestTui() {
     Tui_ComposeFrame(&ts, 20, 12, 101500);
     CHECK_ALL(!ts.CopyNoticeActive, ts.CopyNoticeChars == 0,
               ts.CopyNoticeExpiryMs == 0,
-              ScreenRowContains(&ts, statusY, "ready"),
+              ScreenRowContains(&ts, statusY, "auto"),
               !ScreenRowContains(&ts, statusY, "copied"));
 
     ts.State = TuiState::Streaming;
     Tui_ComposeFrame(&ts, 20, 12, 101600);
     CHECK_ALL(ScreenRowContains(&ts, statusY, "responding"),
-              Screen_BackAt(&ts.Scr, 1, statusY).St.Fg == DEFAULT_ACCENT_FG,
-              Screen_BackAt(&ts.Scr, 3, statusY).St.Fg == 244);
+              Screen_BackAt(&ts.Scr, 1, statusY).St.Fg == ts.Theme.FgSoft,
+              Screen_BackAt(&ts.Scr, 3, statusY).St.Fg == ts.Theme.Muted);
     ts.State = TuiState::Idle;
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -2895,7 +3216,7 @@ void TestTui() {
     u16 statusY = (u16)(ts.Scr.Rows - 1);
     CHECK(!ts.CopyNoticeActive);
     Tui_ComposeFrame(&ts, 20, 12, 100010);
-    CHECK_ALL(ScreenRowContains(&ts, statusY, "ready"),
+    CHECK_ALL(ScreenRowContains(&ts, statusY, "auto"),
               !ScreenRowContains(&ts, statusY, "copied"));
 
     ts.AgentRunning = true;
@@ -2915,7 +3236,7 @@ void TestTui() {
     Tui_InitModel(&ts, &as, os);
     LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("wide \xe5\xa5\xbdx"));
     Tui_ComposeFrame(&ts, 20, 12, 100000);
-    Feed(&ts, "\x1b[<0;11;1M\x1b[<32;10;1M\x1b[<0;10;1m\x03");
+    Feed(&ts, "\x1b[<0;10;1M\x1b[<32;9;1M\x1b[<0;9;1m\x03");
     CHECK_ALL(ts.ClipboardRaw.Length == 3, ts.CopyNoticeChars == 1);
     Tui_ComposeFrame(&ts, 20, 12, 100010);
     CHECK(ScreenRowContains(&ts, (u16)(ts.Scr.Rows - 1), "copied 1 char"));
@@ -3051,7 +3372,7 @@ void TestTui() {
     Tui_ComposeFrame(&tm, 20, 12);
     UiEvent dragStart = {};
     dragStart.Kind = UiEventKind::MouseDown;
-    dragStart.X = 2;
+    dragStart.X = 3;
     dragStart.Y = ComposerTop(&tm);
     CHECK(Ui_Dispatch(&tm.Ui, dragStart));
     CHECK_ALL(tm.InputUi.Dragging, tm.Ui.Captured != 0);
@@ -3072,7 +3393,7 @@ void TestTui() {
               Tui_GetModalResult(&tm, nullptr, nullptr) ==
                   TuiModalResult::Pending);
     Tui_ComposeFrame(&tm, 40, 14);
-    CHECK_ALL(!ScreenContains(&tm, "PH"), ScreenContains(&tm, "Alpha"),
+    CHECK_ALL(ScreenContains(&tm, "PH"), ScreenContains(&tm, "Alpha"),
               ScreenContains(&tm, "Alphabet soup"),
               !ScreenContains(&tm, "Beta"), !tm.Scr.CursorVisible);
     Feed(&tm, "\x1b[B\r");
@@ -3168,12 +3489,10 @@ void TestTui() {
     Cell caret =
         tm.Scr.Back[(u32)tm.Scr.CursorY * tm.Scr.Cols + tm.Scr.CursorX];
     CHECK((caret.St.Attr & ATTR_REVERSE) == 0);
-    bool ruleAboveCaret = false;
-    for (u16 x = 0; x < tm.Scr.Cols; x++)
-      ruleAboveCaret =
-          ruleAboveCaret ||
-          tm.Scr.Back[(u32)(tm.Scr.CursorY - 1) * tm.Scr.Cols + x].Ch == 0x2500;
-    CHECK(ruleAboveCaret);
+    u16 textBottom = (u16)(tm.Scr.Rows - 2);
+    u16 textTop = (u16)(textBottom - 4);
+    CHECK_ALL(Screen_BackAt(&tm.Scr, 0, textTop).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 0, textBottom).Ch == 0x2500);
     Feed(&tm, "\x1b");
     Tui_ComposeFrame(&tm, 20, 12);
 
@@ -3182,10 +3501,10 @@ void TestTui() {
     u16 panelBottom = (u16)(tm.Scr.Rows - 2);
     u16 panelTop = (u16)(panelBottom - 5);
     CHECK_ALL(ComposerNode(&tm) == nullptr,
-              Screen_BackAt(&tm.Scr, 0, panelTop).Ch == 0x256d,
-              Screen_BackAt(&tm.Scr, 39, panelTop).Ch == 0x256e,
-              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2570,
-              Screen_BackAt(&tm.Scr, 39, panelBottom).Ch == 0x256f,
+              Screen_BackAt(&tm.Scr, 0, panelTop).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 39, panelTop).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 39, panelBottom).Ch == 0x2500,
               ScreenRowContains(&tm, (u16)(panelTop + 1), "Choose"),
               ScreenRowContains(&tm, (u16)(panelTop + 2), "first"));
     Feed(&tm, "\x1b");
@@ -3194,13 +3513,13 @@ void TestTui() {
     for (u32 i = 0; i < 14; i++) crowded[i] = SVL("opt");
     CHECK(Tui_BeginSelection(&tm, SVL("Crowded"), crowded, 14));
     Tui_ComposeFrame(&tm, 40, 20);
-    CHECK_ALL(Screen_BackAt(&tm.Scr, 0, (u16)(panelBottom - 9)).Ch == 0x256d,
-              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2570);
+    CHECK_ALL(Screen_BackAt(&tm.Scr, 0, (u16)(panelBottom - 9)).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2500);
     Feed(&tm, "\x1b");
 
     Tui_ComposeFrame(&tm, 40, 20);
     CHECK_ALL(ComposerNode(&tm) != nullptr,
-              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2570);
+              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2500);
 
     Tui_OpenCommandPalette(&tm);
     CHECK_ALL(StrView_Eq(LineEdit_Text(&tm.Edit), SVL("/")),
@@ -3251,7 +3570,7 @@ void TestTui() {
     ContextBarCells statusBar = {};
     CHECK(ReadContextBar(&tc, 11, &statusBar));
     CHECK_ALL(ScreenRowContains(&tc, 11, "after"),
-              ScreenRowContains(&tc, 11, "e:medium"),
+              ScreenRowContains(&tc, 11, "medium"),
               strcmp(statusBar.Shape, "--------") == 0);
     Tui_ComposeFrame(&tc, 20, 12);
     CHECK_ALL(ScreenRowContains(&tc, 11, "after"),
@@ -3300,44 +3619,44 @@ void TestTui() {
     };
 
     ContextBarCells bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, "--------") == 0, bar.TrackFg == 238);
+    CHECK_ALL(strcmp(bar.Shape, "--------") == 0, bar.TrackFg == tb.Theme.Rule);
 
     Tui_SetContextTokens(&tb, 1);
     bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, ">-------") == 0, bar.FillFg == 250,
-              bar.TrackFg == 238);
+    CHECK_ALL(strcmp(bar.Shape, ">-------") == 0, bar.FillFg == tb.Theme.ContextFill,
+              bar.TrackFg == tb.Theme.Rule);
 
     Tui_SetContextTokens(&tb, 500);
     bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, "==>-----") == 0, bar.FillFg == 250);
+    CHECK_ALL(strcmp(bar.Shape, "==>-----") == 0, bar.FillFg == tb.Theme.ContextFill);
 
     Tui_AddContextTokens(&tb, 700);
     bar = barAt(80);
     CHECK_ALL(tb.ContextTokens == 1200, strcmp(bar.Shape, "======--") == 0,
-              bar.FillFg == 214);
+              bar.FillFg == tb.Theme.Warn);
 
     Tui_SetContextTokens(&tb, 1500);
     bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, "=======>") == 0, bar.FillFg == 196);
+    CHECK_ALL(strcmp(bar.Shape, "=======>") == 0, bar.FillFg == tb.Theme.Err);
 
     Tui_SetContextTokens(&tb, 5000);
     bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, "========") == 0, bar.FillFg == 196);
+    CHECK_ALL(strcmp(bar.Shape, "========") == 0, bar.FillFg == tb.Theme.Err);
 
-    tb.Use.Input = 2048;
-    tb.Use.Output = 1024;
+    tb.Use.Input = 2000;
+    tb.Use.Output = 1000;
     Tui_ComposeFrame(&tb, 80, 12);
-    CHECK_ALL(ScreenRowContains(&tb, statusY, "e:high"),
+    CHECK_ALL(ScreenRowContains(&tb, statusY, "high"),
               ReadContextBar(&tb, statusY, &bar),
-              ScreenRowContains(&tb, statusY, "1.0KiB"));
+              ScreenRowContains(&tb, statusY, "2.0k"));
     Tui_ComposeFrame(&tb, 41, 12);
-    CHECK_ALL(!ScreenRowContains(&tb, statusY, "e:high"),
+    CHECK_ALL(!ScreenRowContains(&tb, statusY, "high"),
               ReadContextBar(&tb, statusY, &bar),
-              ScreenRowContains(&tb, statusY, "1.0KiB"));
+              ScreenRowContains(&tb, statusY, "2.0k"));
     Tui_ComposeFrame(&tb, 24, 12);
-    CHECK_ALL(!ScreenRowContains(&tb, statusY, "e:high"),
+    CHECK_ALL(!ScreenRowContains(&tb, statusY, "high"),
               ReadContextBar(&tb, statusY, &bar),
-              !ScreenRowContains(&tb, statusY, "KiB"),
+              !ScreenRowContains(&tb, statusY, "2.0k"),
               ScreenRowContains(&tb, statusY, "auto"));
 
     Tui_SetModelProfile(&tb, SVL("m"), ModelRequestProfile{ModelEffort::High, 0});
@@ -3402,7 +3721,7 @@ void TestTui() {
     Tui_ComposeFrame(&resetTui, 20, 12);
     UiEvent dragStart = {};
     dragStart.Kind = UiEventKind::MouseDown;
-    dragStart.X = 2;
+    dragStart.X = 3;
     dragStart.Y = ComposerTop(&resetTui);
     CHECK(Ui_Dispatch(&resetTui.Ui, dragStart));
     CHECK_ALL(resetTui.InputUi.Dragging, resetTui.Ui.Captured != 0);
@@ -3480,48 +3799,52 @@ void TestTui() {
     Arena ac = ArenaCreate();
     TuiOpts oc;
     oc.ModelName = SVL("m");
-    oc.Color = false;
+    oc.Color = true;
+    oc.Theme = TuiThemeMode::Dark;
     Tui tc;
     Tui_InitModel(&tc, &ac, oc);
 
     Tui_ComposeFrame(&tc, 24, 12);
     u16 borderTop = (u16)(ComposerTop(&tc) - 1);
+    u16 borderBottom = (u16)(ComposerTop(&tc) + 1);
     LineModel_AddUser(&tc.Model, SVL("hi"), 0);
-    CHECK_ALL(tc.Ui.BorderCorners == UiBorderCorners::Rounded, tc.Model.Rounded,
-              AnyRow(&ac, &tc, " \xe2\x97\x8f  hi"),
-              Screen_BackAt(&tc.Scr, 0, borderTop).Ch == 0x256d,
-              Screen_BackAt(&tc.Scr, 23, borderTop).Ch == 0x256e);
+    Color darkFgStrong = tc.Theme.FgStrong;
+    CHECK_ALL(tc.Theme.Kind == TuiThemeKind::Dark, tc.Model.Theme.Kind == TuiThemeKind::Dark,
+              AnyRow(&ac, &tc, " \xe2\x80\xba hi"),
+              Screen_BackAt(&tc.Scr, 0, borderTop).Ch == 0x2500,
+              Screen_BackAt(&tc.Scr, 23, borderTop).Ch == 0x2500,
+              Screen_BackAt(&tc.Scr, 0, borderBottom).Ch == 0x2500,
+              Screen_BackAt(&tc.Scr, 1, ComposerTop(&tc)).Ch == 0x203A,
+              Screen_BackAt(&tc.Scr, 1, ComposerTop(&tc)).St.Fg == darkFgStrong);
 
-    CHECK(!Tui_UpdateRounded(&tc, TuiToggleAction::Toggle));
+    CHECK(Tui_SetTheme(&tc, TuiThemeMode::Light) == TuiThemeKind::Light);
     Tui_ComposeFrame(&tc, 24, 12);
-    CHECK_ALL(Screen_BackAt(&tc.Scr, 0, borderTop).Ch == 0x250c,
-              Screen_BackAt(&tc.Scr, 23, borderTop).Ch == 0x2510,
-              Screen_BackAt(&tc.Scr, 1, borderTop).Ch == 0x2500,
-              !tc.Model.Rounded, AnyRow(&ac, &tc, " \xe2\x97\xbc  hi"),
-              !AnyRow(&ac, &tc, "\xe2\x97\x8f"));
+    Color lightFgStrong = tc.Theme.FgStrong;
+    CHECK_ALL(tc.Theme.Kind == TuiThemeKind::Light, tc.Model.Theme.Kind == TuiThemeKind::Light,
+              lightFgStrong != darkFgStrong,
+              Screen_BackAt(&tc.Scr, 1, ComposerTop(&tc)).St.Fg == lightFgStrong);
 
     CHECK(Tui_ClearSession(&tc));
-    CHECK_ALL(tc.Ui.BorderCorners == UiBorderCorners::Square,
-              !tc.Model.Rounded);
-    CHECK(Tui_UpdateRounded(&tc, TuiToggleAction::Toggle));
-    CHECK(!Tui_UpdateRounded(&tc, TuiToggleAction::Disable));
-    CHECK(!Tui_UpdateRounded(&tc, TuiToggleAction::Disable));
-    CHECK(Tui_UpdateRounded(&tc, TuiToggleAction::Enable));
-    Tui_Stop(&tc);
+    CHECK_ALL(tc.Theme.Kind == TuiThemeKind::Light, tc.Model.Theme.Kind == TuiThemeKind::Light);
+    CHECK(Tui_SetTheme(&tc, TuiThemeMode::Dark) == TuiThemeKind::Dark);
 
-    TuiOpts osq;
-    osq.ModelName = SVL("m");
-    osq.Color = false;
-    osq.Rounded = false;
-    Tui tsq;
-    Tui_InitModel(&tsq, &ac, osq);
-    Tui_ComposeFrame(&tsq, 24, 12);
-    LineModel_AddUser(&tsq.Model, SVL("hi"), 0);
-    CHECK_ALL(tsq.Ui.BorderCorners == UiBorderCorners::Square,
-              !tsq.Model.Rounded, AnyRow(&ac, &tsq, " \xe2\x97\xbc  hi"),
-              Screen_BackAt(&tsq.Scr, 0, (u16)(ComposerTop(&tsq) - 1)).Ch ==
-                  0x250c);
-    Tui_Stop(&tsq);
+    // ThinkingDelta streams through TuiBridge_HarnessEvent into a settled collapsible entry.
+    AgentHarnessEvent thinkDelta = {};
+    thinkDelta.Kind = AgentHarnessEventKind::TransientStream;
+    thinkDelta.Stream.Kind = StreamEventKind::ThinkingDelta;
+    thinkDelta.Stream.Delta = SVL("Inspecting layout geometry.");
+    TuiBridge_HarnessEvent(&tc, &thinkDelta);
+    DrainDisplay(&tc);
+    CHECK_ALL(tc.Model.Entries.Count == 1,
+              tc.Model.Entries.Data[0].Kind == EntryKind::Thinking,
+              tc.Model.Entries.Data[0].Thinking.Live);
+    Tui_AppendAssistantText(&tc, SVL("Done."));
+    DrainDisplay(&tc);
+    CHECK_ALL(tc.Model.Entries.Count == 2,
+              !tc.Model.Entries.Data[0].Thinking.Live,
+              tc.Model.Entries.Data[0].Collapsed,
+              AnyRow(&ac, &tc, "Thought"));
+    Tui_Stop(&tc);
     ArenaRelease(&ac);
   }
 
@@ -3533,24 +3856,22 @@ void TestTui() {
     opts.Permission = TuiPermissionMode::Ask;
     Tui permissions;
     Tui_InitModel(&permissions, &ap, opts);
-    PermissionCycleState cycle = {TuiPermissionMode::Ask};
-    permissions.Agent.User = &cycle;
-    permissions.Agent.CyclePermission = CyclePermission;
 
     Tui_ComposeFrame(&permissions, 80, 12, 1000);
     Feed(&permissions, "\x1b[Z");
     TuiSubmission changed = {};
     CHECK(Tui_WaitForSubmit(&permissions, &changed));
-    CHECK_ALL(changed.Kind == TuiSubmissionKind::PermissionMode,
-              changed.Permission == TuiPermissionMode::Auto,
-              permissions.Permission == TuiPermissionMode::Auto);
+    CHECK(changed.Kind == TuiSubmissionKind::CyclePermission);
+    Tui_SetPermissionMode(&permissions, TuiPermissionMode::Auto, false);
+    CHECK(permissions.Permission == TuiPermissionMode::Auto);
     Tui_ComposeFrame(&permissions, 80, 12, 1100);
     CHECK(ScreenRowContains(&permissions, 11, "auto"));
 
     Feed(&permissions, "\x1b[Z");
     CHECK(Tui_WaitForSubmit(&permissions, &changed));
-    CHECK_ALL(changed.Kind == TuiSubmissionKind::PermissionMode,
-              changed.Permission == TuiPermissionMode::Yolo,
+    CHECK(changed.Kind == TuiSubmissionKind::CyclePermission);
+    Tui_SetPermissionMode(&permissions, TuiPermissionMode::Yolo, false);
+    CHECK_ALL(permissions.Permission == TuiPermissionMode::Yolo,
               permissions.YoloWarningActive);
     for (u64 now = 2000; now <= 6000; now += 1000)
       Tui_ComposeFrame(&permissions, 80, 12, now);

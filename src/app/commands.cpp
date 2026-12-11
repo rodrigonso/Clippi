@@ -557,14 +557,7 @@ static AppCommandHandlerResult HandlePermissionsCommand(
                                    AppCommand_Usage(AppCommandKind::Permissions)};
   }
 
-  rt->PermissionMode = mode;
-  rt->PersistedPermissionMode = mode;
-  rt->PermissionModeOverridden = false;
-  if (rt->TuiView)
-    Tui_SetPermissionMode(rt->TuiView,
-                          TuiBridge_ToTuiPermissionMode(mode),
-                          rt->YoloAcknowledged);
-  if (!RuntimePersistSettings(rt)) {
+  if (!RuntimeCommitPermissionMode(rt, mode)) {
     StrBuf message =
         StrBuf_Make(&rt->CommandMem, rt->SettingsPath.Length + 96);
     StrBuf_AppendCStr(&message,
@@ -666,7 +659,7 @@ static AppCommandHandlerResult HandleReloadCommand(
   AgentPermissionMode permissionMode = AgentPermissionMode::Auto;
   Array<ProviderModelChoice> permissionReviewerModels = rt->PermissionReviewerModels;
   bool yoloAcknowledged = false;
-  bool rounded = rt->Rounded;
+  TuiThemeMode theme = rt->Theme;
   bool memory = rt->MemoryEnabled;
   StrView dreamModel = rt->DreamModel;
   bool hasCacheIdleMinutes = rt->HasCacheIdleMinutes;
@@ -681,7 +674,7 @@ static AppCommandHandlerResult HandleReloadCommand(
     permissionMode = settings.PermissionMode;
     permissionReviewerModels = settings.PermissionReviewerModels;
     yoloAcknowledged = settings.YoloAcknowledged;
-    rounded = settings.Rounded;
+    theme = settings.Theme;
     memory = settings.Memory;
     dreamModel = settings.DreamModel;
     hasCacheIdleMinutes = settings.HasCacheIdleMinutes;
@@ -757,7 +750,7 @@ static AppCommandHandlerResult HandleReloadCommand(
   rt->DefaultTrust = defaultTrust;
   rt->ProjectTrusted = trust.Trusted;
   rt->HasProjectResources = hasProjectResources;
-  rt->Rounded = rounded;
+  rt->Theme = theme;
   rt->MemoryEnabled = memory;
   rt->DreamModel = dreamModel.Length ? StrView_Dup(rt->Mem, dreamModel) : StrView{};
   rt->HasCacheIdleMinutes = hasCacheIdleMinutes;
@@ -767,8 +760,7 @@ static AppCommandHandlerResult HandleReloadCommand(
     Tui_SetPermissionMode(rt->TuiView,
                           TuiBridge_ToTuiPermissionMode(permissionMode),
                           yoloAcknowledged);
-    Tui_UpdateRounded(rt->TuiView, rounded ? TuiToggleAction::Enable
-                                           : TuiToggleAction::Disable);
+    Tui_SetTheme(rt->TuiView, theme);
     u32 catalogCount = 0;
     TuiCommandSpec* catalog =
         RuntimeCommandCatalog(rt, &scratch, &catalogCount);
@@ -814,19 +806,31 @@ static AppCommandHandlerResult HandleDebugCommand(
              : SVL("performance overlay off")};
 }
 
-static AppCommandHandlerResult HandleRoundedCommand(
+static AppCommandHandlerResult HandleThemeCommand(
     void* user, const AppCommandUx*, StrView arguments) {
   InteractiveRuntime* rt = (InteractiveRuntime*)user;
-  TuiToggleAction action;
-  if (!ParseToggleAction(arguments, &action)) {
+  StrView trimmed = StrView_Trim(arguments);
+  TuiThemeMode mode = rt->Theme;
+  if (!trimmed.Length) {
+    TuiThemeKind current = rt->TuiView ? rt->TuiView->Theme.Kind
+                                       : TuiTheme_Resolve(rt->Theme);
+    mode = current == TuiThemeKind::Dark ? TuiThemeMode::Light
+                                         : TuiThemeMode::Dark;
+  } else if (!TuiThemeMode_Parse(trimmed, &mode)) {
     return AppCommandHandlerResult{
         AppCommandHandlerStatus::Failed,
-        AppCommand_Usage(AppCommandKind::Rounded)};
+        AppCommand_Usage(AppCommandKind::Theme)};
   }
 
-  rt->Rounded = Tui_UpdateRounded(rt->TuiView, action);
-  StrView applied = rt->Rounded ? SVL("rounded corners and bullets on")
-                                : SVL("rounded corners and bullets off");
+  TuiThemeKind resolved = Tui_SetTheme(rt->TuiView, mode);
+  rt->Theme = mode;
+  StrView applied = {};
+  if (mode == TuiThemeMode::Auto)
+    applied = resolved == TuiThemeKind::Light ? SVL("theme: auto (light)")
+                                              : SVL("theme: auto (dark)");
+  else
+    applied = mode == TuiThemeMode::Light ? SVL("theme: light")
+                                          : SVL("theme: dark");
   if (!RuntimePersistSettings(rt)) {
     StrBuf message =
         StrBuf_Make(&rt->CommandMem, applied.Length + rt->SettingsPath.Length + 64);
@@ -934,13 +938,38 @@ static bool HandlePromptTemplateCommand(void* user, const AppCommandUx*,
   return true;
 }
 
-static TuiCommandInline InlineActionFor(AppCommandKind kind) {
-  switch (kind) {
-    case AppCommandKind::Debug: return TuiCommandInline::Debug;
-    case AppCommandKind::Exit: return TuiCommandInline::Stop;
-    case AppCommandKind::Clear: return TuiCommandInline::CancelTurn;
-    default: return TuiCommandInline::None;
+static TuiCommandConcurrency TuiConcurrencyFor(AppCommandConcurrency policy) {
+  switch (policy) {
+    case AppCommandConcurrency::IdleOnly: return TuiCommandConcurrency::IdleOnly;
+    case AppCommandConcurrency::Immediate: return TuiCommandConcurrency::Immediate;
+    case AppCommandConcurrency::QueueAfterTurn: return TuiCommandConcurrency::QueueAfterTurn;
+    case AppCommandConcurrency::CancelThenRun: return TuiCommandConcurrency::CancelThenRun;
+    case AppCommandConcurrency::Stop: return TuiCommandConcurrency::Stop;
   }
+  return TuiCommandConcurrency::IdleOnly;
+}
+
+AppCommandConcurrency RuntimeCommandConcurrency(InteractiveRuntime* rt,
+                                                const AppCommand* command) {
+  if (!command) return AppCommandConcurrency::IdleOnly;
+  if (command->Kind == AppCommandKind::Unknown && rt && rt->Prompt &&
+      command->Name.Length &&
+      PromptTemplates_Find(&rt->Prompt->Templates, command->Name))
+    return AppCommandConcurrency::QueueAfterTurn;
+  return AppCommand_EffectiveConcurrency(command);
+}
+
+static StrView ArgumentHintFor(const AppCommandSpec* command) {
+  if (command->Arguments == AppCommandArgumentPolicy::None) return StrView{};
+  if (command->Kind == AppCommandKind::Permissions)
+    return SVL("[ask|auto|yolo|reset|model]");
+  u32 i = 0;
+  while (i < command->Usage.Length && command->Usage.Data[i] != '/') i++;
+  while (i < command->Usage.Length && !Ascii_IsSpace(command->Usage.Data[i])) i++;
+  while (i < command->Usage.Length && Ascii_IsSpace(command->Usage.Data[i])) i++;
+  return i < command->Usage.Length
+             ? StrView{command->Usage.Data + i, command->Usage.Length - i}
+             : StrView{};
 }
 
 TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
@@ -954,26 +983,48 @@ TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
   for (u32 i = 0; i < staticCount; i++) {
     const AppCommandSpec* command = AppCommandSpec_At(i);
     if (command->Kind == AppCommandKind::Skill) continue;
-    commands[n++] =
-        TuiCommandSpec{command->Name, command->Alias, command->Description,
-                       InlineActionFor(command->Kind)};
-    commands[n - 1].PrivateArguments =
+    TuiCommandSpec spec = {command->Name, command->Alias, command->Description,
+                           TuiConcurrencyFor(command->Concurrency)};
+    spec.PrivateArguments =
         command->Kind == AppCommandKind::Auth ||
         command->Kind == AppCommandKind::Permissions;
+    spec.RequiresArguments =
+        command->Arguments == AppCommandArgumentPolicy::Required;
+    spec.RequiresArgumentsWhileBusy = command->BareIdleOnly;
+    spec.FreeformArguments = command->FreeformArguments;
+    spec.Source = TuiCommandSource::Builtin;
+    spec.ArgumentHint = ArgumentHintFor(command);
+    if (command->SubcommandCount) {
+      TuiSubcommandSpec* subSpecs =
+          ArenaPushArray(arena, TuiSubcommandSpec, command->SubcommandCount);
+      for (u32 j = 0; j < command->SubcommandCount; j++) {
+        subSpecs[j] = TuiSubcommandSpec{
+            command->Subcommands[j].Name,
+            TuiConcurrencyFor(command->Subcommands[j].Concurrency)};
+      }
+      spec.Subcommands = subSpecs;
+      spec.SubcommandCount = command->SubcommandCount;
+    }
+    commands[n++] = spec;
   }
   for (u32 i = 0; i < skillCount; i++) {
     const Skill& skill = rt->Prompt->Skills.Skills.Data[i];
     StrBuf name = StrBuf_Make(arena, skill.Name.Length + 8);
     StrBuf_AppendCStr(&name, "skill:");
     StrBuf_Append(&name, skill.Name);
-    commands[n++] =
-        TuiCommandSpec{StrBuf_View(&name), StrView{}, skill.Description};
+    TuiCommandSpec spec = {StrBuf_View(&name), StrView{}, skill.Description,
+                           TuiCommandConcurrency::QueueAfterTurn};
+    spec.Source = TuiCommandSource::Skill;
+    spec.ArgumentHint = SVL("[instructions]");
+    commands[n++] = spec;
   }
   for (u32 i = 0; i < templateCount; i++) {
     const PromptTemplate& tmpl = rt->Prompt->Templates.Templates.Data[i];
-    StrView description =
-        tmpl.Description.Length ? tmpl.Description : tmpl.ArgumentHint;
-    commands[n++] = TuiCommandSpec{tmpl.Name, StrView{}, description};
+    TuiCommandSpec spec = {tmpl.Name, StrView{}, tmpl.Description,
+                           TuiCommandConcurrency::QueueAfterTurn};
+    spec.Source = TuiCommandSource::Template;
+    spec.ArgumentHint = tmpl.ArgumentHint;
+    commands[n++] = spec;
   }
   *count = n;
   return commands;
@@ -996,7 +1047,7 @@ AppCommandHandlers RuntimeCommandHandlers(InteractiveRuntime* rt) {
   handlers.Memory = HandleMemoryCommand;
   handlers.Dream = HandleDreamCommand;
   if (rt->TuiView) handlers.Debug = HandleDebugCommand;
-  if (rt->TuiView) handlers.Rounded = HandleRoundedCommand;
+  if (rt->TuiView) handlers.Theme = HandleThemeCommand;
   bool selectorsAvailable = rt->TuiView || Term_IsInteractive();
   if (selectorsAvailable) handlers.Trust = HandleTrustCommand;
   if (selectorsAvailable) {

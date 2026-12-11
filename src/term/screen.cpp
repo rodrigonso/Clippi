@@ -14,7 +14,23 @@ void EmitCup(StrBuf* b, u16 x, u16 y) {
   StrBuf_AppendChar(b, 'H');
 }
 
-void EmitSgr(StrBuf* b, Style st) {
+void EmitColor(StrBuf* b, bool bg, Color c, bool trueColor) {
+  ColorKind kind = Color_Kind(c);
+  if (kind == ColorKind::Default) return;
+  if (kind == ColorKind::Rgb && trueColor) {
+    StrBuf_AppendCStr(b, bg ? ";48;2;" : ";38;2;");
+    EmitUint(b, Color_R(c));
+    StrBuf_AppendChar(b, ';');
+    EmitUint(b, Color_G(c));
+    StrBuf_AppendChar(b, ';');
+    EmitUint(b, Color_B(c));
+    return;
+  }
+  StrBuf_AppendCStr(b, bg ? ";48;5;" : ";38;5;");
+  EmitUint(b, Color_ToXterm256(c));
+}
+
+void EmitSgr(StrBuf* b, Style st, bool trueColor) {
   StrBuf_AppendCStr(b, "\x1b[0");
   if (st.Attr & ATTR_BOLD) StrBuf_AppendCStr(b, ";1");
   if (st.Attr & ATTR_DIM) StrBuf_AppendCStr(b, ";2");
@@ -22,14 +38,8 @@ void EmitSgr(StrBuf* b, Style st) {
   if (st.Attr & ATTR_UNDERLINE) StrBuf_AppendCStr(b, ";4");
   if (st.Attr & ATTR_REVERSE) StrBuf_AppendCStr(b, ";7");
   if (st.Attr & ATTR_STRIKE) StrBuf_AppendCStr(b, ";9");
-  if (st.Fg != COL_DEFAULT) {
-    StrBuf_AppendCStr(b, ";38;5;");
-    EmitUint(b, st.Fg);
-  }
-  if (st.Bg != COL_DEFAULT) {
-    StrBuf_AppendCStr(b, ";48;5;");
-    EmitUint(b, st.Bg);
-  }
+  EmitColor(b, false, st.Fg, trueColor);
+  EmitColor(b, true, st.Bg, trueColor);
   StrBuf_AppendChar(b, 'm');
 }
 
@@ -42,11 +52,12 @@ void EmitUtf8(StrBuf* b, u32 cp) {
 }
 
 }
-void Screen_Init(Screen* s, Arena* mem, ScreenWriter w, void* user) {
+void Screen_Init(Screen* s, Arena* mem, ScreenWriter w, void* user, bool trueColor) {
   memset(s, 0, sizeof(*s));
   s->Mem = mem;
   s->Write = w;
   s->WriteUser = user;
+  s->TrueColor = trueColor;
   s->CursorVisible = true;
 }
 
@@ -132,6 +143,7 @@ void Screen_Flush(Screen* s) {
   }
   StrBuf* b = &s->Out;
   StrBuf_Clear(b);
+  StrBuf_AppendCStr(b, "\x1b[?2026h");
 
   if (s->ForceRepaint) {
     StrBuf_AppendCStr(b, "\x1b[2J");
@@ -163,7 +175,7 @@ void Screen_Flush(Screen* s) {
       Cell c = bb[x];
       if (c.Ch == CELL_CONT) continue;
       if (!penValid || !StyleEq(pen, c.St)) {
-        EmitSgr(b, c.St);
+        EmitSgr(b, c.St, s->TrueColor);
         pen = c.St;
         penValid = true;
       }
@@ -181,6 +193,7 @@ void Screen_Flush(Screen* s) {
     StrBuf_AppendCStr(b, "\x1b[?25l");
   }
 
+  StrBuf_AppendCStr(b, "\x1b[?2026l");
   if (b->Length && s->Write) s->Write(s->WriteUser, b->Data, b->Length);
 }
 

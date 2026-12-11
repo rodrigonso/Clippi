@@ -64,23 +64,18 @@ static void HydrateMessages(Tui* t, const Message* messages, u32 count) {
       if (message->Timestamp > run->LastMs) run->LastMs = message->Timestamp;
       run->Responses++;
       run->Stats.InputTokens += message->Use.Input;
+      run->Stats.CacheReadTokens += message->Use.CacheRead;
       run->Stats.OutputTokens += message->Use.Output;
-      bool hasText = false;
-      for (u32 c = 0; c < message->Content.Count; c++)
-        if (message->Content.Data[c].Kind == ContentKind::Text &&
-            message->Content.Data[c].Text.Length)
-          hasText = true;
-      if (hasText) {
-        LineModel_BeginAssistant(&t->Model);
-        for (u32 c = 0; c < message->Content.Count; c++)
-          if (message->Content.Data[c].Kind == ContentKind::Text)
-            LineModel_AppendAssistant(&t->Model,
-                                      message->Content.Data[c].Text);
-        LineModel_EndAssistant(&t->Model);
-      }
       for (u32 c = 0; c < message->Content.Count; c++) {
         const Content* content = &message->Content.Data[c];
-        if (content->Kind == ContentKind::ToolCall) {
+        if (content->Kind == ContentKind::Thinking && content->Text.Length) {
+          if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
+          LineModel_AddThinking(&t->Model, content->Text);
+        } else if (content->Kind == ContentKind::Text && content->Text.Length) {
+          if (!t->Model.HasAssistant) LineModel_BeginAssistant(&t->Model);
+          LineModel_AppendAssistant(&t->Model, content->Text);
+        } else if (content->Kind == ContentKind::ToolCall) {
+          if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
           LineModel_AddTool(&t->Model, content->ToolId, content->ToolName,
                             content->ToolArgsJson, 0,
                             ToolLabel_Find(t->ToolLabels, t->ToolLabelCount,
@@ -88,12 +83,10 @@ static void HydrateMessages(Tui* t, const Message* messages, u32 count) {
           run->Stats.Tools++;
         }
       }
-      if (message->Stop == StopReason::Error)
-        LineModel_AddNotice(&t->Model, EntryKind::Error,
-                            message->ErrorMessage);
-      else if (message->Stop == StopReason::Aborted)
-        LineModel_AddNotice(&t->Model, EntryKind::Info,
-                            SVL("Interrupted by user."));
+      if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
+      if (AddAssistantStopNotice(&t->Model, message->Stop,
+                                 message->ErrorMessage))
+        run->OutcomeReported = true;
     } else if (message->Kind == Role::ToolResult) {
       if (message->Timestamp > run->LastMs) run->LastMs = message->Timestamp;
       StrView result = HydrationText(&scratch, message);
@@ -123,7 +116,6 @@ void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
                                     bool allowSwap) {
   u16 width = t->Model.Width;
   u32 cap = t->Model.Cap;
-  bool rounded = t->Model.Rounded;
   bool swap = allowSwap && SessionArenaSwapSafeLocked(t);
 
   Arena next = {};
@@ -147,7 +139,7 @@ void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
     ArenaRelease(&old);
     ClearSessionScopedStringsLocked(t);
   }
-  LineModel_Init(&t->Model, &t->SessionMem, width, cap, t->Color, rounded, t->Accent);
+  LineModel_Init(&t->Model, &t->SessionMem, width, cap, t->Theme.Color, t->Theme.Kind);
   if (swap) {
     t->InputUi.Edit = &t->Edit;
     memset(t->Queue, 0, sizeof(t->Queue));
@@ -166,10 +158,12 @@ void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
   if (!t->AgentRunning) {
     CloseHydratedRun(t, &t->Hydrated);
     ResetRunStats(t, 0);
+    t->RunCancelledForCommand = false;
   } else if (t->Hydrated.Open) {
     t->RunStartMs = t->Hydrated.StartMs;
     t->RunResponses = t->Hydrated.Responses;
     t->RunStats = t->Hydrated.Stats;
+    t->RunOutcomeReported = t->Hydrated.OutcomeReported;
   } else {
     ResetRunStats(t, NowMillis());
   }

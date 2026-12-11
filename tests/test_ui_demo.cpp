@@ -21,7 +21,7 @@ void TestUiDemo() {
   UiTextProps title = {};
   title.Layout.Width = Ui_Fill();
   title.Layout.Height = Ui_Cells(1);
-  title.StyleValue = StyleMake(75, COL_DEFAULT, ATTR_BOLD);
+  title.StyleValue = StyleMake(Color_Index(75), COL_DEFAULT, ATTR_BOLD);
   Ui_Text(&ui, Ui_Key(SVL("title")), SVL("Settings"), title);
 
   UiBorderProps panel = {};

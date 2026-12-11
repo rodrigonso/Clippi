@@ -322,6 +322,13 @@ void PaintInput(UiContext* ui, const UiNode* node, UiCanvas* canvas) {
   u32 selectionEnd = 0;
   bool selected =
       LineEdit_SelectionBounds(state->Edit, &selectionStart, &selectionEnd);
+  if (text.Length == 0 && data->Props.Placeholder.Length != 0 && node->Rect.Height > 0) {
+    i32 maxX = (i32)node->Rect.Width - (i32)data->Props.InsetRight;
+    if (maxX > (i32)data->Props.InsetLeft)
+      UiCanvas_PutTextClipped(canvas, data->Props.InsetLeft, 0,
+                              data->Props.Placeholder, data->Props.PlaceholderStyle,
+                              maxX);
+  }
   for (u16 screenRow = 0; screenRow < node->Rect.Height; screenRow++) {
     u32 row = state->FirstRow + screenRow;
     if (row >= rows.Count) break;

@@ -7,14 +7,6 @@ StrView FirstText(const ToolResult& result) {
   return result.Content.Data[0].Text;
 }
 
-bool BridgeSteer(void* user, StrView text, StrView* outError) {
-  AgentHarness* harness = (AgentHarness*)user;
-  SessionResult queued = AgentHarness_QueueSteering(harness, text);
-  if (SessionResult_IsOk(queued)) return true;
-  if (outError) *outError = queued.Message;
-  return false;
-}
-
 bool BridgeRequestCancel(void* user) {
   AgentHarness* harness = (AgentHarness*)user;
   return SessionResult_IsOk(AgentHarness_RequestCancel(harness));
@@ -23,11 +15,6 @@ bool BridgeRequestCancel(void* user) {
 bool BridgeIsBusy(void* user) {
   AgentHarness* harness = (AgentHarness*)user;
   return harness && Atomic_LoadI32(&harness->Running) != 0;
-}
-
-TuiPermissionMode BridgeCyclePermission(void* user) {
-  return TuiBridge_ToTuiPermissionMode(
-      AgentHarness_CyclePermissionMode((AgentHarness*)user));
 }
 
 }
@@ -41,22 +28,11 @@ TuiPermissionMode TuiBridge_ToTuiPermissionMode(AgentPermissionMode mode) {
   return TuiPermissionMode::Auto;
 }
 
-AgentPermissionMode TuiBridge_FromTuiPermissionMode(TuiPermissionMode mode) {
-  switch (mode) {
-    case TuiPermissionMode::Ask: return AgentPermissionMode::Ask;
-    case TuiPermissionMode::Auto: return AgentPermissionMode::Auto;
-    case TuiPermissionMode::Yolo: return AgentPermissionMode::Yolo;
-  }
-  return AgentPermissionMode::Ask;
-}
-
 TuiAgentHooks TuiBridge_AgentHooks(AgentHarness* harness) {
   TuiAgentHooks hooks = {};
   hooks.User = harness;
-  hooks.Steer = BridgeSteer;
   hooks.RequestCancel = BridgeRequestCancel;
   hooks.IsBusy = BridgeIsBusy;
-  hooks.CyclePermission = BridgeCyclePermission;
   return hooks;
 }
 
@@ -69,6 +45,8 @@ void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev) {
     case AgentHarnessEventKind::TransientStream:
       if (ev->Stream.Kind == StreamEventKind::TextDelta)
         Tui_AppendAssistantText(t, ev->Stream.Delta);
+      else if (ev->Stream.Kind == StreamEventKind::ThinkingDelta)
+        Tui_AppendThinkingText(t, ev->Stream.Delta);
       break;
     case AgentHarnessEventKind::DurableRecord: {
       if (ev->Record->Kind != SessionRecordKind::Message) break;
@@ -101,9 +79,16 @@ void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev) {
     }
     case AgentHarnessEventKind::TransientTurnEnd:
       break;
-    case AgentHarnessEventKind::TransientAgentEnd:
-      Tui_TurnEnded(t);
+    case AgentHarnessEventKind::TransientAgentEnd: {
+      TuiTurnOutcome outcome =
+          ev->Turn.Outcome == AgentTurnOutcome::Aborted
+              ? TuiTurnOutcome::Aborted
+              : ev->Turn.Outcome == AgentTurnOutcome::Failed
+                    ? TuiTurnOutcome::Failed
+                    : TuiTurnOutcome::Succeeded;
+      Tui_TurnEnded(t, outcome, ev->Turn.Error);
       break;
+    }
     case AgentHarnessEventKind::TransientRetryStart:
       Tui_RetryStarted(t, ev->Retry.Layer == RetryLayer::ProviderRequest,
                        ev->Retry.DelayMs, ev->Retry.Attempt,

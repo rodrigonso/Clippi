@@ -78,9 +78,14 @@ void TestKeys() {
   Push(&d, "\x1b[A\x1b[B\x1b[C\x1b[D");
   CHECK(NextKind(&d, KeyKind::Up) && NextKind(&d, KeyKind::Down) &&
         NextKind(&d, KeyKind::Right) && NextKind(&d, KeyKind::Left));
-  Push(&d, "\x1b[H\x1b[F\x1b[3~");
+  Push(&d, "\x1b[H\x1b[F\x1b[3~\x1b[5~\x1b[6~");
   CHECK(NextKind(&d, KeyKind::Home) && NextKind(&d, KeyKind::End) &&
-        NextKind(&d, KeyKind::Delete));
+        NextKind(&d, KeyKind::Delete) && NextKind(&d, KeyKind::PageUp) &&
+        NextKind(&d, KeyKind::PageDown));
+
+  KeyDecoder_Init(&d);
+  Push(&d, "\x0e\x10");
+  CHECK(NextKind(&d, KeyKind::CtrlN) && NextKind(&d, KeyKind::CtrlP));
 
   KeyDecoder_Init(&d);
   Push(&d, "\x1b[1;5C\x1b[1;5D");

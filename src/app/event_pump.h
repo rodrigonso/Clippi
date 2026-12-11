@@ -13,8 +13,11 @@ struct HarnessEventPump {
   Array<StrView> LiveToolEnds;
   Thread Worker;
   Mutex WatchGuard;
+  CondVar TurnEndCv;
+  u64 CompletedTurns;
   bool WatchGuardInitialized;
   bool StopRequested;
+  bool Exited;
   bool Started;
 };
 
@@ -23,6 +26,8 @@ SessionResult StartHarnessEventPump(AgentHarness* harness,
                                     HarnessEventPump* pump,
                                     AppExtensions* extensions = nullptr);
 void StopHarnessEventPump(HarnessEventPump* pump);
+u64 HarnessEventPump_CompletedTurns(HarnessEventPump* pump);
+void HarnessEventPump_WaitTurnEnd(HarnessEventPump* pump, u64 targetTurn);
 
 struct HarnessJsonWriter {
   void* User;

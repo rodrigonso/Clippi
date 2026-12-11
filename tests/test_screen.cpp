@@ -58,7 +58,7 @@ void TestScreen() {
   Screen_Flush(&s);
   StrView out2 = StrBuf_View(&cap.B);
   CHECK_ALL(StrView_Contains(out2, "o"),
-            !StrView_Contains(out2, "h"),
+            !StrView_Contains(out2, "ho"),
             Screen_FrontAt(&s, 1, 0).Ch == 'o');
 
   Screen_BeginFrame(&s);
@@ -69,11 +69,35 @@ void TestScreen() {
   CHECK(!StrView_Contains(out3, "o"));
 
   Screen_BeginFrame(&s);
-  Screen_PutText(&s, 0, 2, SVL("R"), StyleMake(196, COL_DEFAULT, ATTR_BOLD), 10);
+  Screen_PutText(&s, 0, 2, SVL("R"), StyleMake(Color_Index(196), COL_DEFAULT, ATTR_BOLD), 10);
   StrBuf_Clear(&cap.B);
   Screen_Flush(&s);
   StrView out4 = StrBuf_View(&cap.B);
-  CHECK_ALL(StrView_Contains(out4, "38;5;196"), StrView_Contains(out4, "R"));
+  CHECK_ALL(StrView_Contains(out4, "\x1b[?2026h"), StrView_Contains(out4, "\x1b[?2026l"),
+            StrView_Contains(out4, "38;5;196"), StrView_Contains(out4, "R"));
+
+  Screen_BeginFrame(&s);
+  Screen_PutText(&s, 0, 2, SVL("T"),
+                 StyleMake(Color_Rgb(108, 182, 255), Color_Rgb(31, 45, 61), ATTR_NONE), 10);
+  StrBuf_Clear(&cap.B);
+  Screen_Flush(&s);
+  StrView outRgb = StrBuf_View(&cap.B);
+  CHECK_ALL(StrView_Contains(outRgb, "38;2;108;182;255"),
+            StrView_Contains(outRgb, "48;2;31;45;61"), StrView_Contains(outRgb, "T"));
+
+  Screen s256;
+  Screen_Init(&s256, &a, CapWrite, &cap, false);
+  Screen_Resize(&s256, 10, 2);
+  Screen_SetCursor(&s256, false, 0, 0);
+  Screen_BeginFrame(&s256);
+  Screen_PutText(&s256, 0, 0, SVL("X"),
+                 StyleMake(Color_Rgb(0x00, 0x78, 0xd4), Color_Rgb(0xff, 0xaf, 0x00), ATTR_NONE),
+                 10);
+  StrBuf_Clear(&cap.B);
+  Screen_Flush(&s256);
+  StrView out256 = StrBuf_View(&cap.B);
+  CHECK_ALL(StrView_Contains(out256, "38;5;32"), StrView_Contains(out256, "48;5;214"),
+            !StrView_Contains(out256, "38;2;"), !StrView_Contains(out256, "48;2;"));
 
   Screen_BeginFrame(&s);
   Screen_PutText(&s, 0, 1, SVL("\xe4\xbd\xa0X"), StyleDefault(), 10);

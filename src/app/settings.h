@@ -7,6 +7,7 @@
 #include "agent/permissions.h"
 #include "app/project_trust.h"
 #include "llm/types.h"
+#include "tui/theme.h"
 
 constexpr u32 APP_SETTINGS_MAX_CACHE_IDLE_MINUTES = 24 * 60;
 
@@ -30,7 +31,7 @@ struct AppSettings {
   AgentPermissionMode PermissionMode = AgentPermissionMode::Auto;
   Array<ProviderModelChoice> PermissionReviewerModels;
   bool YoloAcknowledged = false;
-  bool Rounded = true;
+  TuiThemeMode Theme = TuiThemeMode::Auto;
   bool Memory = true;
   StrView DreamModel;
   bool HasCacheIdleMinutes = false;

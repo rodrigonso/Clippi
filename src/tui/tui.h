@@ -8,6 +8,7 @@
 #include "term/screen.h"
 #include "tui/perf.h"
 #include "tui/stream_reveal.h"
+#include "tui/theme.h"
 #include "term/term.h"
 #include "ui/widgets.h"
 
@@ -15,10 +16,8 @@ enum class TuiPermissionMode : u8 { Ask, Auto, Yolo };
 
 struct TuiAgentHooks {
   void* User;
-  bool (*Steer)(void* user, StrView text, StrView* outError);
   bool (*RequestCancel)(void* user);
   bool (*IsBusy)(void* user);
-  TuiPermissionMode (*CyclePermission)(void* user);
 };
 
 enum class TuiState : u8 {
@@ -36,18 +35,19 @@ enum class TuiModalResult : u8 { None, Pending, Confirmed, Back, Cancelled };
 enum class TuiSubmissionKind : u8 {
   Prompt,
   Command,
-  PermissionMode,
+  CyclePermission,
   PermissionAcknowledged,
+  TurnFinished,
 };
 
 struct TuiSubmission {
   TuiSubmissionKind Kind;
   StrView Text;
-  TuiPermissionMode Permission;
 };
 
 enum class TuiDisplayEventKind : u8 {
   Text,
+  ThinkingText,
   MessageEnd,
   ToolStart,
   ToolUpdate,
@@ -96,19 +96,38 @@ struct TuiToolUpdateSlot {
 
 enum { TUI_TOOL_UPDATE_SLOT_COUNT = 64 };
 
-enum class TuiCommandInline : u8 {
-  None,
-  Debug,
+enum class TuiCommandConcurrency : u8 {
+  IdleOnly,
+  Immediate,
+  QueueAfterTurn,
+  CancelThenRun,
   Stop,
-  CancelTurn,
+};
+
+enum class TuiCommandSource : u8 {
+  Builtin = 0,
+  Skill = 1,
+  Template = 2,
+};
+
+struct TuiSubcommandSpec {
+  StrView Name;
+  TuiCommandConcurrency Concurrency = TuiCommandConcurrency::Immediate;
 };
 
 struct TuiCommandSpec {
   StrView Name;
   StrView Alias;
   StrView Description;
-  TuiCommandInline Inline = TuiCommandInline::None;
+  TuiCommandConcurrency Concurrency = TuiCommandConcurrency::IdleOnly;
   bool PrivateArguments = false;
+  bool RequiresArguments = false;
+  TuiCommandSource Source = TuiCommandSource::Builtin;
+  StrView ArgumentHint = {};
+  const TuiSubcommandSpec* Subcommands = nullptr;
+  u32 SubcommandCount = 0;
+  bool RequiresArgumentsWhileBusy = false;
+  bool FreeformArguments = false;
 };
 
 struct TuiSessionStrings {
@@ -121,6 +140,7 @@ struct TuiSessionStrings {
 
 struct TuiHydratedRun {
   bool Open;
+  bool OutcomeReported;
   u64 StartMs;
   u64 LastMs;
   u32 Responses;
@@ -129,12 +149,13 @@ struct TuiHydratedRun {
 
 struct TuiOpts {
   StrView ModelName = {};
+  StrView Version = {};
   ModelRequestProfile Profile = {};
   TuiPermissionMode Permission = TuiPermissionMode::Auto;
   bool YoloAcknowledged = false;
   bool Color = true;
-  bool Rounded = true;
-  u8 Accent = 0;
+  bool TrueColor = true;
+  TuiThemeMode Theme = TuiThemeMode::Auto;
   const TuiCommandSpec* Commands = nullptr;
   u32 CommandCount = 0;
   const ToolLabel* ToolLabels = nullptr;
@@ -153,7 +174,8 @@ struct Tui {
   TuiAgentHooks Agent;
   ToolLabel* ToolLabels;
   u32 ToolLabelCount;
-  Term Trm;  Screen Scr;
+  Term Trm;
+  Screen Scr;
   UiContext Ui;
   UiTextInputState InputUi;
   LineModel Model;
@@ -175,11 +197,14 @@ struct Tui {
   bool ToolUpdateUp;
   bool ScreenUp;
   bool UiUp;
-  bool Color;
-  u8 Accent;
+  bool TrueColor;
+  TuiThemeMode ThemeMode;
+  TuiTheme Theme;
+  StrView Version;
 
   TuiSubmission Queue[64];
   u32 QHead, QTail, QCount;
+  bool TurnFinishedPending;
 
   bool Dirty;
   bool InputDirty;
@@ -214,6 +239,7 @@ struct Tui {
   u32 CommandPaletteSelected;
   u32 CommandPaletteFirst;
   bool CommandPaletteDismissed;
+  bool CommandPaletteNavigated;
   bool OperationActive;
   bool OperationYields;
   volatile i32 OperationAbortFlag;
@@ -221,6 +247,8 @@ struct Tui {
   u64 RunStartMs;
   u32 RunResponses;
   TurnStats RunStats;
+  bool RunOutcomeReported;
+  bool RunCancelledForCommand;
   u64 ThinkingSinceMs;
   TuiHydratedRun Hydrated;
 
@@ -310,12 +338,14 @@ TuiWaitResult Tui_WaitForSubmitUntil(Tui* t, TuiSubmission* out, u64 deadlineMs)
 bool Tui_SubmissionPending(Tui* t, u32 waitMs);
 
 bool Tui_AcceptPrompt(Tui* t, StrView text);
+void Tui_AcceptSteer(Tui* t, StrView text);
+void Tui_NotifyTurnFinished(Tui* t);
 
 void Tui_CommandNotice(Tui* t, StrView text);
 void Tui_CommandError(Tui* t, StrView text);
 enum class TuiToggleAction : u8 { Disable, Enable, Toggle };
 bool Tui_UpdateDebugOverlay(Tui* t, TuiToggleAction action);
-bool Tui_UpdateRounded(Tui* t, TuiToggleAction action);
+TuiThemeKind Tui_SetTheme(Tui* t, TuiThemeMode mode);
 void Tui_SetCommands(Tui* t, const TuiCommandSpec* commands, u32 count);
 void Tui_SetModelProfile(Tui* t, StrView modelName,
                          ModelRequestProfile profile);
@@ -345,14 +375,23 @@ TuiModalResult Tui_ReadText(Tui* t, Arena* arena, StrView title, StrView prompt,
                            TextInputMode mode = TextInputMode::Plain);
 void Tui_OpenCommandPalette(Tui* t);
 
+enum class TuiTurnOutcome : u8 {
+  Succeeded,
+  Aborted,
+  Failed,
+};
+
 void Tui_TurnStarted(Tui* t);
+void Tui_AppendThinkingText(Tui* t, StrView text);
 void Tui_AppendAssistantText(Tui* t, StrView text);
 void Tui_AssistantMessageEnded(Tui* t, StopReason stop, Usage use,
                                StrView errorMessage);
 void Tui_ToolStarted(Tui* t, StrView callId, StrView name, StrView argumentsJson);
 void Tui_ToolProgress(Tui* t, StrView callId, StrView preview);
 void Tui_ToolEnded(Tui* t, StrView callId, StrView preview, bool isError);
-void Tui_TurnEnded(Tui* t);
+void Tui_TurnEnded(Tui* t, TuiTurnOutcome outcome = TuiTurnOutcome::Succeeded,
+                   StrView message = {});
+void Tui_NoticeCommandBusy(Tui* t, StrView commandName);
 void Tui_RetryStarted(Tui* t, bool providerLevel, u32 delayMs, u32 attempt,
                       u32 maxAttempts);
 void Tui_RetryEnded(Tui* t);

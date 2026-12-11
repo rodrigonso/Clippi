@@ -12,19 +12,49 @@ enum : u8 {
   ATTR_STRIKE = 1 << 5,
 };
 
-const u8 COL_DEFAULT = 0;
+enum class ColorKind : u8 {
+  Default = 0,
+  Indexed = 1,
+  Rgb = 2,
+};
+
+struct Color {
+  u32 Raw;
+};
+
+constexpr Color COL_DEFAULT = {0};
+
+inline constexpr Color Color_Index(u8 index) {
+  return Color{((u32)ColorKind::Indexed << 24) | index};
+}
+
+inline constexpr Color Color_Rgb(u8 r, u8 g, u8 b) {
+  return Color{((u32)ColorKind::Rgb << 24) | ((u32)r << 16) | ((u32)g << 8) | b};
+}
+
+inline constexpr ColorKind Color_Kind(Color c) { return (ColorKind)(c.Raw >> 24); }
+inline constexpr bool Color_IsDefault(Color c) { return Color_Kind(c) == ColorKind::Default; }
+inline constexpr u8 Color_Idx(Color c) { return (u8)(c.Raw & 0xffu); }
+inline constexpr u8 Color_R(Color c) { return (u8)((c.Raw >> 16) & 0xffu); }
+inline constexpr u8 Color_G(Color c) { return (u8)((c.Raw >> 8) & 0xffu); }
+inline constexpr u8 Color_B(Color c) { return (u8)(c.Raw & 0xffu); }
+inline constexpr bool operator==(Color a, Color b) { return a.Raw == b.Raw; }
+inline constexpr bool operator!=(Color a, Color b) { return a.Raw != b.Raw; }
 
 struct Style {
-  u8 Fg;
-  u8 Bg;
+  Color Fg;
+  Color Bg;
   u8 Attr;
 };
 
-inline Style StyleMake(u8 fg, u8 bg, u8 attr) { return Style{fg, bg, attr}; }
-inline Style StyleDefault() { return Style{COL_DEFAULT, COL_DEFAULT, ATTR_NONE}; }
-inline bool StyleEq(Style a, Style b) { return a.Fg == b.Fg && a.Bg == b.Bg && a.Attr == b.Attr; }
+inline constexpr Style StyleMake(Color fg, Color bg, u8 attr) { return Style{fg, bg, attr}; }
+inline constexpr Style StyleDefault() { return Style{COL_DEFAULT, COL_DEFAULT, ATTR_NONE}; }
+inline constexpr bool StyleEq(Style a, Style b) {
+  return a.Fg == b.Fg && a.Bg == b.Bg && a.Attr == b.Attr;
+}
 
 u8 Color_NearestXterm256(u8 r, u8 g, u8 b);
+u8 Color_ToXterm256(Color c);
 
 const u32 CELL_CONT = 0xFFFFFFFFu;
 

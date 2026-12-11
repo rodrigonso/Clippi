@@ -2,68 +2,136 @@
 
 namespace {
 
+#define SUBCMDS(arr) (arr), (u32)(sizeof(arr) / sizeof((arr)[0]))
+#define NO_SUBCMDS nullptr, 0
+
+const AppSubcommandSpec kThemeSubcommands[] = {
+    {SVL("auto"), AppCommandConcurrency::Immediate},
+    {SVL("dark"), AppCommandConcurrency::Immediate},
+    {SVL("light"), AppCommandConcurrency::Immediate},
+};
+
+const AppSubcommandSpec kPermissionsSubcommands[] = {
+    {SVL("ask"), AppCommandConcurrency::Immediate},
+    {SVL("auto"), AppCommandConcurrency::Immediate},
+    {SVL("yolo"), AppCommandConcurrency::Immediate},
+    {SVL("reset"), AppCommandConcurrency::Immediate},
+    {SVL("model"), AppCommandConcurrency::IdleOnly},
+};
+
+const AppSubcommandSpec kMemorySubcommands[] = {
+    {SVL("on"), AppCommandConcurrency::QueueAfterTurn},
+    {SVL("off"), AppCommandConcurrency::QueueAfterTurn},
+    {SVL("restore"), AppCommandConcurrency::QueueAfterTurn},
+};
+
+const AppSubcommandSpec kDreamSubcommands[] = {
+    {SVL("watch"), AppCommandConcurrency::IdleOnly},
+};
+
+const AppSubcommandSpec kSessionsSubcommands[] = {
+    {SVL("all"), AppCommandConcurrency::IdleOnly},
+};
+
+const AppSubcommandSpec kDebugSubcommands[] = {
+    {SVL("on"), AppCommandConcurrency::Immediate},
+    {SVL("off"), AppCommandConcurrency::Immediate},
+};
+
+const AppSubcommandSpec kNameSubcommands[] = {
+    {SVL("--clear"), AppCommandConcurrency::QueueAfterTurn},
+};
+
 const AppCommandSpec kCommands[] = {
     {AppCommandKind::Auth, SVL("auth"), {},
      SVL("Sign in to a provider and choose a model"), SVL("Usage: /auth"),
-     AppCommandArgumentPolicy::None},
+     AppCommandArgumentPolicy::None, AppCommandConcurrency::IdleOnly,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Model, SVL("model"), {},
      SVL("Change the active model, effort, and context"), SVL("Usage: /model"),
-     AppCommandArgumentPolicy::None},
+     AppCommandArgumentPolicy::None, AppCommandConcurrency::IdleOnly,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Clear, SVL("clear"), {}, SVL("Start a new session"),
-     SVL("Usage: /clear"), AppCommandArgumentPolicy::None},
+     SVL("Usage: /clear"), AppCommandArgumentPolicy::None,
+     AppCommandConcurrency::CancelThenRun, NO_SUBCMDS, false, false},
     {AppCommandKind::Session, SVL("session"), {},
      SVL("Show the current session"), SVL("Usage: /session"),
-     AppCommandArgumentPolicy::None},
+     AppCommandArgumentPolicy::None, AppCommandConcurrency::IdleOnly,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Name, SVL("name"), {},
      SVL("Set or clear the session name"),
-     SVL("Usage: /name <title|--clear>"), AppCommandArgumentPolicy::Optional},
+     SVL("Usage: /name <title|--clear>"), AppCommandArgumentPolicy::Optional,
+     AppCommandConcurrency::QueueAfterTurn, SUBCMDS(kNameSubcommands), true, true},
     {AppCommandKind::Sessions, SVL("sessions"), {},
      SVL("List current or all sessions"), SVL("Usage: /sessions [all]"),
-     AppCommandArgumentPolicy::Optional},
+     AppCommandArgumentPolicy::Optional, AppCommandConcurrency::IdleOnly,
+     SUBCMDS(kSessionsSubcommands), false, false},
     {AppCommandKind::Resume, SVL("resume"), {},
      SVL("Choose a session to resume"), SVL("Usage: /resume [session-id]"),
-     AppCommandArgumentPolicy::Optional},
+     AppCommandArgumentPolicy::Optional, AppCommandConcurrency::IdleOnly,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Tree, SVL("tree"), {},
      SVL("Show the conversation tree"), SVL("Usage: /tree"),
-     AppCommandArgumentPolicy::None},
+     AppCommandArgumentPolicy::None, AppCommandConcurrency::IdleOnly,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Checkout, SVL("checkout"), {},
      SVL("Move to a tree entry"), SVL("Usage: /checkout <entry-id>"),
-     AppCommandArgumentPolicy::Required},
+     AppCommandArgumentPolicy::Required, AppCommandConcurrency::IdleOnly,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Fork, SVL("fork"), {},
      SVL("Fork the current or selected entry"), SVL("Usage: /fork [entry-id]"),
-     AppCommandArgumentPolicy::Optional},
+     AppCommandArgumentPolicy::Optional, AppCommandConcurrency::IdleOnly,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Trust, SVL("trust"), {},
      SVL("Change saved project trust"), SVL("Usage: /trust"),
-     AppCommandArgumentPolicy::None},
+     AppCommandArgumentPolicy::None, AppCommandConcurrency::IdleOnly,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Permissions, SVL("permissions"), {},
      SVL("Configure permission mode and reviewer model"),
      SVL("Usage: /permissions [ask|auto|yolo|reset|model [<model id>|default]]"),
-     AppCommandArgumentPolicy::Optional},
+     AppCommandArgumentPolicy::Optional, AppCommandConcurrency::Immediate,
+     SUBCMDS(kPermissionsSubcommands), true, false},
     {AppCommandKind::Reload, SVL("reload"), {},
      SVL("Reload settings and prompt context"), SVL("Usage: /reload"),
-     AppCommandArgumentPolicy::None},
+     AppCommandArgumentPolicy::None, AppCommandConcurrency::QueueAfterTurn,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Memory, SVL("memory"), {},
      SVL("Show, lint, restore, or turn the memory wiki on and off"),
      SVL("Usage: /memory [on|off|restore]"),
-     AppCommandArgumentPolicy::Optional},
+     AppCommandArgumentPolicy::Optional, AppCommandConcurrency::Immediate,
+     SUBCMDS(kMemorySubcommands), false, false},
     {AppCommandKind::Dream, SVL("dream"), {},
      SVL("Consolidate the memory wiki in the background, or watch it happen"),
      SVL("Usage: /dream [watch]"),
-     AppCommandArgumentPolicy::Optional},
+     AppCommandArgumentPolicy::Optional, AppCommandConcurrency::Immediate,
+     SUBCMDS(kDreamSubcommands), false, false},
     {AppCommandKind::Debug, SVL("debug"), {},
      SVL("Toggle the performance overlay"), SVL("Usage: /debug [on|off]"),
-     AppCommandArgumentPolicy::Optional},
-    {AppCommandKind::Rounded, SVL("rounded"), {},
-     SVL("Toggle rounded TUI corners and bullets"),
-     SVL("Usage: /rounded [on|off]"), AppCommandArgumentPolicy::Optional},
+     AppCommandArgumentPolicy::Optional, AppCommandConcurrency::Immediate,
+     SUBCMDS(kDebugSubcommands), false, false},
+    {AppCommandKind::Theme, SVL("theme"), {},
+     SVL("Switch TUI color theme (auto, dark, light)"),
+     SVL("Usage: /theme [auto|dark|light]"), AppCommandArgumentPolicy::Optional,
+     AppCommandConcurrency::Immediate, SUBCMDS(kThemeSubcommands), false, false},
     {AppCommandKind::Skill, SVL("skill"), {},
      SVL("Run a loaded skill by name"),
      SVL("Usage: /skill:<name> [instructions]"),
-     AppCommandArgumentPolicy::Optional},
+     AppCommandArgumentPolicy::Optional, AppCommandConcurrency::QueueAfterTurn,
+     NO_SUBCMDS, false, false},
     {AppCommandKind::Exit, SVL("exit"), SVL("quit"),
      SVL("Exit Clippi and return to the shell (alias: /quit)"),
-     SVL("Usage: /exit (alias: /quit)"), AppCommandArgumentPolicy::None},
+     SVL("Usage: /exit (alias: /quit)"), AppCommandArgumentPolicy::None,
+     AppCommandConcurrency::Stop, NO_SUBCMDS, false, false},
 };
+
+#undef SUBCMDS
+#undef NO_SUBCMDS
+
+StrView FirstToken(StrView text) {
+  u32 len = 0;
+  while (len < text.Length && !Ascii_IsSpace(text.Data[len])) len++;
+  return StrView{text.Data, len};
+}
 
 void Notice(const AppCommandUx* ux, StrView message) {
   if (message.Length && ux && ux->Notice) ux->Notice(ux->User, message);
@@ -160,6 +228,24 @@ AppCommand AppCommand_Parse(StrView input) {
   return AppCommand{kind, arguments, StrView{}, name};
 }
 
+AppCommandConcurrency AppCommand_EffectiveConcurrency(const AppCommand* command) {
+  if (!command) return AppCommandConcurrency::IdleOnly;
+  const AppCommandSpec* spec = FindSpec(command->Kind);
+  if (!spec) return AppCommandConcurrency::IdleOnly;
+  if (!command->Arguments.Length)
+    return spec->BareIdleOnly ? AppCommandConcurrency::IdleOnly : spec->Concurrency;
+  if (spec->Arguments == AppCommandArgumentPolicy::None &&
+      (spec->Concurrency == AppCommandConcurrency::CancelThenRun ||
+       spec->Concurrency == AppCommandConcurrency::Stop))
+    return AppCommandConcurrency::Immediate;
+  StrView verb = FirstToken(command->Arguments);
+  for (u32 i = 0; i < spec->SubcommandCount; i++) {
+    if (StrView_Eq(verb, spec->Subcommands[i].Name))
+      return spec->Subcommands[i].Concurrency;
+  }
+  return spec->Concurrency;
+}
+
 AppCommandDispatchResult AppCommand_Dispatch(StrView input, const AppCommandHandlers* handlers,
                                              const AppCommandUx* ux) {
   AppCommand command = AppCommand_Parse(input);
@@ -239,7 +325,7 @@ AppCommandDispatchResult AppCommand_Dispatch(StrView input, const AppCommandHand
         case AppCommandKind::Memory: fn = handlers->Memory; break;
         case AppCommandKind::Dream: fn = handlers->Dream; break;
         case AppCommandKind::Debug: fn = handlers->Debug; break;
-        case AppCommandKind::Rounded: fn = handlers->Rounded; break;
+        case AppCommandKind::Theme: fn = handlers->Theme; break;
         default: break;
       }
     }

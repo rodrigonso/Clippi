@@ -10,8 +10,12 @@ const char* kSpinner[10] = {"\xe2\xa0\x8b", "\xe2\xa0\x99", "\xe2\xa0\xb9", "\xe
                             "\xe2\xa0\xbc", "\xe2\xa0\xb4", "\xe2\xa0\xa6", "\xe2\xa0\xa7",
                             "\xe2\xa0\x87", "\xe2\xa0\x8f"};
 
-Style TuiSt(const Tui* t, u8 fg, u8 attr) {
-  return Style{t->Color ? fg : COL_DEFAULT, COL_DEFAULT, attr};
+Style TuiFg(const Tui* t, Color fg, u8 attr) {
+  return TuiTheme_Fg(t->Theme, fg, attr);
+}
+
+Style TuiSt(const Tui* t, Color fg, Color bg, u8 attr) {
+  return TuiTheme_Style(t->Theme, fg, bg, attr);
 }
 
 void Put(char* buf, u32 cap, u32* len, const char* s) {
@@ -69,6 +73,25 @@ void PutScaled(char* buf, u32 cap, u32* len, u64 v) {
   Put(buf, cap, len, units[unit]);
 }
 
+void PutTokenCount(char* buf, u32 cap, u32* len, u64 v) {
+  if (v < 1000) {
+    PutNum(buf, cap, len, v);
+    return;
+  }
+  bool millions = v >= 1000000;
+  u64 unit = millions ? 1000000 : 1000;
+  if (v < unit * 10) {
+    u64 tenths = (v + unit / 20) / (unit / 10);
+    PutNum(buf, cap, len, tenths / 10);
+    Put(buf, cap, len, ".");
+    char d[2] = {(char)('0' + tenths % 10), 0};
+    Put(buf, cap, len, d);
+  } else {
+    PutNum(buf, cap, len, (v + unit / 2) / unit);
+  }
+  Put(buf, cap, len, millions ? "M" : "k");
+}
+
 void PutContextBar(char* buf, u32 cap, u32* len, u32 tokens, u32 window,
                    u32* fillEnd) {
   constexpr u64 kSteps = kContextBarCells * 2;
@@ -86,147 +109,202 @@ void FormatStatus(Tui* t, char* left, u32 leftCap, u32* ll, char* right,
                   u32 rightCap, u32* rl, u16 cols, TuiStatusBar* bar) {
   *bar = {};
   *ll = 0;
-  if (t->YoloWarningActive) {
-    Put(left, leftCap, ll, "YOLO enabled: Clippi permission checks disabled");
-  } else if (t->CopyNoticeActive) {
-    Put(left, leftCap, ll, "copied ");
-    PutNum(left, leftCap, ll, t->CopyNoticeChars);
-    Put(left, leftCap, ll, t->CopyNoticeChars == 1 ? " char" : " chars");
-  } else if (t->OperationActive) {
-    Put(left, leftCap, ll, kSpinner[t->Spinner % 10]);
-    bar->SpinnerEnd = *ll;
-    Put(left, leftCap, ll, " ");
-    for (u32 i = 0; i < t->OperationLabel.Text.Length && *ll < leftCap - 1; i++)
-      left[(*ll)++] = t->OperationLabel.Text.Data[i];
-    if (t->OperationStatus.Text.Length) {
-      Put(left, leftCap, ll, ": ");
-      for (u32 i = 0; i < t->OperationStatus.Text.Length && *ll < leftCap - 1; i++)
-        left[(*ll)++] = t->OperationStatus.Text.Data[i];
-    }
-  } else if (t->State == TuiState::Idle) {
-    Put(left, leftCap, ll, "ready");
-  } else if (t->State != TuiState::Thinking) {
-    Put(left, leftCap, ll, kSpinner[t->Spinner % 10]);
-    bar->SpinnerEnd = *ll;
-    Put(left, leftCap, ll, " ");
-    if (t->State == TuiState::Tool) {
-      Put(left, leftCap, ll, "running ");
-      for (u32 i = 0; i < t->StateTool.Text.Length && *ll < leftCap - 1; i++)
-        left[(*ll)++] = t->StateTool.Text.Data[i];
-    } else if (t->State == TuiState::Retry) {
-      Put(left, leftCap, ll, "retrying ");
-      for (u32 i = 0; i < t->RetryStatus.Text.Length && *ll < leftCap - 1; i++)
-        left[(*ll)++] = t->RetryStatus.Text.Data[i];
-    } else if (t->State == TuiState::PermissionReview) {
-      Put(left, leftCap, ll, "reviewing ");
-      for (u32 i = 0; i < t->StateTool.Text.Length && *ll < leftCap - 1; i++)
-        left[(*ll)++] = t->StateTool.Text.Data[i];
-      Put(left, leftCap, ll, " permission");
-    } else {
-      Put(left, leftCap, ll, "responding");
-    }
-  }
+  bar->LeftBaseStyle = TuiFg(t, t->Theme.Muted);
 
-  *rl = 0;
-  u32 rightLimit = cols;
-  if (rightLimit > rightCap - 1) rightLimit = rightCap - 1;
   StrView permission =
       t->Permission == TuiPermissionMode::Yolo
           ? SVL("YOLO")
           : t->Permission == TuiPermissionMode::Ask ? SVL("ask")
                                                     : SVL("auto");
-  u32 permissionCells = TextWidth(permission);
-  u32 modelCells = TextWidth(t->ModelName);
-  bool showPermission =
-      *ll + permissionCells + modelCells + 4 <= rightLimit;
-  u32 rightCells = 0;
-  if (showPermission) {
-    rightCells =
-        PutViewCells(right, rightCap, rl, permission, rightLimit);
-    Put(right, rightCap, rl, " \xc2\xb7 ");
-    rightCells += 3;
+  Style permStyle =
+      t->Permission == TuiPermissionMode::Yolo
+          ? TuiFg(t, t->Theme.Err, ATTR_BOLD)
+          : t->Permission == TuiPermissionMode::Ask
+                ? TuiFg(t, t->Theme.Warn)
+                : TuiFg(t, t->Theme.Muted);
+
+  *rl = 0;
+  u32 permCells = TextCellWidth(permission);
+  u32 minLeft = permCells + 2;
+  u32 rightLimit = cols > minLeft ? (u32)(cols - minLeft) : 0;
+  u32 rightCells = PutViewCells(right, rightCap, rl, t->ModelName, rightLimit);
+
+  char effort[32] = {};
+  u32 effortLength = 0;
+  if (t->Profile.Effort != ModelEffort::None) {
+    Put(effort, 32, &effortLength, " ");
+    PutView(effort, 32, &effortLength, ModelEffort_Name(t->Profile.Effort));
   }
-  rightCells += PutViewCells(right, rightCap, rl, t->ModelName,
-                             rightLimit > rightCells
-                                 ? rightLimit - rightCells
-                                 : 0);
 
   char usage[64] = {};
   u32 usageLength = 0;
-  if (t->Use.Input || t->Use.Output) {
-    Put(usage, 64, &usageLength, "  \xe2\x86\x91");
-    PutScaled(usage, 64, &usageLength, t->Use.Input);
+  u64 promptTokens = (u64)t->Use.Input + (u64)t->Use.CacheRead;
+  if (promptTokens || t->Use.Output) {
+    Put(usage, 64, &usageLength, " \xc2\xb7 \xe2\x86\x91");
+    PutTokenCount(usage, 64, &usageLength, promptTokens);
     Put(usage, 64, &usageLength, " \xe2\x86\x93");
-    PutScaled(usage, 64, &usageLength, t->Use.Output);
+    PutTokenCount(usage, 64, &usageLength, t->Use.Output);
   }
 
-  char effort[24] = {};
-  u32 effortLength = 0;
-  if (t->Profile.Effort != ModelEffort::None) {
-    Put(effort, 24, &effortLength, "  e:");
-    PutView(effort, 24, &effortLength,
-            ModelEffort_Name(t->Profile.Effort));
-  }
-  u32 usageCells = TextWidth(StrView{usage, usageLength});
-  u32 effortCells = TextWidth(StrView{effort, effortLength});
+  u32 effortCells = TextCellWidth(StrView{effort, effortLength});
+  u32 usageCells = TextCellWidth(StrView{usage, usageLength});
 
-  constexpr StrView kContextLabel = SVL("  ctx ");
+  constexpr StrView kContextLabel = SVL(" \xc2\xb7 ctx ");
   u32 window = t->Profile.ContextWindow;
-  u32 contextCells = window ? kContextLabel.Length + kContextBarCells : 0;
-  bool showContext = window && rightCells + contextCells <= rightLimit;
-  if (!showContext) contextCells = 0;
-  bool showUsage = rightCells + contextCells + usageCells <= rightLimit;
-  if (!showUsage) usageCells = 0;
-  if (rightCells + effortCells + contextCells + usageCells <= rightLimit)
-    PutView(right, rightCap, rl, StrView{effort, effortLength});
+  u32 contextLabelCells = TextCellWidth(kContextLabel);
+  u32 contextCells = window ? contextLabelCells + kContextBarCells : 0;
 
+  bool showContext = window && rightCells + contextCells <= rightLimit;
+  u32 reserved = rightCells + (showContext ? contextCells : 0);
+  bool showUsage = usageLength && reserved + usageCells <= rightLimit;
+  if (showUsage) reserved += usageCells;
+  bool showEffort = effortLength && reserved + effortCells <= rightLimit;
+
+  if (showEffort) {
+    PutView(right, rightCap, rl, StrView{effort, effortLength});
+    rightCells += effortCells;
+  }
   if (showContext) {
     PutView(right, rightCap, rl, kContextLabel);
     bar->Start = *rl;
     PutContextBar(right, rightCap, rl, t->ContextTokens, window, &bar->FillEnd);
     bar->End = *rl;
+    rightCells += contextCells;
     u64 used = (u64)t->ContextTokens * 10;
-    bar->FillFg = used > (u64)window * 9   ? CONTEXT_FULL_FG
-                  : used > (u64)window * 7 ? CONTEXT_WARN_FG
-                                           : CONTEXT_FILL_FG;
+    bar->FillFg = used > (u64)window * 9   ? t->Theme.Err
+                  : used > (u64)window * 7 ? t->Theme.Warn
+                                           : t->Theme.ContextFill;
+  }
+  if (showUsage) {
+    PutView(right, rightCap, rl, StrView{usage, usageLength});
+    rightCells += usageCells;
   }
 
-  if (showUsage) PutView(right, rightCap, rl, StrView{usage, usageLength});
+  u32 leftBudget = cols > rightCells + 2 ? (u32)(cols - rightCells - 2) : 0;
+
+  if (t->YoloWarningActive) {
+    Put(left, leftCap, ll, "YOLO enabled: Clippi permission checks disabled");
+    bar->LeftBaseStyle = TuiFg(t, t->Theme.Err, ATTR_BOLD);
+  } else if (t->CopyNoticeActive) {
+    Put(left, leftCap, ll, "copied ");
+    PutNum(left, leftCap, ll, t->CopyNoticeChars);
+    Put(left, leftCap, ll, t->CopyNoticeChars == 1 ? " char" : " chars");
+    bar->LeftBaseStyle = TuiFg(t, t->Theme.Ok);
+  } else if (t->OperationActive) {
+    Put(left, leftCap, ll, kSpinner[t->Spinner % 10]);
+    bar->SpinnerEnd = *ll;
+    Put(left, leftCap, ll, " ");
+    PutView(left, leftCap, ll, t->OperationLabel.Text);
+    if (t->OperationStatus.Text.Length) {
+      Put(left, leftCap, ll, ": ");
+      PutView(left, leftCap, ll, t->OperationStatus.Text);
+    }
+  } else if (t->State != TuiState::Idle && t->State != TuiState::Thinking) {
+    Put(left, leftCap, ll, kSpinner[t->Spinner % 10]);
+    bar->SpinnerEnd = *ll;
+    Put(left, leftCap, ll, " ");
+    if (t->State == TuiState::Tool) {
+      Put(left, leftCap, ll, "running ");
+      PutView(left, leftCap, ll, t->StateTool.Text);
+    } else if (t->State == TuiState::Retry) {
+      Put(left, leftCap, ll, "retrying ");
+      PutView(left, leftCap, ll, t->RetryStatus.Text);
+    } else if (t->State == TuiState::PermissionReview) {
+      Put(left, leftCap, ll, "reviewing ");
+      PutView(left, leftCap, ll, t->StateTool.Text);
+      Put(left, leftCap, ll, " permission");
+    } else {
+      Put(left, leftCap, ll, "responding");
+    }
+  } else {
+    u32 sepCells = 3;
+    constexpr u32 kSepBytes = 4;
+    u32 permReserve = kSepBytes + permission.Length;
+    u32 prefixCap = leftCap > permReserve ? leftCap - permReserve : 1;
+    if (t->Cwd.Length && leftBudget > permCells + sepCells + 4) {
+      u32 branchCells = t->Branch.Length ? TextCellWidth(t->Branch) + 3 : 0;
+      u32 cwdMax = leftBudget - permCells - sepCells;
+      bool showBranch = branchCells && cwdMax > branchCells + 8;
+      if (showBranch) cwdMax -= branchCells;
+      u32 cwdCells = TextCellWidth(t->Cwd);
+      if (cwdCells <= cwdMax) {
+        PutView(left, prefixCap, ll, t->Cwd);
+      } else if (cwdMax >= 3) {
+        Put(left, prefixCap, ll, "\xe2\x80\xa6");
+        u32 keep = cwdMax - 1;
+        u32 skipCells = cwdCells - keep;
+        u32 at = 0;
+        u32 skipped = 0;
+        while (at < t->Cwd.Length && skipped < skipCells)
+          skipped += CharCellWidth(Utf8Decode(t->Cwd, &at));
+        PutView(left, prefixCap, ll,
+                StrView{t->Cwd.Data + at, t->Cwd.Length - at});
+      }
+      if (showBranch) {
+        Put(left, prefixCap, ll, " (");
+        PutView(left, prefixCap, ll, t->Branch);
+        Put(left, prefixCap, ll, ")");
+      }
+      Put(left, leftCap, ll, " \xc2\xb7 ");
+    }
+    bar->PermStart = *ll;
+    PutView(left, leftCap, ll, permission);
+    bar->PermEnd = *ll;
+    bar->PermStyle = permStyle;
+  }
 }
 
 void BuildStatusComponents(Tui* t, u16 statusY, u16 cols) {
-  char* left = (char*)Ui_FrameAlloc(&t->Ui, 256, alignof(char));
-  char* right = (char*)Ui_FrameAlloc(&t->Ui, 256, alignof(char));
+  u32 bufCap = (u32)cols * 4 + 64;
+  if (bufCap < 256) bufCap = 256;
+  char* left = (char*)Ui_FrameAlloc(&t->Ui, bufCap, alignof(char));
+  char* right = (char*)Ui_FrameAlloc(&t->Ui, bufCap, alignof(char));
   u32 leftLength = 0;
   u32 rightLength = 0;
   constexpr u16 kStatusInset = 1;
   u16 contentCols = cols > 2 * kStatusInset ? (u16)(cols - 2 * kStatusInset) : 0;
   TuiStatusBar bar = {};
-  FormatStatus(t, left, 256, &leftLength, right, 256, &rightLength, contentCols,
-               &bar);
+  FormatStatus(t, left, bufCap, &leftLength, right, bufCap, &rightLength,
+               contentCols, &bar);
 
   UiLayoutStyle row = Positioned(0, statusY, cols, 1);
   row.Padding.Left = kStatusInset;
   row.Padding.Right = kStatusInset;
   Ui_BeginRow(&t->Ui, Ui_Key(SVL("status")), row);
-  Style style = TuiSt(t, 244, ATTR_NONE);
+  Style muted = TuiFg(t, t->Theme.Muted);
   UiTextProps leftProps = {};
   leftProps.Layout.Width = Ui_Fill();
   leftProps.Layout.Height = Ui_Fill();
-  leftProps.StyleValue =
-      t->CopyNoticeActive ? TuiSt(t, COPY_NOTICE_FG, ATTR_NONE) : style;
-  UiTextSpan leftSpans[2];
+  leftProps.StyleValue = bar.LeftBaseStyle;
+  UiTextSpan leftSpans[4];
   u32 leftCount = 0;
-  if (bar.SpinnerEnd)
+  if (bar.SpinnerEnd) {
     leftSpans[leftCount++] =
-        UiTextSpan{StrView{left, bar.SpinnerEnd}, TuiSt(t, t->Accent, ATTR_NONE)};
-  leftSpans[leftCount++] = UiTextSpan{
-      StrView{left + bar.SpinnerEnd, leftLength - bar.SpinnerEnd}, leftProps.StyleValue};
+        UiTextSpan{StrView{left, bar.SpinnerEnd}, TuiFg(t, t->Theme.FgSoft)};
+    leftSpans[leftCount++] = UiTextSpan{
+        StrView{left + bar.SpinnerEnd, leftLength - bar.SpinnerEnd},
+        bar.LeftBaseStyle};
+  } else if (bar.PermEnd > bar.PermStart) {
+    if (bar.PermStart > 0)
+      leftSpans[leftCount++] =
+          UiTextSpan{StrView{left, bar.PermStart}, bar.LeftBaseStyle};
+    leftSpans[leftCount++] = UiTextSpan{
+        StrView{left + bar.PermStart, bar.PermEnd - bar.PermStart},
+        bar.PermStyle};
+    if (bar.PermEnd < leftLength)
+      leftSpans[leftCount++] = UiTextSpan{
+          StrView{left + bar.PermEnd, leftLength - bar.PermEnd},
+          bar.LeftBaseStyle};
+  } else {
+    leftSpans[leftCount++] =
+        UiTextSpan{StrView{left, leftLength}, bar.LeftBaseStyle};
+  }
   Ui_StyledText(&t->Ui, Ui_Key(SVL("left")), leftSpans, leftCount, leftProps);
+
   UiTextProps rightProps = {};
   rightProps.Layout.Width = Ui_Content();
   rightProps.Layout.Height = Ui_Fill();
-  rightProps.StyleValue = style;
+  rightProps.StyleValue = muted;
   UiTextSpan spans[4];
   u32 count = 0;
   auto span = [&](u32 from, u32 to, Style spanStyle) {
@@ -234,32 +312,15 @@ void BuildStatusComponents(Tui* t, u16 statusY, u16 cols) {
       spans[count++] = UiTextSpan{StrView{right + from, to - from}, spanStyle};
   };
   if (bar.End > bar.Start) {
-    span(0, bar.Start, style);
-    span(bar.Start, bar.FillEnd, TuiSt(t, bar.FillFg, ATTR_NONE));
-    span(bar.FillEnd, bar.End, TuiSt(t, CONTEXT_TRACK_FG, ATTR_NONE));
-    span(bar.End, rightLength, style);
+    span(0, bar.Start, muted);
+    span(bar.Start, bar.FillEnd, TuiFg(t, bar.FillFg));
+    span(bar.FillEnd, bar.End, TuiFg(t, t->Theme.Rule));
+    span(bar.End, rightLength, muted);
   } else {
-    spans[count++] = UiTextSpan{StrView{right, rightLength}, style};
+    spans[count++] = UiTextSpan{StrView{right, rightLength}, muted};
   }
   Ui_StyledText(&t->Ui, Ui_Key(SVL("right")), spans, count, rightProps);
   Ui_EndContainer(&t->Ui);
-}
-
-void BuildCwdComponent(Tui* t, u16 cwdY, u16 cols) {
-  if (t->Cwd.Length == 0 || cols <= 1) return;
-  Style style = TuiSt(t, 244, ATTR_NONE);
-  UiTextSpan spans[4];
-  u32 count = 0;
-  spans[count++] = UiTextSpan{t->Cwd, style};
-  if (t->Branch.Length) {
-    spans[count++] = UiTextSpan{SVL("  (\xe2\x8e\x87 "), style};
-    spans[count++] = UiTextSpan{t->Branch, style};
-    spans[count++] = UiTextSpan{SVL(")"), style};
-  }
-  UiTextProps props = {};
-  props.Layout = Positioned(1, cwdY, (u16)(cols - 1), 1);
-  props.StyleValue = style;
-  Ui_StyledText(&t->Ui, Ui_Key(SVL("cwd")), spans, count, props);
 }
 
 }

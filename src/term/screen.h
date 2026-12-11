@@ -14,13 +14,15 @@ struct Screen {
   ScreenWriter Write;
   void* WriteUser;
   bool ForceRepaint;
+  bool TrueColor;
   bool CursorVisible;
   u16 CursorX, CursorY;
   StrBuf Out;
   bool OutInit;
 };
 
-void Screen_Init(Screen* s, Arena* mem, ScreenWriter w, void* user);
+void Screen_Init(Screen* s, Arena* mem, ScreenWriter w, void* user,
+                 bool trueColor = true);
 void Screen_Resize(Screen* s, u16 cols, u16 rows);
 void Screen_BeginFrame(Screen* s);
 

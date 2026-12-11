@@ -186,12 +186,12 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
     }
   }
 
-  bool rounded = true;
-  JsonValue* roundedValue = Json_Get(root, "rounded");
-  if (roundedValue) {
-    if (roundedValue->Kind != JsonKind::Bool)
+  TuiThemeMode theme = TuiThemeMode::Auto;
+  JsonValue* themeValue = Json_Get(root, "theme");
+  if (themeValue) {
+    if (!Json_IsString(themeValue) ||
+        !TuiThemeMode_Parse(themeValue->Str, &theme))
       return AppSettingsLoadResult::Malformed;
-    rounded = roundedValue->Bool;
   }
 
   bool memory = true;
@@ -267,7 +267,7 @@ AppSettingsLoadResult AppSettings_Load(Arena* a, StrView path, AppSettings* out)
   out->PermissionMode = permissionMode;
   out->PermissionReviewerModels = permissionReviewerModels;
   out->YoloAcknowledged = yoloAcknowledged;
-  out->Rounded = rounded;
+  out->Theme = theme;
   out->Memory = memory;
   out->DreamModel = dreamModel;
   out->HasCacheIdleMinutes = hasCacheIdleMinutes;
@@ -341,8 +341,8 @@ bool AppSettings_Save(Arena* a, StrView path, const AppSettings* settings) {
   }
   StrBuf_AppendCStr(&content, ",\"yoloAcknowledged\":");
   StrBuf_AppendCStr(&content, settings->YoloAcknowledged ? "true" : "false");
-  StrBuf_AppendCStr(&content, ",\"rounded\":");
-  StrBuf_AppendCStr(&content, settings->Rounded ? "true" : "false");
+  StrBuf_AppendCStr(&content, ",\"theme\":");
+  Json_WriteString(&content, TuiThemeMode_Name(settings->Theme));
   StrBuf_AppendCStr(&content, ",\"memory\":");
   StrBuf_AppendCStr(&content, settings->Memory ? "true" : "false");
   if (settings->DreamModel.Length) {

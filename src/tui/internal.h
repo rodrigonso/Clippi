@@ -11,15 +11,10 @@ constexpr u64 kDoubleEscapeMs = 500;
 constexpr u64 kSpinnerFrameMs = 60;
 constexpr u64 kCopyNoticeMs = 1500;
 
-const u8 SELECTION_BG = 238;
-const u8 COPY_NOTICE_FG = 114;
-const u8 CONTEXT_FILL_FG = 250;
-const u8 CONTEXT_WARN_FG = 214;
-const u8 CONTEXT_FULL_FG = 196;
-const u8 CONTEXT_TRACK_FG = 238;
 constexpr u32 kContextBarCells = 8;
 
-Style TuiSt(const Tui* t, u8 fg, u8 attr);
+Style TuiFg(const Tui* t, Color fg, u8 attr = ATTR_NONE);
+Style TuiSt(const Tui* t, Color fg, Color bg, u8 attr = ATTR_NONE);
 void Wake(Tui* t);
 void WakeInput(Tui* t);
 
@@ -28,6 +23,11 @@ void PutView(char* buf, u32 cap, u32* len, StrView s);
 u32 PutViewCells(char* buf, u32 cap, u32* len, StrView s, u32 maxCells);
 void PutNum(char* buf, u32 cap, u32* len, u64 v);
 void PutScaled(char* buf, u32 cap, u32* len, u64 v);
+void PutTokenCount(char* buf, u32 cap, u32* len, u64 v);
+
+void ClampListViewport(u32 count, u32 visible, u32* selected, u32* first);
+u16 PaintPanelHeaderHint(UiCanvas* canvas, u16 x0, u16 y, u16 width,
+                         u16 minGap, StrView hint, Style style);
 
 StrView Truncate(StrView s, u32 maxBytes);
 StrView TruncateTail(StrView s, u32 maxBytes);
@@ -37,14 +37,17 @@ struct TuiStatusBar {
   u32 Start;
   u32 FillEnd;
   u32 End;
-  u8 FillFg;
+  Color FillFg;
   u32 SpinnerEnd;
+  u32 PermStart;
+  u32 PermEnd;
+  Style PermStyle;
+  Style LeftBaseStyle;
 };
 
 void FormatStatus(Tui* t, char* left, u32 leftCap, u32* ll, char* right,
                   u32 rightCap, u32* rl, u16 cols, TuiStatusBar* bar);
 void BuildStatusComponents(Tui* t, u16 statusY, u16 cols);
-void BuildCwdComponent(Tui* t, u16 cwdY, u16 cols);
 UiLayoutStyle Positioned(u16 x, u16 y, u16 width, u16 height);
 
 void BuildDebugOverlayComponent(Tui* t, u16 cols, u16 rows, u64 nowMs);
@@ -55,6 +58,9 @@ void AdvanceCopyNotice(Tui* t, u64 nowMs);
 
 TuiDisplayEvent* QueueDisplayEvent(Tui* t, TuiDisplayEventKind kind);
 void ResetRunStats(Tui* t, u64 startMs);
+bool AddAssistantStopNotice(LineModel* model, StopReason stop,
+                            StrView errorMessage,
+                            bool suppressAborted = false);
 void SetDisplayPayload(TuiDisplayEvent* ev, StrView text);
 void QueueText(Tui* t, StrView text);
 void ResetDisplay(Tui* t);

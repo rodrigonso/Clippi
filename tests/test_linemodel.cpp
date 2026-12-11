@@ -84,7 +84,7 @@ bool Finish(LineModel* model, StrView id, StrView result, bool isError = false) 
   return LineModel_FinishTool(model, id, result, result, isError);
 }
 
-StrView SpansWithFg(Arena* a, const SpanLine* row, u8 fg, u32 from = 0) {
+StrView SpansWithFg(Arena* a, const SpanLine* row, Color fg, u32 from = 0) {
   StrBuf out = StrBuf_Make(a, 64);
   for (u32 i = from; i < row->Spans.Count; i++) {
     if (row->Spans.Data[i].St.Fg == fg) StrBuf_Append(&out, row->Spans.Data[i].Text);
@@ -167,7 +167,7 @@ void FuzzApply(LineModel* m, const FuzzStep& s) {
     case FuzzOp::Notice: LineModel_AddNotice(m, EntryKind::Info, s.Text); break;
     case FuzzOp::Error: LineModel_AddNotice(m, EntryKind::Error, s.Text); break;
     case FuzzOp::Footer:
-      LineModel_AddFooter(m, TurnStats{s.A, s.B, s.A / 3, (u32)(s.B % 5)});
+      LineModel_AddFooter(m, TurnStats{s.A, s.B, s.B / 2, s.A / 3, (u32)(s.B % 5)});
       break;
     case FuzzOp::Thinking: LineModel_SetThinking(m, s.A, s.B); break;
     case FuzzOp::EndThinking: LineModel_EndThinking(m); break;
@@ -207,7 +207,8 @@ u64 FuzzRowSignature(const LineModel* m, u32 row) {
   DisplayRowRun run;
   while (LineModel_NextDisplayRowRun(&layout, &iterator, &run)) {
     hash = FuzzMix(hash, ((u64)run.Column << 32) | run.CellWidth);
-    hash = FuzzMix(hash, ((u64)run.St.Fg << 16) | ((u64)run.St.Bg << 8) | run.St.Attr);
+    hash = FuzzMix(hash, ((u64)run.St.Fg.Raw << 32) | run.St.Bg.Raw);
+    hash = FuzzMix(hash, run.St.Attr);
     for (u32 i = 0; i < run.Text.Length; i++) {
       hash ^= (u8)run.Text.Data[i];
       hash *= 1099511628211ull;
@@ -281,7 +282,8 @@ bool FuzzOne(u64 seed, u32 steps) {
   u32 cap = caps[rng.Below(4)];
   u16 width = widths[rng.Below(sizeof(widths) / sizeof(*widths))];
   LineModel model;
-  LineModel_Init(&model, &modelMem, width, cap, rng.Chance(80), rng.Chance(50));
+  LineModel_Init(&model, &modelMem, width, cap, rng.Chance(80),
+                 rng.Chance(50) ? TuiThemeKind::Light : TuiThemeKind::Dark);
   Array<FuzzStep> log = Array_Make<FuzzStep>(&scratch, steps);
   Array<StrView> openTools = Array_Make<StrView>(&scratch, 8);
   Array<StrView> allTools = Array_Make<StrView>(&scratch, 8);
@@ -415,8 +417,12 @@ bool FuzzOne(u64 seed, u32 steps) {
 
     if (ok && step % 25 == 24) {
       Array<u64> incremental = FuzzCapture(&scratch, &model);
-      LineModel_SetRounded(&model, !model.Rounded);
-      LineModel_SetRounded(&model, !model.Rounded);
+      TuiTheme orig = model.Theme;
+      TuiTheme flipped = TuiTheme_Make(
+          orig.Kind == TuiThemeKind::Dark ? TuiThemeKind::Light : TuiThemeKind::Dark,
+          orig.Color);
+      LineModel_SetTheme(&model, flipped);
+      LineModel_SetTheme(&model, orig);
       Array<u64> rebuilt = FuzzCapture(&scratch, &model);
       u32 row = FuzzDiff(rebuilt, incremental);
       if (row != 0xffffffffu) {
@@ -431,7 +437,7 @@ bool FuzzOne(u64 seed, u32 steps) {
     Array<u64> incremental = FuzzCapture(&scratch, &model);
     Arena freshMem = ArenaCreate();
     LineModel fresh;
-    LineModel_Init(&fresh, &freshMem, model.Width, cap, model.Color, model.Rounded);
+    LineModel_Init(&fresh, &freshMem, model.Width, cap, model.Theme.Color, model.Theme.Kind);
     for (u32 i = 0; i < log.Count; i++) {
       FuzzOp op = log.Data[i].Op;
       if (op != FuzzOp::Layout && op != FuzzOp::SetWidth && op != FuzzOp::FitsAtWidth)
@@ -475,19 +481,21 @@ void TestLineModel() {
               !model.Entries.Data[0].Collapsed,
               model.Entries.Data[0].Text.Timestamp.Length == 5,
               model.Entries.Data[0].Text.Timestamp.Data[2] == ':',
-              LineModel_Count(&model) == 1);
+              LineModel_Count(&model) == 2);
     const SpanLine* prompt = LineModel_At(&model, 0);
+    const SpanLine* userRule = LineModel_At(&model, 1);
     CHECK_ALL(prompt->HasRight, prompt->EntryId == model.Entries.Data[0].Id,
               prompt->IsEntryStart, RowHas(&a, prompt, "hello world"),
               !AnyRowHas(&a, &model, "you"),
-              TextEq(prompt->Spans.Data[1].Text, SVL("\xe2\x97\x8f")),
-              prompt->Spans.Data[1].St.Fg == 214);
+              TextEq(prompt->Spans.Data[1].Text, SVL("\xe2\x80\xba")),
+              prompt->Spans.Data[1].St.Fg == model.Theme.FgStrong,
+              RowStartsWith(&a, userRule, "   \xe2\x94\x80"));
 
     LineModel_BeginAssistant(&model);
     LineModel_AppendAssistant(&model, SVL("Hello **world**"));
     LineModel_EndAssistant(&model);
     CHECK_ALL(model.Entries.Data[1].Id != model.Entries.Data[0].Id,
-              !model.Entries.Data[1].Collapsed, AnyRowHas(&a, &model, " \xe2\x97\x8f "),
+              !model.Entries.Data[1].Collapsed, AnyRowHas(&a, &model, " \xe2\x80\xa2 "),
               AnyRowHas(&a, &model, "Hello world"),
               !AnyRowHas(&a, &model, "assistant"));
 
@@ -496,11 +504,11 @@ void TestLineModel() {
     const SpanLine* assistantContinuation = FindRow(&a, &model, "world");
     const SpanLine* assistantFirst = FindRow(&a, &model, "Hello");
     CHECK(assistantFirst != nullptr && assistantContinuation != nullptr);
-    CHECK_ALL(AllRowsFit(&model, 10), RowStartsWith(&a, assistantContinuation, "    "),
-              TextEq(assistantFirst->Spans.Data[1].Text, SVL("\xe2\x97\x8f")),
-              assistantFirst->Spans.Data[1].St.Fg == 255,
-              TextEq(ExtractRow(&a, assistantFirst, 10, 0, 9), SVL(" \xe2\x97\x8f  Hello")),
-              TextEq(ExtractRow(&a, assistantContinuation, 10, 0, 9), SVL("    world")));
+    CHECK_ALL(AllRowsFit(&model, 10), RowStartsWith(&a, assistantContinuation, "   "),
+              TextEq(assistantFirst->Spans.Data[1].Text, SVL("\xe2\x80\xa2")),
+              assistantFirst->Spans.Data[1].St.Fg == model.Theme.FgStrong,
+              TextEq(ExtractRow(&a, assistantFirst, 10, 0, 8), SVL(" \xe2\x80\xa2 Hello")),
+              TextEq(ExtractRow(&a, assistantContinuation, 10, 0, 8), SVL("   world")));
     LineModel_Release(&model);
   }
 
@@ -513,16 +521,16 @@ void TestLineModel() {
     CHECK_ALL(layout.RightColumn == 15, layout.ContentEnd == 20);
 
     StrBuf expected = StrBuf_Make(&a, 32);
-    StrBuf_AppendCStr(&expected, " \xe2\x97\x8f  hi         ");
+    StrBuf_AppendCStr(&expected, " \xe2\x80\xba hi          ");
     StrBuf_Append(&expected, row->Right.Text);
     StrBuf partial = StrBuf_Make(&a, 24);
-    StrBuf_AppendCStr(&partial, "hi         ");
+    StrBuf_AppendCStr(&partial, "hi          ");
     StrBuf_Append(&partial, StrView{row->Right.Text.Data, 2});
     CHECK_ALL(
         TextEq(LineModel_ExtractDisplayRow(&a, &layout, 0, layout.ContentEnd),
                StrBuf_View(&expected)),
-        TextEq(LineModel_ExtractDisplayRow(&a, &layout, 4, 17), StrBuf_View(&partial)),
-        TextEq(LineModel_ExtractDisplayRow(&a, &layout, 17, 4), StrBuf_View(&partial)));
+        TextEq(LineModel_ExtractDisplayRow(&a, &layout, 3, 17), StrBuf_View(&partial)),
+        TextEq(LineModel_ExtractDisplayRow(&a, &layout, 17, 3), StrBuf_View(&partial)));
     LineModel_Release(&visual);
   }
 
@@ -536,7 +544,7 @@ void TestLineModel() {
     CHECK_ALL(layout.HiddenColumn == 13, layout.RightColumn == 15);
 
     StrBuf expected = StrBuf_Make(&a, 32);
-    StrBuf_AppendCStr(&expected, " \xe2\x97\x8f  first lin\xe2\x80\xa6 ");
+    StrBuf_AppendCStr(&expected, " \xe2\x80\xba first line\xe2\x80\xa6 ");
     StrBuf_Append(&expected, row->Right.Text);
     CHECK(TextEq(LineModel_ExtractDisplayRow(&a, &layout, 0, 20), StrBuf_View(&expected)));
     LineModel_Release(&hidden);
@@ -589,19 +597,19 @@ void TestLineModel() {
 
   {
     LineModel combining;
-    LineModel_Init(&combining, &a, 6, 5000);
+    LineModel_Init(&combining, &a, 5, 5000);
     LineModel_BeginAssistant(&combining);
     LineModel_AppendAssistant(&combining, SVL("a\xcc\x81" "bc"));
     LineModel_EndAssistant(&combining);
     CHECK(LineModel_Count(&combining) == 3);
-    CHECK(TextEq(ExtractRow(&a, LineModel_At(&combining, 0), 6, 0, 4),
-                 SVL(" \xe2\x97\x8f  ")));
-    CHECK(TextEq(ExtractRow(&a, LineModel_At(&combining, 1), 6, 0, 6),
-                 SVL("    a\xcc\x81")));
-    CHECK(TextEq(ExtractRow(&a, LineModel_At(&combining, 1), 6, 5, 6),
+    CHECK(TextEq(ExtractRow(&a, LineModel_At(&combining, 0), 5, 0, 3),
+                 SVL(" \xe2\x80\xa2 ")));
+    CHECK(TextEq(ExtractRow(&a, LineModel_At(&combining, 1), 5, 0, 5),
+                 SVL("   a\xcc\x81")));
+    CHECK(TextEq(ExtractRow(&a, LineModel_At(&combining, 1), 5, 4, 5),
                  SVL("\xcc\x81")));
-    CHECK(TextEq(ExtractRow(&a, LineModel_At(&combining, 2), 6, 0, 6),
-                 SVL("    bc")));
+    CHECK(TextEq(ExtractRow(&a, LineModel_At(&combining, 2), 5, 0, 5),
+                 SVL("   bc")));
     LineModel_Release(&combining);
   }
 
@@ -672,9 +680,9 @@ void TestLineModel() {
     LineModel reflow;
     LineModel_Init(&reflow, &a, 20, 5000);
     LineModel_BeginAssistant(&reflow);
-    LineModel_AppendAssistant(&reflow, SVL("abcdefghijklmnop"));
+    LineModel_AppendAssistant(&reflow, SVL("abcdefghijklmnopq"));
     rev = LineModel_DisplayRevision(&reflow);
-    LineModel_AppendAssistant(&reflow, SVL("q"));
+    LineModel_AppendAssistant(&reflow, SVL("r"));
     CHECK(LineModel_DisplayRevision(&reflow) != rev);
     LineModel_Release(&reflow);
   }
@@ -689,8 +697,8 @@ void TestLineModel() {
     const SpanLine* first = LineModel_At(&wrapped, 0);
     const SpanLine* cont = FindRow(&a, &wrapped, "delta");
     CHECK(cont != nullptr && cont != first);
-    CHECK_ALL(AllRowsFit(&wrapped, 20), RowStartsWith(&a, first, " \xe2\x97\x8f  - "),
-              RowStartsWith(&a, cont, "      "));
+    CHECK_ALL(AllRowsFit(&wrapped, 20), RowStartsWith(&a, first, " \xe2\x80\xa2 \xe2\x80\x93 "),
+              RowStartsWith(&a, cont, "     "));
     LineModel_Release(&wrapped);
   }
 
@@ -703,7 +711,7 @@ void TestLineModel() {
 
     const SpanLine* cont = FindRow(&a, &quoted, "delta");
     CHECK(cont != nullptr);
-    CHECK_ALL(AllRowsFit(&quoted, 20), RowStartsWith(&a, cont, "    \xe2\x94\x82 "));
+    CHECK_ALL(AllRowsFit(&quoted, 20), RowStartsWith(&a, cont, "   \xe2\x94\x82 "));
     LineModel_Release(&quoted);
   }
 
@@ -729,7 +737,7 @@ void TestLineModel() {
     u32 first = 0;
     u32 count = 0;
     CHECK(LineModel_FindEntryRows(&collapse, userId, &first, &count));
-    CHECK_ALL(count == 2, LineModel_At(&collapse, first)->IsEntryStart,
+    CHECK_ALL(count == 3, LineModel_At(&collapse, first)->IsEntryStart,
               !LineModel_At(&collapse, first + 1)->IsEntryStart);
     CHECK(LineModel_ToggleEntry(&collapse, userId));
     bool found = LineModel_FindEntryRows(&collapse, userId, &first, &count);
@@ -738,7 +746,7 @@ void TestLineModel() {
               LineModel_At(&collapse, first)->HasRight);
     CHECK(LineModel_ToggleEntry(&collapse, userId));
     found = LineModel_FindEntryRows(&collapse, userId, &first, &count);
-    CHECK_ALL(!LineModel_IsEntryCollapsed(&collapse, userId), found, count == 2);
+    CHECK_ALL(!LineModel_IsEntryCollapsed(&collapse, userId), found, count == 3);
 
     LineModel_BeginAssistant(&collapse);
     u64 assistantId = collapse.Entries.Data[1].Id;
@@ -768,8 +776,8 @@ void TestLineModel() {
     LineModel_Init(&narrow, &a, 7, 5000);
     LineModel_AddUser(&narrow, SVL("long prompt"), 0);
     CHECK_ALL(LineModel_Count(&narrow) > 1, !LineModel_At(&narrow, 0)->HasRight,
-              RowStartsWith(&a, LineModel_At(&narrow, 0), " \xe2\x97\x8f  "),
-              RowStartsWith(&a, LineModel_At(&narrow, 1), "    "), AllRowsFit(&narrow, 7));
+              RowStartsWith(&a, LineModel_At(&narrow, 0), " \xe2\x80\xba "),
+              RowStartsWith(&a, LineModel_At(&narrow, 1), "   "), AllRowsFit(&narrow, 7));
     LineModel_Release(&narrow);
   }
 
@@ -831,10 +839,10 @@ void TestLineModel() {
     CHECK(Finish(&tools, SVL("custom-id"), SVL("alpha-preview\nbeta-preview\ngamma-preview")));
     const SpanLine* shellRow = FindRow(&a, &tools, "Shell echo hi");
     CHECK(shellRow != nullptr);
-    CHECK_ALL(TextEq(shellRow->Spans.Data[1].Text, SVL("\xe2\x96\xb8")),
-              shellRow->Spans.Data[1].St.Fg == 244,
+    CHECK_ALL(TextEq(shellRow->Spans.Data[1].Text, SVL("\xe2\x80\xa2")),
+              shellRow->Spans.Data[1].St.Fg == tools.Theme.Ok,
               shellRow->Spans.Data[1].St.Attr == ATTR_NONE,
-              AnyRowHas(&a, &tools, " \xe2\x96\xb8  Shell echo hi  exit 0 \xc2\xb7 1 line"),
+              AnyRowHas(&a, &tools, " \xe2\x80\xa2 Shell echo hi  exit 0 \xc2\xb7 1 line"),
               AnyRowHas(&a, &tools, "completed"),
               !AnyRowHas(&a, &tools, "alpha-preview"));
     u64 shellEntryId = tools.Entries.Data[0].Id;
@@ -852,7 +860,8 @@ void TestLineModel() {
               AnyRowHas(&a, &tools, "gamma-preview"));
     const SpanLine* customPreview = FindRow(&a, &tools, "alpha-preview");
     CHECK(customPreview != nullptr);
-    CHECK_ALL(RowStartsWith(&a, customPreview, "    "), customPreview->EntryId == customEntryId);
+    CHECK_ALL(RowStartsWith(&a, customPreview, "   \xe2\x94\x82 "),
+              customPreview->EntryId == customEntryId);
     CHECK(LineModel_ToggleAllTools(&tools));
     CHECK_ALL(LineModel_IsEntryCollapsed(&tools, shellEntryId),
               LineModel_IsEntryCollapsed(&tools, customEntryId),
@@ -869,7 +878,7 @@ void TestLineModel() {
     AddTool(
         &tools, SVL("control-id"), SVL("shell"),
         SVL("{\"command\":\"first line\\n\\u001b[31msecond line\\u001b[0m\"}"));
-    CHECK_ALL(AnyRowHas(&a, &tools, " \xe2\x96\xb8  Shell first line second line"),
+    CHECK_ALL(AnyRowHas(&a, &tools, " \xe2\x80\xa2 Shell first line second line"),
               !StrView_Contains(StrBuf_View(&tools.Entries.Data[2].Tool.View.Detail), "\n"),
               !StrView_Contains(StrBuf_View(&tools.Entries.Data[2].Tool.View.Detail), "\x1b"));
     LineModel_Release(&tools);
@@ -881,11 +890,11 @@ void TestLineModel() {
     AddTool(&toolWrap, SVL("shell"), SVL("shell"),
                       SVL("{\"command\":\"echo this command wraps\"}"));
     u64 shellId = toolWrap.Entries.Data[0].Id;
-    CHECK_ALL(RowStartsWith(&a, LineModel_At(&toolWrap, 0), " \xe2\x96\xb8  "),
+    CHECK_ALL(RowStartsWith(&a, LineModel_At(&toolWrap, 0), " \xe2\x80\xa2 "),
               LineModel_Count(&toolWrap) == 1, AllRowsFit(&toolWrap, 16),
               AnyRowHas(&a, &toolWrap, "\xe2\x80\xa6"));
     CHECK(LineModel_ToggleEntry(&toolWrap, shellId));
-    CHECK(RowStartsWith(&a, LineModel_At(&toolWrap, 1), "    "));
+    CHECK(RowStartsWith(&a, LineModel_At(&toolWrap, 1), "   "));
     LineModel_Release(&toolWrap);
   }
 
@@ -959,37 +968,38 @@ void TestLineModel() {
     LineModel_AddNotice(&simpleTurns, EntryKind::Info, SVL("info message wraps\nnext"));
     const SpanLine* nextLine = FindRow(&a, &simpleTurns, "next");
     CHECK(nextLine != nullptr);
-    CHECK_ALL(RowStartsWith(&a, LineModel_At(&simpleTurns, 0), " \xe2\x97\x8f  info"),
-              RowStartsWith(&a, LineModel_At(&simpleTurns, 1), "    message"),
-              RowStartsWith(&a, nextLine, "    next"));
+    CHECK_ALL(RowStartsWith(&a, LineModel_At(&simpleTurns, 0), " \xc2\xb7 info"),
+              RowStartsWith(&a, LineModel_At(&simpleTurns, 1), "   message"),
+              RowStartsWith(&a, nextLine, "   next"));
     LineModel_AddNotice(&simpleTurns, EntryKind::Error, SVL("error message wraps"));
     const SpanLine* error = FindRow(&a, &simpleTurns, "error");
     CHECK(error != nullptr);
-    CHECK(RowStartsWith(&a, error, "!  "));
+    CHECK(RowStartsWith(&a, error, " ! "));
     LineModel_Release(&simpleTurns);
   }
 
   {
-    LineModel accented;
-    LineModel_Init(&accented, &a, 40, 5000, true, true, 33);
-    LineModel_AddUser(&accented, SVL("go"), 0);
-    const SpanLine* row = FindRow(&a, &accented, "go");
-    CHECK(row != nullptr && row->Spans.Data[1].St.Fg == 33);
-    LineModel_SetThinking(&accented, 1000, 1200);
-    row = FindRow(&a, &accented, "Thinking");
-    CHECK(row != nullptr && row->Spans.Data[1].Live && row->Spans.Data[1].St.Fg == 33);
-    AddTool(&accented, SVL("t1"), SVL("shell"), SVL("{\"command\":\"echo a.md\"}"), 1000);
-    row = FindRow(&a, &accented, "a.md");
-    CHECK(row != nullptr && row->Spans.Data[1].St.Fg == 33);
-    CHECK(Finish(&accented, SVL("t1"), SVL("ok")));
-    row = FindRow(&a, &accented, "a.md");
-    CHECK(row != nullptr && row->Spans.Data[1].St.Fg != 33);
-    LineModel_BeginAssistant(&accented);
-    LineModel_AppendAssistant(&accented, SVL("> quoted"));
-    LineModel_EndAssistant(&accented);
-    row = FindRow(&a, &accented, "quoted");
-    CHECK(row != nullptr && TextEq(SpansWithFg(&a, row, 33), SVL("\xe2\x94\x82 ")));
-    LineModel_Release(&accented);
+    LineModel themed;
+    LineModel_Init(&themed, &a, 40, 5000, true, TuiThemeKind::Light);
+    LineModel_AddUser(&themed, SVL("go"), 0);
+    const SpanLine* row = FindRow(&a, &themed, "go");
+    CHECK(row != nullptr && row->Spans.Data[1].St.Fg == themed.Theme.FgStrong);
+    LineModel_SetThinking(&themed, 1000, 1200);
+    row = FindRow(&a, &themed, "Thinking");
+    CHECK(row != nullptr && row->Spans.Data[1].Live &&
+          row->Spans.Data[1].St.Fg == themed.Theme.Muted);
+    AddTool(&themed, SVL("t1"), SVL("shell"), SVL("{\"command\":\"echo a.md\"}"), 1000);
+    row = FindRow(&a, &themed, "a.md");
+    CHECK(row != nullptr && row->Spans.Data[1].St.Fg == themed.Theme.FgSoft);
+    CHECK(Finish(&themed, SVL("t1"), SVL("ok")));
+    row = FindRow(&a, &themed, "a.md");
+    CHECK(row != nullptr && row->Spans.Data[1].St.Fg == themed.Theme.Ok);
+    LineModel_BeginAssistant(&themed);
+    LineModel_AppendAssistant(&themed, SVL("> quoted"));
+    LineModel_EndAssistant(&themed);
+    row = FindRow(&a, &themed, "quoted");
+    CHECK(row != nullptr && TextEq(SpansWithFg(&a, row, themed.Theme.Faint), SVL("\xe2\x94\x82 ")));
+    LineModel_Release(&themed);
   }
 
   {
@@ -1011,23 +1021,40 @@ void TestLineModel() {
     CHECK_ALL(live.Entries.Count == 1, LineModel_Count(&live) == rows,
               !AnyRowHas(&a, &live, "Thinking"), !LineModel_EndThinking(&live));
 
+    // Collapsible thinking with streamed reasoning text persists settled and toggles open/closed.
+    LineModel_AppendThinking(&live, SVL("Check the cache ratio first.\nThen update status."));
+    CHECK(LineModel_EndThinking(&live, 1800));
+    CHECK(live.Entries.Count == 2);
+    u64 thinkingId = live.Entries.Data[1].Id;
+    CHECK_ALL(live.Entries.Data[1].Kind == EntryKind::Thinking,
+              !live.Entries.Data[1].Thinking.Live,
+              LineModel_IsEntryCollapsed(&live, thinkingId),
+              AnyRowHas(&a, &live, "Thought for 1.8s"),
+              AnyRowHas(&a, &live, "Check the cache"),
+              !AnyRowHas(&a, &live, "Then update status."));
+    CHECK(LineModel_ToggleEntry(&live, thinkingId));
+    CHECK_ALL(!LineModel_IsEntryCollapsed(&live, thinkingId),
+              AnyRowHas(&a, &live, "Then update status."));
+    CHECK(LineModel_ToggleEntry(&live, thinkingId));
+    CHECK(LineModel_IsEntryCollapsed(&live, thinkingId));
+
     LineModel_SetThinking(&live, 1000, 1200);
     AddTool(&live, SVL("t1"), SVL("read"), SVL("{\"path\":\"a.md\"}"));
-    CHECK_ALL(live.Entries.Count == 2, live.Entries.Data[1].Kind == EntryKind::Tool,
+    CHECK_ALL(live.Entries.Count == 3, live.Entries.Data[2].Kind == EntryKind::Tool,
               !AnyRowHas(&a, &live, "Thinking"));
     LineModel_SetThinking(&live, 1000, 1200);
     LineModel_BeginAssistant(&live);
     LineModel_AppendAssistant(&live, SVL("answer"));
     LineModel_EndAssistant(&live);
-    CHECK_ALL(live.Entries.Count == 3, live.Entries.Data[2].Kind == EntryKind::Assistant,
+    CHECK_ALL(live.Entries.Count == 4, live.Entries.Data[3].Kind == EntryKind::Assistant,
               !AnyRowHas(&a, &live, "Thinking"));
 
     LineModel_SetThinking(&live, 1000, 1200);
     LineModel_AddUser(&live, SVL("also b"), 0, true);
-    CHECK_ALL(live.Entries.Count == 4, live.Entries.Data[3].Kind == EntryKind::User,
-              StrView_StartsWith(live.Entries.Data[3].Text.Timestamp,
+    CHECK_ALL(live.Entries.Count == 5, live.Entries.Data[4].Kind == EntryKind::User,
+              StrView_StartsWith(live.Entries.Data[4].Text.Timestamp,
                                  SVL("\xe2\x86\xb3 steer \xc2\xb7 ")),
-              live.Entries.Data[3].Text.Timestamp.Length == 18);
+              live.Entries.Data[4].Text.Timestamp.Length == 18);
     LineModel_Release(&live);
   }
 
@@ -1041,22 +1068,24 @@ void TestLineModel() {
     stats.OutputTokens = 842;
     LineModel_AddFooter(&footer, stats);
     const SpanLine* rule = LineModel_At(&footer, 0);
-    CHECK_ALL(LineModel_Count(&footer) == 1, !rule->IsEntryStart, RowWidth(rule) == 59,
+    CHECK_ALL(LineModel_Count(&footer) == 1, !rule->IsEntryStart,
               RowStartsWith(&a, rule,
-                            " \xe2\x94\x80\xe2\x94\x80 3.4s \xc2\xb7 2 tools \xc2\xb7 "
-                            "\xe2\x86\x91" "1.2k \xe2\x86\x93" "842 \xe2\x94\x80"));
+                            "   3.4s \xc2\xb7 2 tools \xc2\xb7 "
+                            "\xe2\x86\x91" "1.2k \xe2\x86\x93" "842"));
     stats = {};
     stats.DurationMs = 75000;
     stats.Tools = 1;
-    stats.InputTokens = 12345;
+    stats.InputTokens = 2345;
+    stats.CacheReadTokens = 10000;
     stats.OutputTokens = 1250000;
     LineModel_AddFooter(&footer, stats);
     stats = {};
     stats.DurationMs = 500;
     LineModel_AddFooter(&footer, stats);
     CHECK_ALL(AnyRowHas(&a, &footer,
-                        "1m15s \xc2\xb7 1 tool \xc2\xb7 \xe2\x86\x91" "12k \xe2\x86\x93" "1.3M"),
-              AnyRowHas(&a, &footer, "\xe2\x94\x80\xe2\x94\x80 0.5s \xe2\x94\x80"));
+                        "1m15s \xc2\xb7 1 tool \xc2\xb7 81% cache \xc2\xb7 "
+                        "\xe2\x86\x91" "12k \xe2\x86\x93" "1.3M"),
+              AnyRowHas(&a, &footer, "   0.5s"));
     LineModel_Release(&footer);
   }
 
@@ -1074,8 +1103,8 @@ void TestLineModel() {
     const SpanLine* failed = FindRow(&a, &summaries, "Shell false  exit 1");
     CHECK(failed != nullptr);
     if (failed != nullptr) {
-      CHECK_ALL(TextEq(failed->Spans.Data[1].Text, SVL("\xe2\x96\xb8")),
-                failed->Spans.Data[1].St.Fg == 196);
+      CHECK_ALL(TextEq(failed->Spans.Data[1].Text, SVL("\xe2\x80\xa2")),
+                failed->Spans.Data[1].St.Fg == summaries.Theme.Err);
     }
 
     struct ShellCase {
@@ -1106,7 +1135,7 @@ void TestLineModel() {
     AddTool(&summaries, SVL("ask"), SVL("ask_user"),
             SVL("{\"question\":\"Which DB?\",\"choices\":[\"PostgreSQL\",\"MySQL\"]}"));
     CHECK(Finish(&summaries, SVL("ask"), SVL("PostgreSQL")));
-    CHECK_ALL(AnyRowHas(&a, &summaries, " \xe2\x96\xb8  Ask user \"Which DB?\"  PostgreSQL"),
+    CHECK_ALL(AnyRowHas(&a, &summaries, " \xe2\x80\xa2 Ask user \"Which DB?\"  PostgreSQL"),
               !AnyRowHas(&a, &summaries, "choices"));
 
     AddTool(&summaries, SVL("ask-long"), SVL("ask_user"), SVL("{\"question\":\"Why?\"}"));
@@ -1153,8 +1182,8 @@ void TestLineModel() {
     LineModel_AddTool(&summaries, SVL("unlabeled"), SVL("shell"), SVL("{\"command\":\"pwd\"}"));
     LineModel_AddTool(&summaries, SVL("relabeled"), SVL("shell"), SVL("{\"command\":\"pwd\"}"), 0,
                       SVL("Run"));
-    CHECK_ALL(AnyRowHas(&a, &summaries, " \xe2\x96\xb8  shell pwd"),
-              AnyRowHas(&a, &summaries, " \xe2\x96\xb8  Run pwd"),
+    CHECK_ALL(AnyRowHas(&a, &summaries, " \xe2\x80\xa2 shell pwd"),
+              AnyRowHas(&a, &summaries, " \xe2\x80\xa2 Run pwd"),
               StrView_Eq(summaries.Entries.Data[summaries.Entries.Count - 1].Tool.View.Marker,
                          SVL("$")));
     LineModel_Release(&summaries);
@@ -1167,42 +1196,32 @@ void TestLineModel() {
     CHECK(LineModel_At(&noColor, 0)->Spans.Data[1].St.Fg == COL_DEFAULT);
     AddTool(&noColor, SVL("id"), SVL("shell"), SVL("{\"command\":\"echo\"}"));
     CHECK(Finish(&noColor, SVL("id"), SVL("ok")));
-    const SpanLine* row = FindRow(&a, &noColor, " \xe2\x96\xb8  Shell echo");
+    const SpanLine* row = FindRow(&a, &noColor, " \xe2\x80\xa2 Shell echo");
     CHECK(row != nullptr);
     CHECK(row->Spans.Data[1].St.Fg == COL_DEFAULT);
     LineModel_Release(&noColor);
   }
 
   {
-    LineModel bullets;
-    LineModel_Init(&bullets, &a, 40, 5000, true, false);
-    LineModel_AddUser(&bullets, SVL("hi"), 0);
-    AddTool(&bullets, SVL("sq"), SVL("shell"), SVL("{\"command\":\"echo\"}"));
-    CHECK(Finish(&bullets, SVL("sq"), SVL("ok")));
-    AddTool(&bullets, SVL("run"), SVL("shell"), SVL("{\"command\":\"sleep\"}"));
-    CHECK_ALL(!bullets.Rounded,
-              TextEq(ExtractRow(&a, LineModel_At(&bullets, 0), 40, 0, 6),
-                     SVL(" \xe2\x97\xbc  hi")),
-              AnyRowHas(&a, &bullets, " \xe2\x96\xb8  Shell echo"),
-              AnyRowHas(&a, &bullets, " \xe2\x96\xb8  Shell sleep"),
-              !AnyRowHas(&a, &bullets, "\xe2\x97\x8f"),
-              !AnyRowHas(&a, &bullets, "\xe2\x97\x8b"));
+    LineModel themed;
+    LineModel_Init(&themed, &a, 40, 5000, true, TuiThemeKind::Dark);
+    LineModel_AddUser(&themed, SVL("hi"), 0);
+    AddTool(&themed, SVL("t1"), SVL("shell"), SVL("{\"command\":\"echo\"}"));
+    CHECK(Finish(&themed, SVL("t1"), SVL("ok")));
+    Color darkFgStrong = themed.Theme.FgStrong;
+    u64 beforeRevision = LineModel_DisplayRevision(&themed);
+    u32 beforeRows = LineModel_Count(&themed);
+    CHECK(!LineModel_SetTheme(&themed, TuiTheme_Make(TuiThemeKind::Dark, true)));
+    CHECK(LineModel_DisplayRevision(&themed) == beforeRevision);
 
-    u64 beforeRevision = LineModel_DisplayRevision(&bullets);
-    u32 beforeRows = LineModel_Count(&bullets);
-    CHECK(!LineModel_SetRounded(&bullets, false));
-    CHECK(LineModel_DisplayRevision(&bullets) == beforeRevision);
-
-    CHECK(LineModel_SetRounded(&bullets, true));
-    CHECK_ALL(bullets.Rounded, LineModel_Count(&bullets) == beforeRows,
-              LineModel_DisplayRevision(&bullets) != beforeRevision,
-              TextEq(ExtractRow(&a, LineModel_At(&bullets, 0), 40, 0, 6),
-                     SVL(" \xe2\x97\x8f  hi")),
-              AnyRowHas(&a, &bullets, " \xe2\x96\xb8  Shell echo"),
-              AnyRowHas(&a, &bullets, " \xe2\x96\xb8  Shell sleep"),
-              !AnyRowHas(&a, &bullets, "\xe2\x97\xbc"),
-              !AnyRowHas(&a, &bullets, "\xe2\x97\xbb"));
-    LineModel_Release(&bullets);
+    TuiTheme light = TuiTheme_Make(TuiThemeKind::Light, true);
+    CHECK(LineModel_SetTheme(&themed, light));
+    CHECK_ALL(themed.Theme.Kind == TuiThemeKind::Light,
+              LineModel_Count(&themed) == beforeRows,
+              LineModel_DisplayRevision(&themed) != beforeRevision,
+              LineModel_At(&themed, 0)->Spans.Data[1].St.Fg == light.FgStrong,
+              light.FgStrong != darkFgStrong);
+    LineModel_Release(&themed);
   }
 
   {
@@ -1213,7 +1232,7 @@ void TestLineModel() {
     const SpanLine* slowRow = FindRow(&a, &timed, "Shell make");
     CHECK_ALL(timed.LiveTools == 2, slowRow != nullptr);
     if (slowRow != nullptr) {
-      CHECK_ALL(slowRow->Spans.Data[1].Live, slowRow->Spans.Data[1].St.Fg == 214,
+      CHECK_ALL(slowRow->Spans.Data[1].Live, slowRow->Spans.Data[1].St.Fg == timed.Theme.FgSoft,
                 !slowRow->HasRight);
       DisplayRowLayout layout = LineModel_LayoutDisplayRow(slowRow, 60);
       layout.LiveGlyph = SVL("\xe2\xa0\x8b");
@@ -1222,8 +1241,8 @@ void TestLineModel() {
       StrBuf painted = StrBuf_Make(&a, 64);
       while (LineModel_NextDisplayRowRun(&layout, &iterator, &run))
         StrBuf_Append(&painted, run.Text);
-      CHECK_ALL(StrView_StartsWith(StrBuf_View(&painted), SVL(" \xe2\xa0\x8b  Shell make")),
-                TextEq(ExtractRow(&a, slowRow, 60, 0, 14), SVL(" \xe2\x97\x8b  Shell make")));
+      CHECK_ALL(StrView_StartsWith(StrBuf_View(&painted), SVL(" \xe2\xa0\x8b Shell make")),
+                TextEq(ExtractRow(&a, slowRow, 60, 0, 13), SVL(" \xe2\xa0\x8b Shell make")));
     }
 
     bool subSecondTick = LineModel_TickTools(&timed, 1900);
@@ -1500,8 +1519,9 @@ void TestLineModel() {
     for (u32 p = 0; p < sizeof(parts) / sizeof(parts[0]); p++) {
       LineModel_AppendAssistant(&incremental, parts[p]);
       LineModel_AppendAssistant(&reference, parts[p]);
-      LineModel_SetRounded(&reference, false);
-      LineModel_SetRounded(&reference, true);
+      TuiTheme orig = reference.Theme;
+      LineModel_SetTheme(&reference, TuiTheme_Make(TuiThemeKind::Light, orig.Color));
+      LineModel_SetTheme(&reference, orig);
       LineModel_Layout(&incremental);
       LineModel_Layout(&reference);
       bool same = LineModel_Count(&incremental) == LineModel_Count(&reference) &&
@@ -1599,6 +1619,19 @@ void TestLineModel() {
     AddTool(&parseMemory, SVL("id"), SVL("shell"), StrBuf_View(&args));
     CHECK_ALL(a.Used - before < 2048, AnyRowHas(&a, &parseMemory, "Shell echo large.txt"));
     LineModel_Release(&parseMemory);
+  }
+
+  {
+    LineModel settled;
+    LineModel_Init(&settled, &a, 60, 5000);
+    LineModel_BeginAssistant(&settled);
+    LineModel_AppendAssistant(&settled, SVL("hello\n``"));
+    LineModel_Layout(&settled);
+    CHECK_ALL(AnyRowHas(&a, &settled, "hello"), !AnyRowHas(&a, &settled, "``"));
+    LineModel_EndAssistant(&settled);
+    LineModel_Layout(&settled);
+    CHECK_ALL(AnyRowHas(&a, &settled, "hello"), AnyRowHas(&a, &settled, "``"));
+    LineModel_Release(&settled);
   }
 
   ArenaRelease(&a);

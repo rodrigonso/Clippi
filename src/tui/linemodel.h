@@ -2,6 +2,7 @@
 #include "base/array.h"
 #include "base/str.h"
 #include "term/cell.h"
+#include "tui/theme.h"
 #include "tui/toolview.h"
 
 struct Span {
@@ -58,12 +59,16 @@ struct TextEntry {
 };
 
 struct ThinkingEntry {
+  StrBuf Content;
+  u64 DurationMs;
   u32 ElapsedSeconds;
+  bool Live;
 };
 
 struct TurnStats {
   u64 DurationMs;
   u64 InputTokens;
+  u64 CacheReadTokens;
   u64 OutputTokens;
   u32 Tools;
 };
@@ -131,19 +136,15 @@ struct LineModel {
   bool PreviewBudgetDirty;
   bool TrimPending;
   bool HasAssistant;
-  bool Color;
-  bool Rounded;
-  u8 Accent;
+  TuiTheme Theme;
 };
 
-const u8 DEFAULT_ACCENT_FG = 214;
-
 void LineModel_Init(LineModel* m, Arena* mem, u16 width, u32 cap,
-                    bool color = true, bool rounded = true, u8 accent = DEFAULT_ACCENT_FG);
+                    bool color = true, TuiThemeKind themeKind = TuiThemeKind::Dark);
 void LineModel_Release(LineModel* m);
 void LineModel_Layout(LineModel* m);
 void LineModel_SetWidth(LineModel* m, u16 width);
-bool LineModel_SetRounded(LineModel* m, bool rounded);
+bool LineModel_SetTheme(LineModel* m, TuiTheme theme);
 u32 LineModel_Count(const LineModel* m);
 bool LineModel_FitsAtWidth(LineModel* m, u16 width, u32 maxRows);
 const SpanLine* LineModel_At(const LineModel* m, u32 i);
@@ -171,7 +172,9 @@ void LineModel_AddNotice(LineModel* m, EntryKind kind, StrView text);
 void LineModel_AddUser(LineModel* m, StrView text, u64 timestampMs, bool steered = false);
 void LineModel_AddFooter(LineModel* m, TurnStats stats);
 bool LineModel_SetThinking(LineModel* m, u64 startMs, u64 nowMs);
-bool LineModel_EndThinking(LineModel* m);
+void LineModel_AppendThinking(LineModel* m, StrView delta);
+void LineModel_AddThinking(LineModel* m, StrView text, u64 durationMs = 0);
+bool LineModel_EndThinking(LineModel* m, u64 durationMs = 0);
 void LineModel_AddTool(LineModel* m, StrView toolId, StrView name, StrView argsJson,
                        u64 startMs = 0, StrView label = {});
 bool LineModel_UpdateTool(LineModel* m, StrView toolId, StrView preview);
