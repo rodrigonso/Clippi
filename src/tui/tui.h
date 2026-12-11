@@ -105,12 +105,23 @@ enum class TuiCommandInline : u8 {
   CancelTurn,
 };
 
+enum class TuiCommandSource : u8 {
+  Builtin = 0,
+  Skill = 1,
+  Template = 2,
+};
+
 struct TuiCommandSpec {
   StrView Name;
   StrView Alias;
   StrView Description;
   TuiCommandInline Inline = TuiCommandInline::None;
   bool PrivateArguments = false;
+  bool RequiresArguments = false;
+  TuiCommandSource Source = TuiCommandSource::Builtin;
+  StrView ArgumentHint = {};
+  const StrView* Subcommands = nullptr;
+  u32 SubcommandCount = 0;
 };
 
 struct TuiSessionStrings {
@@ -220,6 +231,7 @@ struct Tui {
   u32 CommandPaletteSelected;
   u32 CommandPaletteFirst;
   bool CommandPaletteDismissed;
+  bool CommandPaletteNavigated;
   bool OperationActive;
   bool OperationYields;
   volatile i32 OperationAbortFlag;

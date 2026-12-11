@@ -54,7 +54,9 @@ static bool MapControlByte(u32 b, Key* out) {
     case 0x03: out->Kind = KeyKind::CtrlC; return true;
     case 0x04: out->Kind = KeyKind::CtrlD; return true;
     case 0x0c: out->Kind = KeyKind::CtrlL; return true;
+    case 0x0e: out->Kind = KeyKind::CtrlN; return true;
     case 0x0f: out->Kind = KeyKind::CtrlO; return true;
+    case 0x10: out->Kind = KeyKind::CtrlP; return true;
     case 0x15: out->Kind = KeyKind::CtrlU; return true;
     case 0x0b: out->Kind = KeyKind::CtrlK; return true;
     case 0x17: out->Kind = KeyKind::CtrlW; return true;
@@ -200,6 +202,8 @@ static bool ParseCsi(KeyDecoder* d, Key* out) {
         case 4:
         case 8: k = KeyKind::End; break;
         case 3: k = KeyKind::Delete; break;
+        case 5: k = KeyKind::PageUp; break;
+        case 6: k = KeyKind::PageDown; break;
         case 200: k = KeyKind::PasteStart; break;
         case 201: k = KeyKind::PasteEnd; break;
         default: k = KeyKind::None; break;

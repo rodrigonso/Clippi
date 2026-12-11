@@ -954,6 +954,44 @@ static TuiCommandInline InlineActionFor(AppCommandKind kind) {
   }
 }
 
+static StrView ArgumentHintFor(const AppCommandSpec* command) {
+  if (command->Arguments == AppCommandArgumentPolicy::None) return StrView{};
+  if (command->Kind == AppCommandKind::Permissions)
+    return SVL("[ask|auto|yolo|reset|model]");
+  u32 i = 0;
+  while (i < command->Usage.Length && command->Usage.Data[i] != '/') i++;
+  while (i < command->Usage.Length && !Ascii_IsSpace(command->Usage.Data[i])) i++;
+  while (i < command->Usage.Length && Ascii_IsSpace(command->Usage.Data[i])) i++;
+  return i < command->Usage.Length
+             ? StrView{command->Usage.Data + i, command->Usage.Length - i}
+             : StrView{};
+}
+
+#define SUBCMD_LIST(arr) (*count = (u32)(sizeof(arr) / sizeof((arr)[0])), (arr))
+
+static const StrView* SubcommandsFor(AppCommandKind kind, u32* count) {
+  static const StrView kTheme[] = {SVL("auto"), SVL("dark"), SVL("light")};
+  static const StrView kPermissions[] = {SVL("ask"), SVL("auto"), SVL("yolo"),
+                                         SVL("reset"), SVL("model")};
+  static const StrView kMemory[] = {SVL("on"), SVL("off"), SVL("restore")};
+  static const StrView kDream[] = {SVL("watch")};
+  static const StrView kSessions[] = {SVL("all")};
+  static const StrView kDebug[] = {SVL("on"), SVL("off")};
+  static const StrView kName[] = {SVL("--clear")};
+  switch (kind) {
+    case AppCommandKind::Theme: return SUBCMD_LIST(kTheme);
+    case AppCommandKind::Permissions: return SUBCMD_LIST(kPermissions);
+    case AppCommandKind::Memory: return SUBCMD_LIST(kMemory);
+    case AppCommandKind::Dream: return SUBCMD_LIST(kDream);
+    case AppCommandKind::Sessions: return SUBCMD_LIST(kSessions);
+    case AppCommandKind::Debug: return SUBCMD_LIST(kDebug);
+    case AppCommandKind::Name: return SUBCMD_LIST(kName);
+    default: *count = 0; return nullptr;
+  }
+}
+
+#undef SUBCMD_LIST
+
 TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
                                       u32* count) {
   u32 staticCount = AppCommandSpec_Count();
@@ -965,26 +1003,37 @@ TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
   for (u32 i = 0; i < staticCount; i++) {
     const AppCommandSpec* command = AppCommandSpec_At(i);
     if (command->Kind == AppCommandKind::Skill) continue;
-    commands[n++] =
-        TuiCommandSpec{command->Name, command->Alias, command->Description,
-                       InlineActionFor(command->Kind)};
-    commands[n - 1].PrivateArguments =
+    u32 subCount = 0;
+    const StrView* subs = SubcommandsFor(command->Kind, &subCount);
+    TuiCommandSpec spec = {command->Name, command->Alias, command->Description,
+                           InlineActionFor(command->Kind)};
+    spec.PrivateArguments =
         command->Kind == AppCommandKind::Auth ||
         command->Kind == AppCommandKind::Permissions;
+    spec.RequiresArguments =
+        command->Arguments == AppCommandArgumentPolicy::Required;
+    spec.Source = TuiCommandSource::Builtin;
+    spec.ArgumentHint = ArgumentHintFor(command);
+    spec.Subcommands = subs;
+    spec.SubcommandCount = subCount;
+    commands[n++] = spec;
   }
   for (u32 i = 0; i < skillCount; i++) {
     const Skill& skill = rt->Prompt->Skills.Skills.Data[i];
     StrBuf name = StrBuf_Make(arena, skill.Name.Length + 8);
     StrBuf_AppendCStr(&name, "skill:");
     StrBuf_Append(&name, skill.Name);
-    commands[n++] =
-        TuiCommandSpec{StrBuf_View(&name), StrView{}, skill.Description};
+    TuiCommandSpec spec = {StrBuf_View(&name), StrView{}, skill.Description};
+    spec.Source = TuiCommandSource::Skill;
+    spec.ArgumentHint = SVL("[instructions]");
+    commands[n++] = spec;
   }
   for (u32 i = 0; i < templateCount; i++) {
     const PromptTemplate& tmpl = rt->Prompt->Templates.Templates.Data[i];
-    StrView description =
-        tmpl.Description.Length ? tmpl.Description : tmpl.ArgumentHint;
-    commands[n++] = TuiCommandSpec{tmpl.Name, StrView{}, description};
+    TuiCommandSpec spec = {tmpl.Name, StrView{}, tmpl.Description};
+    spec.Source = TuiCommandSource::Template;
+    spec.ArgumentHint = tmpl.ArgumentHint;
+    commands[n++] = spec;
   }
   *count = n;
   return commands;

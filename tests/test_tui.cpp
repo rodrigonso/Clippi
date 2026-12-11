@@ -1199,6 +1199,130 @@ static void TestPrivateCommandArguments() {
   ArenaRelease(&arena);
 }
 
+static void TestCommandPaletteUpgrades() {
+  Arena ap2 = ArenaCreate();
+  static const StrView kThemeSubs[] = {SVL("auto"), SVL("dark"), SVL("light")};
+  TuiCommandSpec rich[] = {
+      {SVL("clear"), {}, SVL("Start a new session"), TuiCommandInline::CancelTurn},
+      {SVL("session"), {}, SVL("Show current session")},
+      {SVL("resume"), {}, SVL("Choose a session to resume")},
+      {SVL("checkout"), {}, SVL("Move to a tree entry"), TuiCommandInline::None,
+       false, true, TuiCommandSource::Builtin, SVL("<entry-id>")},
+      {SVL("theme"), {}, SVL("Switch TUI color theme"), TuiCommandInline::None,
+       false, false, TuiCommandSource::Builtin, SVL("[auto|dark|light]"),
+       kThemeSubs, 3},
+      {SVL("debug"), {}, SVL("Toggle overlay"), TuiCommandInline::Debug},
+      {SVL("exit"), SVL("quit"), SVL("Exit Clippi"), TuiCommandInline::Stop},
+      {SVL("skill:pdf"), {}, SVL("Extract PDF text"), TuiCommandInline::None,
+       false, false, TuiCommandSource::Skill, SVL("[instructions]")},
+      {SVL("review"), {}, SVL("Code review prompt"), TuiCommandInline::None,
+       false, false, TuiCommandSource::Template, SVL("<path>")},
+      {SVL("memory"), {}, SVL("Memory wiki")},
+  };
+  TuiOpts op2;
+  op2.ModelName = SVL("m");
+  op2.Color = true;
+  op2.Commands = rich;
+  op2.CommandCount = 10;
+  Tui tp2;
+  Tui_InitModel(&tp2, &ap2, op2);
+
+  TuiSubmission sub = {};
+  Feed(&tp2, "/e\r");
+  CHECK_ALL(tp2.Quit, tp2.Stop);
+  tp2.Quit = false;
+  tp2.Stop = false;
+
+  Feed(&tp2, "/rsm\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/resume")));
+
+  Feed(&tp2, "/pdf\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/skill:pdf")));
+
+  Feed(&tp2, "/check\r");
+  CHECK_ALL(StrView_Eq(LineEdit_Text(&tp2.Edit), SVL("/checkout ")),
+            tp2.QCount == 0);
+  Feed(&tp2, "abc\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/checkout abc")));
+
+  Feed(&tp2, "/theme ");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK_ALL(ScreenContains(&tp2, "/theme"), ScreenContains(&tp2, "dark"),
+            ScreenContains(&tp2, "1/3"));
+  Feed(&tp2, "\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/theme ")));
+
+  Feed(&tp2, "/theme \x1b[B\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/theme dark")));
+
+  Feed(&tp2, "/theme l\t");
+  CHECK(StrView_Eq(LineEdit_Text(&tp2.Edit), SVL("/theme light")));
+  Feed(&tp2, "\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/theme light")));
+
+  Feed(&tp2, "/");
+  CHECK(tp2.CommandPaletteSelected == 0);
+  Feed(&tp2, "\x1b[A");
+  CHECK(tp2.CommandPaletteSelected == 9);
+  Feed(&tp2, "\x1b[B");
+  CHECK(tp2.CommandPaletteSelected == 0);
+  Feed(&tp2, "\x0e");
+  CHECK(tp2.CommandPaletteSelected == 1);
+  Feed(&tp2, "\x10");
+  CHECK(tp2.CommandPaletteSelected == 0);
+  Feed(&tp2, "\x1b[6~");
+  CHECK(tp2.CommandPaletteSelected == 8);
+  Feed(&tp2, "\x1b[5~");
+  CHECK(tp2.CommandPaletteSelected == 0);
+
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK_ALL(ScreenContains(&tp2, "1/10"), ScreenContains(&tp2, "<entry-id>"),
+            ScreenContains(&tp2, "skill"));
+
+  tp2.AgentRunning = true;
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK(ScreenContains(&tp2, "busy"));
+  Feed(&tp2, "\x1b[B\r");
+  CHECK(tp2.Perf.Visible);
+  tp2.AgentRunning = false;
+
+  Feed(&tp2, "/qui");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  CHECK(ScreenContains(&tp2, "(/quit)"));
+  Feed(&tp2, "\x15");
+
+  for (u32 i = 0; i < 30; i++)
+    LineModel_AddNotice(&tp2.Model, EntryKind::Info, SVL("transcript line"));
+  Feed(&tp2, "/");
+  Tui_ComposeFrame(&tp2, 80, 24);
+  u32 topBefore = tp2.LastTop;
+  u16 paletteTop = (u16)(ComposerTop(&tp2) - 1 - 10);
+  u16 row2Y = (u16)(paletteTop + 2 + 2);
+  char mouseMove[32];
+  snprintf(mouseMove, sizeof(mouseMove), "\x1b[<35;6;%uM", (unsigned)(row2Y + 1));
+  Feed(&tp2, mouseMove);
+  CHECK_ALL(tp2.CommandPaletteSelected == 2, tp2.HoveredEntryId == 0);
+  char wheelDown[32];
+  snprintf(wheelDown, sizeof(wheelDown), "\x1b[<65;6;%uM", (unsigned)(row2Y + 1));
+  Feed(&tp2, wheelDown);
+  CHECK_ALL(tp2.CommandPaletteSelected == 3, tp2.Follow, tp2.LastTop == topBefore);
+  char mouseClick[32];
+  snprintf(mouseClick, sizeof(mouseClick), "\x1b[<0;6;%uM\x1b[<0;6;%um",
+           (unsigned)(row2Y + 1), (unsigned)(row2Y + 1));
+  Feed(&tp2, mouseClick);
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/resume")));
+
+  Tui_Stop(&tp2);
+  ArenaRelease(&ap2);
+}
+
 void TestTui() {
   g_displayDrainsOk = true;
   Arena a = ArenaCreate();
@@ -2165,11 +2289,19 @@ void TestTui() {
     CHECK(StrView_Eq(paletteSubmission.Text, SVL("/lo")));
 
     Feed(&tp, "/mod\x1b[D\t");
-    CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/mod")),
-              LineEdit_Cursor(&tp.Edit) == 3, tp.QCount == 0);
-    Feed(&tp, "\x1b[C\r");
+    CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/model ")),
+              LineEdit_Cursor(&tp.Edit) == 7, tp.QCount == 0);
+    Feed(&tp, "\r");
     CHECK(Tui_WaitForSubmit(&tp, &paletteSubmission));
-    CHECK(StrView_Eq(paletteSubmission.Text, SVL("/model")));
+    CHECK(StrView_Eq(paletteSubmission.Text, SVL("/model ")));
+
+    Feed(&tp, "/lo");
+    Feed(&tp, "\x1b");
+    CHECK_ALL(tp.CommandPaletteDismissed, !tp.EscapeArmed,
+              StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/lo")));
+    Feed(&tp, "\x1b");
+    CHECK(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("/lo")));
+    Feed(&tp, "\x15");
 
     Feed(&tp, "draft\t");
     CHECK_ALL(StrView_Eq(LineEdit_Text(&tp.Edit), SVL("draft")),
@@ -2197,6 +2329,8 @@ void TestTui() {
     Tui_Stop(&tp);
     ArenaRelease(&ap);
   }
+
+  TestCommandPaletteUpgrades();
 
   {
     Arena a3 = ArenaCreate();
