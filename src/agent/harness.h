@@ -58,6 +58,8 @@ struct AgentHarness {
 
   volatile i32 AbortFlag;
   volatile i32 Running;
+  bool AcceptingSteering;
+  u64 RunGeneration;
   bool Faulted;
 
   AgentHarnessWatch* Watchers[AGENT_HARNESS_MAX_WATCHERS];
@@ -124,6 +126,10 @@ void AgentHarness_SetWritableRoots(AgentHarness* harness, const StrView* roots,
                                    u32 count);
 
 SessionResult AgentHarness_QueueSteering(AgentHarness* harness, StrView text);
+SessionResult AgentHarness_QueueSteeringIfRunning(AgentHarness* harness,
+                                                  StrView text,
+                                                  u64 startGeneration);
+u64 AgentHarness_RunGeneration(AgentHarness* harness);
 SessionResult AgentHarness_QueueFollowUp(AgentHarness* harness, StrView text);
 SessionResult AgentHarness_QueueNextTurn(AgentHarness* harness, StrView text);
 

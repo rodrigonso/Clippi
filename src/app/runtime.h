@@ -105,6 +105,8 @@ inline StrView RuntimeReviewerOverride(const InteractiveRuntime* rt) {
 }
 
 bool RuntimeRebuildPrompt(InteractiveRuntime* rt, StrBuf* error);
+bool RuntimeCommitPermissionMode(InteractiveRuntime* rt,
+                                 AgentPermissionMode mode);
 
 struct ShellDirectoryExtension {
   ShellToolContext* Shell;

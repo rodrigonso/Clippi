@@ -327,6 +327,7 @@ void CompleteAgentTurnLocked(AgentHarness* harness, AgentTurnKind turn,
   ArenaTrim(&harness->Work, WORK_ARENA_KEEP_BYTES);
   ArenaReset(&harness->RunMem);
   ArenaTrim(&harness->RunMem, WORK_ARENA_KEEP_BYTES);
+  harness->AcceptingSteering = false;
   Atomic_StoreI32(&harness->Running, 0);
 }
 
@@ -864,6 +865,8 @@ SessionResult AgentHarness_Run(AgentHarness* harness, StrView prompt) {
     ScopedLock lock(&harness->StateLock);
     SessionResult idle = EnsureIdleLocked(harness, SVL("agent harness is already running"));
     if (!SessionResult_IsOk(idle)) return idle;
+    harness->RunGeneration++;
+    harness->AcceptingSteering = true;
     Atomic_StoreI32(&harness->Running, 1);
     ResetLastResultLocked(harness);
     Atomic_StoreI32(&harness->AbortFlag, 0);
@@ -1154,6 +1157,36 @@ SessionResult AgentHarness_RequestCancel(AgentHarness* harness) {
 
 SessionResult AgentHarness_QueueSteering(AgentHarness* harness, StrView text) {
   return QueueMessage(harness, &harness->Queues.Steering, text);
+}
+
+SessionResult AgentHarness_QueueSteeringIfRunning(AgentHarness* harness,
+                                                  StrView text,
+                                                  u64 startGeneration) {
+  if (!harness || !harness->Initialized || text.Length == 0)
+    return SessionResult_Invalid("queue arguments are invalid");
+  {
+    ScopedLock lock(&harness->StateLock);
+    if (harness->Faulted)
+      return SessionResult_Error(SessionStatus::Faulted,
+                                 SVL("agent harness is faulted"));
+    bool preStart = harness->RunGeneration == startGeneration && !harness->Running;
+    bool runningAndOpen = harness->RunGeneration > startGeneration &&
+                          harness->Running && harness->AcceptingSteering;
+    if (!preStart && !runningAndOpen)
+      return SessionResult_Error(SessionStatus::InvalidState,
+                                 SVL("agent harness is not accepting steering"));
+    Message message = Message_User(
+        &harness->Queued, StrView_Dup(&harness->Queued, text));
+    Array_Push(&harness->Queues.Steering, message);
+  }
+  AgentHarness_PublishQueueUpdate(harness);
+  return SessionResult_Ok();
+}
+
+u64 AgentHarness_RunGeneration(AgentHarness* harness) {
+  if (!harness || !harness->Initialized) return 0;
+  ScopedLock lock(&harness->StateLock);
+  return harness->RunGeneration;
 }
 
 SessionResult AgentHarness_QueueFollowUp(AgentHarness* harness, StrView text) {

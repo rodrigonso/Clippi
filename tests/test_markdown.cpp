@@ -48,9 +48,9 @@ Style StyleOf(const Array<SpanLine>* rows, const char* needle, bool* found) {
   return StyleDefault();
 }
 
-Array<SpanLine> Render(Arena* a, const char* md, u16 width = 80) {
+Array<SpanLine> Render(Arena* a, const char* md, u16 width = 80, bool streaming = false) {
   Array<SpanLine> out = Array_Make<SpanLine>(a, 8);
-  Markdown_Render(a, SV(md), &out, MarkdownOpts_Make(width, true));
+  Markdown_Render(a, SV(md), &out, MarkdownOpts_Make(width, true, nullptr, streaming));
   return out;
 }
 
@@ -522,37 +522,39 @@ void TestParagraphs(Arena* a) {
 }
 
 void TestStreaming(Arena* a) {
-  Array<SpanLine> closed = Render(a, "```\ncode\n```");
+  Array<SpanLine> closed = Render(a, "```\ncode\n```", 80, true);
   {
-    Array<SpanLine> out = Render(a, "```\ncode\n");
+    Array<SpanLine> out = Render(a, "```\ncode\n", 80, true);
     CHECK_ALL(out.Count == closed.Count, RowIs(a, &out, 0, "\xe2\x94\x82 code"));
   }
   {
-    Array<SpanLine> out = Render(a, "```\ncode\n`");
+    Array<SpanLine> out = Render(a, "```\ncode\n`", 80, true);
     CHECK_ALL(out.Count == closed.Count, RowIs(a, &out, 0, "\xe2\x94\x82 code"));
   }
   {
-    Array<SpanLine> out = Render(a, "```\ncode\n``");
+    Array<SpanLine> out = Render(a, "```\ncode\n``", 80, true);
     CHECK_ALL(out.Count == closed.Count, RowIs(a, &out, 0, "\xe2\x94\x82 code"));
   }
   {
-    Array<SpanLine> out = Render(a, "```\na\n```\n\nafter");
+    Array<SpanLine> out = Render(a, "```\na\n```\n\nafter", 80, true);
     CHECK(AnyRowIs(a, &out, "after"));
   }
   {
-    Array<SpanLine> out = Render(a, "text ``");
+    Array<SpanLine> out = Render(a, "text ``", 80, true);
     CHECK(RowIs(a, &out, 0, "text ``"));
   }
   {
-    Array<SpanLine> out = Render(a, "hello\n``");
+    Array<SpanLine> out = Render(a, "hello\n``", 80, true);
+    CHECK_ALL(out.Count == 1, RowIs(a, &out, 0, "hello"));
+    Array<SpanLine> settled = Render(a, "hello\n``", 80, false);
+    CHECK_ALL(settled.Count == 2, RowIs(a, &settled, 0, "hello"), RowIs(a, &settled, 1, "``"));
+  }
+  {
+    Array<SpanLine> out = Render(a, "hello\n```cpp", 80, true);
     CHECK_ALL(out.Count == 1, RowIs(a, &out, 0, "hello"));
   }
   {
-    Array<SpanLine> out = Render(a, "hello\n```cpp");
-    CHECK_ALL(out.Count == 1, RowIs(a, &out, 0, "hello"));
-  }
-  {
-    Array<SpanLine> out = Render(a, "- item\n  ```\n  code\n  ``");
+    Array<SpanLine> out = Render(a, "- item\n  ```\n  code\n  ``", 80, true);
     CHECK_ALL(AnyRowIs(a, &out, "  \xe2\x94\x82 code"), !AnyRowIs(a, &out, "  \xe2\x94\x82 ``"));
   }
   {
@@ -560,6 +562,38 @@ void TestStreaming(Arena* a) {
     u32 split = Markdown_FindStableSplit(openNestedFence, 0);
     StrView head{openNestedFence.Data, split};
     CHECK_ALL(StrView_EqCStr(head, "intro\n\n"), !StrView_Contains(head, "```"));
+  }
+  {
+    StrView quoteFence = SVL("> ```cpp\n> code\n\nAfter\n");
+    u32 split = Markdown_FindStableSplit(quoteFence, 0);
+    CHECK(StrView_EqCStr(StrView{quoteFence.Data + split, quoteFence.Length - split}, "After\n"));
+  }
+  {
+    StrView listFence = SVL("- ```cpp\n  a\n\n  b\n  ```\n\nAfter\n");
+    u32 split = Markdown_FindStableSplit(listFence, 0);
+    CHECK(StrView_EqCStr(StrView{listFence.Data + split, listFence.Length - split}, "After\n"));
+  }
+  {
+    StrView tabFence = SVL("\t```cpp\n\ta\n\n\tb\n\t```\n\nAfter\n");
+    u32 split = Markdown_FindStableSplit(tabFence, 0);
+    CHECK(StrView_EqCStr(StrView{tabFence.Data + split, tabFence.Length - split}, "After\n"));
+  }
+  {
+    Array<SpanLine> narrowTbl = Render(
+        a, "| alpha | beta | gamma | delta |\n|---|---|---|---|\n| 1111111111 | x | y | z |", 18);
+    bool allFit = narrowTbl.Count > 0;
+    for (u32 i = 0; i < narrowTbl.Count; i++)
+      if (TextCellWidth(RowText(a, &narrowTbl.Data[i])) > 18) allFit = false;
+    CHECK(allFit);
+  }
+  {
+    Array<SpanLine> escTbl = Render(a, "| a | b |\n|---|---|\n| foo\\\\| bar |", 60);
+    CHECK_ALL(escTbl.Count >= 4, StrView_Contains(RowText(a, &escTbl.Data[3]), "foo\\"),
+              StrView_Contains(RowText(a, &escTbl.Data[3]), "bar"));
+  }
+  {
+    Array<SpanLine> wideWrap = Render(a, "| a |\n|---|\n| \xe4\xbd\xa0 x |", 5);
+    CHECK(wideWrap.Count > 0);
   }
   {
     Array<SpanLine> whole = Render(a, "# Title\n\nSome text\n\n- one\n- two\n");

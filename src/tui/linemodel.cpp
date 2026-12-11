@@ -5,6 +5,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "tui/internal.h"
 #include "tui/markdown.h"
 
 namespace {
@@ -23,13 +24,6 @@ const StrView CARET_CLOSED = SVL("\xe2\x96\xb8");
 const StrView CARET_OPEN = SVL("\xe2\x96\xbe");
 
 StrView BufView(const StrBuf& buf) { return StrView{buf.Data, buf.Length}; }
-
-u32 LineTextWidth(StrView text) {
-  u32 width = 0;
-  u32 i = 0;
-  while (i < text.Length) width += CharCellWidth(Utf8Decode(text, &i));
-  return width;
-}
 
 void WrapSpanLine(Arena* a, const SpanLine* in, u16 width, Array<SpanLine>* out);
 
@@ -58,7 +52,7 @@ StrView Spaces(Arena* arena, u32 count) {
 }
 
 u32 IconFieldWidth(StrView marker) {
-  u32 width = LineTextWidth(marker);
+  u32 width = TextCellWidth(marker);
   return width < ICON_FIELD_CELLS ? ICON_FIELD_CELLS : width;
 }
 
@@ -71,7 +65,7 @@ void PushIcon(Arena* arena, Array<Span>* spans, StrView marker, Style style,
   if (leftPadding)
     Array_Push(spans, Span{Spaces(arena, leftPadding), StyleDefault(), true});
   Array_Push(spans, Span{marker, style, false, live});
-  u32 markerWidth = LineTextWidth(marker);
+  u32 markerWidth = TextCellWidth(marker);
   u32 gap = (markerWidth < ICON_FIELD_CELLS ? ICON_FIELD_CELLS : markerWidth) - markerWidth + 1u;
   Array_Push(spans, Span{Spaces(arena, gap), style, true});
 }
@@ -94,7 +88,7 @@ void StartWrappedRow(Arena* a, const SpanLine* in, SpanLine* row, bool first, bo
 
   *col = 0;
   if (!first && in->HasContinuation) {
-    u32 continuationWidth = LineTextWidth(in->Continuation.Text);
+    u32 continuationWidth = TextCellWidth(in->Continuation.Text);
     if (continuationWidth < *limit) {
       Array_Push(&row->Spans, in->Continuation);
       *col = (u16)continuationWidth;
@@ -198,10 +192,11 @@ StrView FormatTimestamp(Arena* arena, u64 timestampMs) {
   return StrView{text, 5};
 }
 
-void BuildUser(LineModel* m, const Entry* entry) {
+void BuildPlainTurn(LineModel* m, const Entry* entry, StrView marker, Style markerStyle,
+                    Style textStyle, u32 markerLeftPadding = 0, StrView right = {},
+                    Style rightStyle = {}) {
   StrView text = BufView(entry->Text.Content);
-  StrView indent = IconIndent(&m->RowsMem, USER_GLYPH, MARKER_LEFT_PADDING);
-  Style promptStyle = LStyle(m, m->Theme.FgStrong);
+  StrView indent = IconIndent(&m->RowsMem, marker, markerLeftPadding);
   u32 i = 0;
   bool firstLine = true;
   while (i <= text.Length) {
@@ -214,23 +209,30 @@ void BuildUser(LineModel* m, const Entry* entry) {
     SpanLine logical;
     InitRow(&m->RowsMem, &logical, 3);
     if (firstLine) {
-      PushIcon(&m->RowsMem, &logical.Spans, USER_GLYPH,
-               LStyle(m, m->Theme.FgStrong, ATTR_BOLD), MARKER_LEFT_PADDING);
+      PushIcon(&m->RowsMem, &logical.Spans, marker, markerStyle,
+               markerLeftPadding);
     } else {
       Array_Push(&logical.Spans, Span{indent, StyleDefault(), true});
     }
-    if (line.Length) Array_Push(&logical.Spans, Span{line, promptStyle});
+    if (line.Length) Array_Push(&logical.Spans, Span{line, textStyle});
     logical.Continuation = Span{indent, StyleDefault(), true};
     logical.HasContinuation = true;
-    if (firstLine && entry->Text.Timestamp.Length) {
-      logical.Right = Span{entry->Text.Timestamp, LStyle(m, m->Theme.Muted)};
+    if (firstLine && right.Length) {
+      logical.Right = Span{right, rightStyle};
       logical.HasRight = true;
     }
     WrapAndAppend(m, &logical);
     firstLine = false;
     if (atEnd) break;
   }
+}
+
+void BuildUser(LineModel* m, const Entry* entry) {
+  BuildPlainTurn(m, entry, USER_GLYPH, LStyle(m, m->Theme.FgStrong, ATTR_BOLD),
+                 LStyle(m, m->Theme.FgStrong), MARKER_LEFT_PADDING,
+                 entry->Text.Timestamp, LStyle(m, m->Theme.Muted));
   if (!entry->Collapsed && m->Width >= 6) {
+    StrView indent = IconIndent(&m->RowsMem, USER_GLYPH, MARKER_LEFT_PADDING);
     SpanLine rule;
     InitRow(&m->RowsMem, &rule, 2);
     Array_Push(&rule.Spans, Span{indent, StyleDefault(), true});
@@ -243,15 +245,15 @@ void BuildUser(LineModel* m, const Entry* entry) {
 }
 
 void BuildAssistantSlice(LineModel* m, StrView text, bool isFirstChunk,
-                         bool leadingBlank) {
+                         bool leadingBlank, bool streaming) {
   if (text.Length == 0) return;
   StrView indent = IconIndent(&m->RowsMem, DOT_GLYPH, MARKER_LEFT_PADDING);
-  u32 indentWidth = LineTextWidth(indent);
+  u32 indentWidth = TextCellWidth(indent);
 
   Array<SpanLine> logical = Array_Make<SpanLine>(&m->RowsMem, 8);
   u16 contentWidth = m->Width > indentWidth ? (u16)(m->Width - indentWidth) : (u16)1;
   Markdown_Render(&m->RowsMem, text, &logical,
-                  MarkdownOpts_Make(contentWidth, m->Theme.Color, &m->Theme));
+                  MarkdownOpts_Make(contentWidth, m->Theme.Color, &m->Theme, streaming));
   if (!logical.Count) return;
   if (leadingBlank) {
     SpanLine blank;
@@ -286,7 +288,7 @@ void BuildAssistantSlice(LineModel* m, StrView text, bool isFirstChunk,
 }
 
 void BuildAssistant(LineModel* m, const Entry* entry) {
-  BuildAssistantSlice(m, BufView(entry->Text.Content), true, false);
+  BuildAssistantSlice(m, BufView(entry->Text.Content), true, false, false);
 }
 
 StrView FormatDuration(Arena* arena, u64 ms, bool tenths) {
@@ -322,7 +324,7 @@ StrView ToolTimer(Arena* arena, const ToolEntry& tool) {
 }
 
 StrView ClipToolText(Arena* arena, StrView text, u32 cells, bool tail = false) {
-  u32 width = LineTextWidth(text);
+  u32 width = TextCellWidth(text);
   if (width <= cells) return text;
   if (!cells) return {};
   StrBuf out = StrBuf_Make(arena, cells * 4 + 1);
@@ -407,7 +409,7 @@ void AppendToolExcerpt(LineModel* m, const ToolEntry& tool, StrView indent) {
     StrBuf prefix = StrBuf_Make(&m->RowsMem, indent.Length + 6);
     StrBuf_Append(&prefix, indent);
     StrBuf_AppendCStr(&prefix, row + 1 == count ? "\xe2\x94\x94 " : "\xe2\x94\x82 ");
-    u32 prefixWidth = LineTextWidth(StrBuf_View(&prefix));
+    u32 prefixWidth = TextCellWidth(StrBuf_View(&prefix));
     if (m->Width <= prefixWidth) return;
     SpanLine excerpt;
     InitRow(&m->RowsMem, &excerpt, 2);
@@ -443,18 +445,18 @@ void BuildTool(LineModel* m, const Entry* entry, bool expandPreview) {
       return;
     }
     u32 available = m->Width - 3;
-    u32 nameWidth = LineTextWidth(name);
-    u32 timerWidth = LineTextWidth(timer);
+    u32 nameWidth = TextCellWidth(name);
+    u32 timerWidth = TextCellWidth(timer);
     if (timerWidth && available >= nameWidth + timerWidth + 4)
       available -= timerWidth + 1;
     else timer = {};
     name = ClipToolText(&m->RowsMem, name, available);
-    available -= LineTextWidth(name);
+    available -= TextCellWidth(name);
     if (available) available--;
     StrView clippedOutcome = ClipToolText(&m->RowsMem, outcome, available > 2 ? available - 2 : 0);
     if (!StrView_Eq(clippedOutcome, outcome)) split = 0;
     outcome = clippedOutcome;
-    u32 outcomeWidth = LineTextWidth(outcome);
+    u32 outcomeWidth = TextCellWidth(outcome);
     u32 targetCells = available > outcomeWidth + 2 ? available - outcomeWidth - 2 : 0;
     if (!outcomeWidth) targetCells = available;
     target = ClipToolText(&m->RowsMem, target, targetCells, false);
@@ -493,36 +495,6 @@ void BuildTool(LineModel* m, const Entry* entry, bool expandPreview) {
     AppendToolPreviewRows(m, &m->RowsMem, &m->Lines, entry, indent);
   } else if (entry->Collapsed && (tool.Error || (tool.Live && tool.View.Kind == ToolViewKind::Shell)))
     AppendToolExcerpt(m, tool, indent);
-}
-
-void BuildPlainTurn(LineModel* m, const Entry* entry, StrView marker, Style markerStyle,
-                    Style textStyle, u32 markerLeftPadding = 0) {
-  StrView text = BufView(entry->Text.Content);
-  StrView indent = IconIndent(&m->RowsMem, marker, markerLeftPadding);
-  u32 i = 0;
-  bool firstLine = true;
-  while (i <= text.Length) {
-    u32 start = i;
-    while (i < text.Length && text.Data[i] != '\n') i++;
-    StrView line{text.Data + start, i - start};
-    bool atEnd = i >= text.Length;
-    i++;
-
-    SpanLine logical;
-    InitRow(&m->RowsMem, &logical, 3);
-    if (firstLine) {
-      PushIcon(&m->RowsMem, &logical.Spans, marker, markerStyle,
-               markerLeftPadding);
-    } else {
-      Array_Push(&logical.Spans, Span{indent, textStyle, true});
-    }
-    if (line.Length) Array_Push(&logical.Spans, Span{line, textStyle});
-    logical.Continuation = Span{indent, textStyle, true};
-    logical.HasContinuation = true;
-    WrapAndAppend(m, &logical);
-    firstLine = false;
-    if (atEnd) break;
-  }
 }
 
 StrView SingleLineExcerpt(Arena* arena, StrView text, u32 maxCells) {
@@ -575,7 +547,7 @@ void BuildThinking(LineModel* m, const Entry* entry) {
     StrView headView = StrBuf_View(&head);
     Array_Push(&logical.Spans, Span{headView, mutedItalic});
     if (entry->Collapsed && th.Content.Length) {
-      u32 used = 3u + LineTextWidth(headView) + 3u;
+      u32 used = 3u + TextCellWidth(headView) + 3u;
       if (m->Width > used + 4u) {
         StrView excerpt = SingleLineExcerpt(&m->RowsMem, BufView(th.Content), m->Width - used);
         if (excerpt.Length) {
@@ -615,21 +587,10 @@ void BuildThinking(LineModel* m, const Entry* entry) {
 }
 
 void AppendTokenCount(StrBuf* out, u64 n) {
-  if (n < 1000) {
-    StrBuf_AppendU64(out, n);
-    return;
-  }
-  bool millions = n >= 1000000;
-  u64 unit = millions ? 1000000 : 1000;
-  if (n < unit * 10) {
-    u64 tenths = (n + unit / 20) / (unit / 10);
-    StrBuf_AppendU64(out, tenths / 10);
-    StrBuf_AppendChar(out, '.');
-    StrBuf_AppendU64(out, tenths % 10);
-  } else {
-    StrBuf_AppendU64(out, (n + unit / 2) / unit);
-  }
-  StrBuf_AppendChar(out, millions ? 'M' : 'k');
+  char buf[24];
+  u32 len = 0;
+  TuiInternal::PutTokenCount(buf, sizeof(buf), &len, n);
+  StrBuf_Append(out, StrView{buf, len});
 }
 
 void BuildFooter(LineModel* m, const Entry* entry) {
@@ -804,14 +765,14 @@ void CacheStreamingAssistant(LineModel* m, Entry* entry, bool showPreview) {
     ArenaRestore(&m->RowsMem, m->StreamTailMark);
   }
 
-  auto renderSlice = [&](StrView slice, bool isFirst, bool leadingBlank) {
+  auto renderSlice = [&](StrView slice, bool isFirst, bool leadingBlank, bool streaming) {
     ArenaReset(&m->LayoutMem);
     LineModel painter = {};
     painter.RowsMem = m->LayoutMem;
     painter.Width = m->Width;
     painter.Theme = m->Theme;
     painter.Lines = Array_Make<SpanLine>(&painter.RowsMem, 8);
-    BuildAssistantSlice(&painter, slice, isFirst, leadingBlank);
+    BuildAssistantSlice(&painter, slice, isFirst, leadingBlank, streaming);
     for (u32 i = 0; i < painter.Lines.Count; i++) {
       painter.Lines.Data[i].EntryId = entry->Id;
       painter.Lines.Data[i].IsEntryStart = isFirst && i == 0;
@@ -826,7 +787,7 @@ void CacheStreamingAssistant(LineModel* m, Entry* entry, bool showPreview) {
       StrView chunk = {text.Data + m->StreamFrozenBytes,
                        newSplit - m->StreamFrozenBytes};
       Array<SpanLine> chunkRows =
-          renderSlice(chunk, m->StreamFrozen.Count == 0, m->StreamFrozen.Count > 0);
+          renderSlice(chunk, m->StreamFrozen.Count == 0, m->StreamFrozen.Count > 0, false);
       for (u32 i = 0; i < chunkRows.Count; i++)
         Array_Push(&m->StreamFrozen, CopyRow(&m->RowsMem, chunkRows.Data[i]));
       m->StreamFrozenBytes = newSplit;
@@ -836,7 +797,7 @@ void CacheStreamingAssistant(LineModel* m, Entry* entry, bool showPreview) {
 
   StrView tail = {text.Data + m->StreamFrozenBytes, text.Length - m->StreamFrozenBytes};
   Array<SpanLine> tailPainted =
-      renderSlice(tail, m->StreamFrozen.Count == 0, m->StreamFrozen.Count > 0);
+      renderSlice(tail, m->StreamFrozen.Count == 0, m->StreamFrozen.Count > 0, true);
   u32 total = m->StreamFrozen.Count + tailPainted.Count;
   Array<SpanLine> combined = Array_Make<SpanLine>(&m->RowsMem, total ? total : 1);
   for (u32 i = 0; i < m->StreamFrozen.Count; i++)
@@ -1123,7 +1084,7 @@ namespace {
 
 void WrapSpanLine(Arena* a, const SpanLine* in, u16 width, Array<SpanLine>* out) {
   if (width < 1) width = 1;
-  u32 rightWidth = in->HasRight ? LineTextWidth(in->Right.Text) : 0;
+  u32 rightWidth = in->HasRight ? TextCellWidth(in->Right.Text) : 0;
   bool showRight = in->HasRight && rightWidth + 3u < width;
 
   SpanLine current;
@@ -1157,7 +1118,7 @@ void WrapSpanLine(Arena* a, const SpanLine* in, u16 width, Array<SpanLine>* out)
         continue;
       }
 
-      u32 wordWidth = LineTextWidth(token);
+      u32 wordWidth = TextCellWidth(token);
       if (col > 0 && (u32)col + wordWidth > limit) {
         Array_Push(out, current);
         first = false;
@@ -1311,7 +1272,7 @@ DisplayRowLayout LineModel_LayoutDisplayRow(const SpanLine* line, u16 columns) {
   layout.RightColumn = columns;
   if (!line || columns == 0) return layout;
 
-  u32 rightWidth = line->HasRight ? LineTextWidth(line->Right.Text) : 0;
+  u32 rightWidth = line->HasRight ? TextCellWidth(line->Right.Text) : 0;
   bool drawRight = line->HasRight && rightWidth < columns;
   bool drawHidden = line->HasHiddenContent;
   if (drawHidden && drawRight && rightWidth + 2u >= columns) drawRight = false;
@@ -1726,6 +1687,9 @@ void LineModel_EndAssistant(LineModel* m) {
   m->HasAssistant = false;
   ResetStreamCache(m);
   if (m->StreamMem.Base) ArenaTrim(&m->StreamMem, (usize)64 << 10);
+  if (m->Entries.Count &&
+      m->Entries.Data[m->Entries.Count - 1].Kind == EntryKind::Assistant)
+    InvalidateEntry(m, m->Entries.Count - 1);
   m->TrimPending = true;
 }
 

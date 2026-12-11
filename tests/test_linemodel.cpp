@@ -1621,6 +1621,19 @@ void TestLineModel() {
     LineModel_Release(&parseMemory);
   }
 
+  {
+    LineModel settled;
+    LineModel_Init(&settled, &a, 60, 5000);
+    LineModel_BeginAssistant(&settled);
+    LineModel_AppendAssistant(&settled, SVL("hello\n``"));
+    LineModel_Layout(&settled);
+    CHECK_ALL(AnyRowHas(&a, &settled, "hello"), !AnyRowHas(&a, &settled, "``"));
+    LineModel_EndAssistant(&settled);
+    LineModel_Layout(&settled);
+    CHECK_ALL(AnyRowHas(&a, &settled, "hello"), AnyRowHas(&a, &settled, "``"));
+    LineModel_Release(&settled);
+  }
+
   ArenaRelease(&a);
   TestLineModelFuzz();
 }

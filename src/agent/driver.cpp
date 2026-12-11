@@ -716,6 +716,12 @@ SessionResult ContinueRun(AgentHarness* harness, DurableId* ioHead,
     }
     if (AgentCheckpoint_ContinueRun(followUpCount)) continue;
 
+    {
+      ScopedLock lock(&harness->StateLock);
+      if (harness->Queues.Steering.Count || harness->Queues.FollowUp.Count)
+        continue;
+      harness->AcceptingSteering = false;
+    }
     return SessionResult_Ok();
   }
 }

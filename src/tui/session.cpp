@@ -68,25 +68,14 @@ static void HydrateMessages(Tui* t, const Message* messages, u32 count) {
       run->Stats.OutputTokens += message->Use.Output;
       for (u32 c = 0; c < message->Content.Count; c++) {
         const Content* content = &message->Content.Data[c];
-        if (content->Kind == ContentKind::Thinking && content->Text.Length)
+        if (content->Kind == ContentKind::Thinking && content->Text.Length) {
+          if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
           LineModel_AddThinking(&t->Model, content->Text);
-      }
-      bool hasText = false;
-      for (u32 c = 0; c < message->Content.Count; c++)
-        if (message->Content.Data[c].Kind == ContentKind::Text &&
-            message->Content.Data[c].Text.Length)
-          hasText = true;
-      if (hasText) {
-        LineModel_BeginAssistant(&t->Model);
-        for (u32 c = 0; c < message->Content.Count; c++)
-          if (message->Content.Data[c].Kind == ContentKind::Text)
-            LineModel_AppendAssistant(&t->Model,
-                                      message->Content.Data[c].Text);
-        LineModel_EndAssistant(&t->Model);
-      }
-      for (u32 c = 0; c < message->Content.Count; c++) {
-        const Content* content = &message->Content.Data[c];
-        if (content->Kind == ContentKind::ToolCall) {
+        } else if (content->Kind == ContentKind::Text && content->Text.Length) {
+          if (!t->Model.HasAssistant) LineModel_BeginAssistant(&t->Model);
+          LineModel_AppendAssistant(&t->Model, content->Text);
+        } else if (content->Kind == ContentKind::ToolCall) {
+          if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
           LineModel_AddTool(&t->Model, content->ToolId, content->ToolName,
                             content->ToolArgsJson, 0,
                             ToolLabel_Find(t->ToolLabels, t->ToolLabelCount,
@@ -94,6 +83,7 @@ static void HydrateMessages(Tui* t, const Message* messages, u32 count) {
           run->Stats.Tools++;
         }
       }
+      if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
       if (AddAssistantStopNotice(&t->Model, message->Stop,
                                  message->ErrorMessage))
         run->OutcomeReported = true;

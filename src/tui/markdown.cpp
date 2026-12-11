@@ -491,14 +491,26 @@ struct FenceInfo {
   StrView Info;
 };
 
+u32 LeadingIndent(StrView line, u32* outBytes = nullptr) {
+  u32 cols = 0;
+  u32 i = 0;
+  while (i < line.Length && (line.Data[i] == ' ' || line.Data[i] == '\t')) {
+    cols += line.Data[i] == '\t' ? 3u : 1u;
+    i++;
+  }
+  if (outBytes) *outBytes = i;
+  return cols;
+}
+
 bool ParseFence(StrView line, FenceInfo* out, u32 maxIndent = 3) {
-  u32 indent = LeadingSpaces(line);
-  if (indent > maxIndent || indent >= line.Length) return false;
-  char c = line.Data[indent];
+  u32 byteOffset = 0;
+  u32 indent = LeadingIndent(line, &byteOffset);
+  if (indent > maxIndent || byteOffset >= line.Length) return false;
+  char c = line.Data[byteOffset];
   if (c != '`' && c != '~') return false;
-  u32 n = RunLength(line, indent, c);
+  u32 n = RunLength(line, byteOffset, c);
   if (n < 3) return false;
-  StrView info = TrimAscii(Slice(line, indent + n, line.Length));
+  StrView info = TrimAscii(Slice(line, byteOffset + n, line.Length));
   if (c == '`') {
     for (u32 i = 0; i < info.Length; i++)
       if (info.Data[i] == '`') return false;
@@ -511,22 +523,27 @@ bool ParseFence(StrView line, FenceInfo* out, u32 maxIndent = 3) {
 }
 
 bool IsFenceClose(StrView line, const FenceInfo& open) {
-  u32 indent = LeadingSpaces(line);
-  if (indent > open.Indent + 3 || indent >= line.Length) return false;
-  if (line.Data[indent] != open.Char) return false;
-  u32 run = RunLength(line, indent, open.Char);
+  u32 byteOffset = 0;
+  u32 indent = LeadingIndent(line, &byteOffset);
+  if (indent > open.Indent + 3 || byteOffset >= line.Length) return false;
+  if (line.Data[byteOffset] != open.Char) return false;
+  u32 run = RunLength(line, byteOffset, open.Char);
   if (run < open.Length) return false;
-  return IsBlank(Slice(line, indent + run, line.Length));
+  return IsBlank(Slice(line, byteOffset + run, line.Length));
 }
 
-StrView StripQuotePrefixes(StrView line) {
+StrView StripQuotePrefixes(StrView line, u32* outDepth = nullptr) {
+  u32 depth = 0;
   for (;;) {
-    u32 indent = LeadingSpaces(line);
-    if (indent > 3 || indent >= line.Length || line.Data[indent] != '>') break;
-    u32 next = indent + 1;
+    u32 byteOffset = 0;
+    u32 indent = LeadingIndent(line, &byteOffset);
+    if (indent > 3 || byteOffset >= line.Length || line.Data[byteOffset] != '>') break;
+    u32 next = byteOffset + 1;
     if (next < line.Length && line.Data[next] == ' ') next++;
     line = Slice(line, next, line.Length);
+    depth++;
   }
+  if (outDepth) *outDepth = depth;
   return line;
 }
 
@@ -678,37 +695,58 @@ bool IsTableDelimiter(StrView line, u32* columns) {
   return ParseTableDelimiter(line, columns, nullptr);
 }
 
+u32 CountPrecedingBackslashes(StrView s, u32 pos) {
+  u32 n = 0;
+  while (pos > n && s.Data[pos - 1 - n] == '\\') n++;
+  return n;
+}
+
 StrView StripTableEdges(StrView line) {
   StrView s = TrimAscii(line);
   if (!s.Length) return s;
   u32 start = s.Data[0] == '|' ? 1 : 0;
   u32 end = s.Length;
-  if (end > start && s.Data[end - 1] == '|') {
-    u32 backslashes = 0;
-    while (end - 1 - backslashes > start && s.Data[end - 2 - backslashes] == '\\') backslashes++;
-    if (backslashes % 2 == 0) end--;
-  }
+  if (end > start && s.Data[end - 1] == '|' &&
+      CountPrecedingBackslashes(s, end - 1) % 2 == 0)
+    end--;
   return Slice(s, start, end);
+}
+
+bool NextTableCell(StrView s, u32* pos, StrBuf* cell) {
+  if (*pos > s.Length) return false;
+  u32 i = *pos;
+  while (i < s.Length) {
+    if (s.Data[i] == '`') {
+      u32 cs, ce, next;
+      if (ScanCodeSpan(s, i, &cs, &ce, &next)) {
+        if (cell) StrBuf_Append(cell, Slice(s, i, next));
+        i = next;
+        continue;
+      }
+    }
+    if (s.Data[i] == '|' && CountPrecedingBackslashes(s, i) % 2 == 0) {
+      *pos = i + 1;
+      return true;
+    }
+    if (s.Data[i] == '\\' && i + 1 < s.Length && s.Data[i + 1] == '|' &&
+        CountPrecedingBackslashes(s, i) % 2 == 0) {
+      if (cell) StrBuf_AppendChar(cell, '|');
+      i += 2;
+      continue;
+    }
+    if (cell) StrBuf_AppendChar(cell, s.Data[i]);
+    i++;
+  }
+  *pos = s.Length + 1;
+  return true;
 }
 
 u32 CountTableCells(StrView line) {
   StrView s = StripTableEdges(line);
   if (s.Length == 0) return 0;
-  u32 count = 1;
-  for (u32 k = 0; k < s.Length; k++) {
-    if (s.Data[k] == '\\') {
-      k++;
-      continue;
-    }
-    if (s.Data[k] == '`') {
-      u32 cs, ce, next;
-      if (ScanCodeSpan(s, k, &cs, &ce, &next)) {
-        k = next - 1;
-        continue;
-      }
-    }
-    if (s.Data[k] == '|') count++;
-  }
+  u32 count = 0;
+  u32 pos = 0;
+  while (NextTableCell(s, &pos, nullptr)) count++;
   return count;
 }
 
@@ -748,6 +786,7 @@ void RenderNested(MdCtx* ctx, StrView content, Span firstPrefix, Span restPrefix
       StrBuf_Append(&joined, contPrefix);
       StrBuf_Append(&joined, src.Continuation.Text);
       continuation = StrBuf_View(&joined);
+      if (IsBlank(contPrefix)) continuationStyle = src.Continuation.St;
     }
     PushRow(ctx, spans, Span{continuation, continuationStyle, true}, continuation.Length != 0);
   }
@@ -770,7 +809,7 @@ void WrapSpansToWidth(Arena* a, const Array<Span>* spans, u16 width,
       StrView token = Slice(text, start, i);
 
       if (isSpace) {
-        if (col == 0) continue;
+        if (col == 0 || col >= width) continue;
         u32 room = width - col;
         u32 take = token.Length < room ? token.Length : room;
         if (take == 0) continue;
@@ -779,7 +818,7 @@ void WrapSpansToWidth(Arena* a, const Array<Span>* spans, u16 width,
         continue;
       }
 
-      u32 tokenWidth = TextWidth(token);
+      u32 tokenWidth = TextCellWidth(token);
       if (col > 0 && col + tokenWidth > width) {
         Array_Push(rows, current);
         current = Array_Make<Span>(a, 4);
@@ -818,7 +857,7 @@ void WrapSpansToWidth(Arena* a, const Array<Span>* spans, u16 width,
 
 u32 SpansWidth(const Array<Span>* spans) {
   u32 total = 0;
-  for (u32 i = 0; i < spans->Count; i++) total += TextWidth(spans->Data[i].Text);
+  for (u32 i = 0; i < spans->Count; i++) total += TextCellWidth(spans->Data[i].Text);
   return total;
 }
 
@@ -1097,8 +1136,17 @@ void HighlightCodeLine(MdCtx* ctx, CodeLang lang, HighlightState* st, StrView li
     return;
   }
 
+  bool hasSlashComments = lang == CodeLang::Cpp || lang == CodeLang::Rust ||
+                          lang == CodeLang::Go || lang == CodeLang::Js ||
+                          lang == CodeLang::Json;
+  bool hasBlockComments = hasSlashComments || lang == CodeLang::Sql;
+  bool hasHashComments = lang == CodeLang::Python || lang == CodeLang::Shell ||
+                         lang == CodeLang::Yaml;
+  bool hasDashComments = lang == CodeLang::Sql;
+
+  u32 i = 0;
   if (lang == CodeLang::Yaml) {
-    u32 i = LeadingSpaces(line);
+    i = LeadingSpaces(line);
     if (i < line.Length && line.Data[i] == '#') {
       Array_Push(row, Span{line, cmtSt, true});
       return;
@@ -1118,46 +1166,7 @@ void HighlightCodeLine(MdCtx* ctx, CodeLang lang, HighlightState* st, StrView li
       PushCodeSpan(row, Slice(line, colon, colon + 1), bodyStyle);
       i = colon + 1;
     }
-    while (i < line.Length) {
-      char c = line.Data[i];
-      if (c == '#' && (i == 0 || IsSpaceCh(line.Data[i - 1]))) {
-        PushCodeSpan(row, Slice(line, i, line.Length), cmtSt);
-        break;
-      }
-      if (c == '"' || c == '\'') {
-        u32 end = ScanQuoted(line, i, c == '"');
-        PushCodeSpan(row, Slice(line, i, end), strSt);
-        i = end;
-        continue;
-      }
-      if (IsDigit(c) && (i == 0 || !IsIdentCont(line.Data[i - 1]))) {
-        u32 end = ScanNumber(line, i);
-        PushCodeSpan(row, Slice(line, i, end), numSt);
-        i = end;
-        continue;
-      }
-      if (IsIdentStart(c)) {
-        u32 start = i++;
-        while (i < line.Length && IsIdentCont(line.Data[i])) i++;
-        StrView w = Slice(line, start, i);
-        PushCodeSpan(row, w, IsLangKeyword(CodeLang::Yaml, w) ? kwSt : bodyStyle);
-        continue;
-      }
-      PushCodeSpan(row, Slice(line, i, i + 1), bodyStyle);
-      i++;
-    }
-    return;
-  }
-
-  bool hasSlashComments = lang == CodeLang::Cpp || lang == CodeLang::Rust ||
-                          lang == CodeLang::Go || lang == CodeLang::Js ||
-                          lang == CodeLang::Json;
-  bool hasBlockComments = hasSlashComments || lang == CodeLang::Sql;
-  bool hasHashComments = lang == CodeLang::Python || lang == CodeLang::Shell;
-  bool hasDashComments = lang == CodeLang::Sql;
-
-  u32 i = 0;
-  if (!st->InBlockComment && !st->TripleQuote && lang == CodeLang::Cpp) {
+  } else if (!st->InBlockComment && !st->TripleQuote && lang == CodeLang::Cpp) {
     u32 indent = LeadingSpaces(line);
     if (indent < line.Length && line.Data[indent] == '#') {
       if (indent > 0) PushCodeSpan(row, Slice(line, 0, indent), bodyStyle);
@@ -1219,7 +1228,8 @@ void HighlightCodeLine(MdCtx* ctx, CodeLang lang, HighlightState* st, StrView li
 
     if (c == '"' || (c == '\'' && lang != CodeLang::Json && lang != CodeLang::Rust) ||
         (c == '`' && (lang == CodeLang::Js || lang == CodeLang::Go))) {
-      u32 end = ScanQuoted(line, i, c != '`');
+      bool allowEscape = c != '`' && !(lang == CodeLang::Yaml && c == '\'');
+      u32 end = ScanQuoted(line, i, allowEscape);
       Style tokenSt = strSt;
       if (lang == CodeLang::Json && c == '"') {
         u32 look = end;
@@ -1350,29 +1360,11 @@ const u32 kMaxColumnWeight = 30;
 
 void SplitTableRow(Arena* a, StrView line, u32 columns, Array<StrView>* cells) {
   StrView s = StripTableEdges(line);
-  StrBuf cell = StrBuf_Make(a, 32);
-  u32 emitted = 0;
-  for (u32 i = 0; i <= s.Length; i++) {
-    if (i < s.Length && s.Data[i] == '`') {
-      u32 cs, ce, next;
-      if (ScanCodeSpan(s, i, &cs, &ce, &next)) {
-        StrBuf_Append(&cell, Slice(s, i, next));
-        i = next - 1;
-        continue;
-      }
-    }
-    if (i == s.Length || s.Data[i] == '|') {
-      if (emitted < columns) Array_Push(cells, TrimAscii(StrBuf_View(&cell)));
-      emitted++;
-      cell = StrBuf_Make(a, 32);
-      continue;
-    }
-    if (s.Data[i] == '\\' && i + 1 < s.Length && s.Data[i + 1] == '|') {
-      StrBuf_AppendChar(&cell, '|');
-      i++;
-      continue;
-    }
-    StrBuf_AppendChar(&cell, s.Data[i]);
+  u32 pos = 0;
+  while (cells->Count < columns) {
+    StrBuf cell = StrBuf_Make(a, 32);
+    if (!NextTableCell(s, &pos, &cell)) break;
+    Array_Push(cells, TrimAscii(StrBuf_View(&cell)));
   }
   while (cells->Count < columns) Array_Push(cells, StrView{"", 0});
 }
@@ -1456,13 +1448,14 @@ void RenderTable(MdCtx* ctx, const StrView* lines, u32 lineCount, u32 columns) {
     return;
   } else {
     u32 available = ctx->Width - overhead;
+    u32 extra = available - columns;
     u32 weightTotal = 0;
     for (u32 c = 0; c < columns; c++) weightTotal += weight[c];
     u32 assigned = 0;
     for (u32 c = 0; c < columns; c++) {
-      u32 share = weightTotal ? (available * weight[c]) / weightTotal : available / columns;
-      if (share < 1) share = 1;
-      if (share > natural[c]) share = natural[c] ? natural[c] : 1;
+      u32 nat = natural[c] ? natural[c] : 1;
+      u32 share = 1 + (weightTotal ? (extra * weight[c]) / weightTotal : extra / columns);
+      if (share > nat) share = nat;
       width[c] = share;
       assigned += share;
     }
@@ -1639,7 +1632,7 @@ void RenderListItem(MdCtx* ctx, const Array<StrView>* lines, u32* index, const L
   }
 
   StrView markerText = StrBuf_View(&label);
-  u32 markerWidth = TextWidth(markerText);
+  u32 markerWidth = TextCellWidth(markerText);
   u32 ownWidth = markerWidth - ctx->ListIndent;
   u32 childIndent = ownWidth < 4 ? 4 - ownWidth : 0;
   Color bulletFg = (marker.Task && marker.Checked) ? ctx->Theme->Ok : ctx->Theme->Muted;
@@ -1956,14 +1949,75 @@ void RenderBlocks(MdCtx* ctx, StrView md) {
   }
 }
 
+bool NextLine(StrView text, u32* cursor, u32* outStart, StrView* outLine, bool* outHasNewline) {
+  if (*cursor > text.Length) return false;
+  u32 start = *cursor;
+  u32 i = start;
+  while (i < text.Length && text.Data[i] != '\n') i++;
+  bool hasNewline = i < text.Length;
+  u32 end = i;
+  if (end > start && text.Data[end - 1] == '\r') end--;
+  *outStart = start;
+  *outLine = Slice(text, start, end);
+  *outHasNewline = hasNewline;
+  *cursor = hasNewline ? i + 1 : text.Length + 1;
+  return true;
+}
+
+StrView StripListPrefixesForFence(StrView line, u32* outExtraIndent = nullptr) {
+  u32 extra = 0;
+  for (;;) {
+    ListMarker marker;
+    if (!ParseListMarker(line, &marker)) break;
+    extra += marker.ContentCol;
+    line = Slice(line, marker.ContentCol, line.Length);
+  }
+  if (outExtraIndent) *outExtraIndent = extra;
+  return line;
+}
+
+struct FenceTrackState {
+  bool Open;
+  FenceInfo Fence;
+  u32 QuoteDepth;
+};
+
+void ResetClosedQuoteFence(FenceTrackState* state, StrView line, StrView* outUnquoted,
+                           u32* outQuoteDepth) {
+  u32 quoteDepth = 0;
+  StrView unquoted = StripQuotePrefixes(line, &quoteDepth);
+  if (state->Open && quoteDepth < state->QuoteDepth) state->Open = false;
+  *outUnquoted = unquoted;
+  *outQuoteDepth = quoteDepth;
+}
+
+bool AdvanceFenceState(FenceTrackState* state, StrView unquoted, u32 quoteDepth) {
+  if (!state->Open) {
+    u32 listIndent = 0;
+    StrView body = StripListPrefixesForFence(unquoted, &listIndent);
+    FenceInfo info;
+    if (ParseFence(body, &info, 0xffffffffu)) {
+      info.Indent += listIndent;
+      state->Open = true;
+      state->Fence = info;
+      state->QuoteDepth = quoteDepth;
+      return true;
+    }
+    return false;
+  }
+  if (IsFenceClose(unquoted, state->Fence)) state->Open = false;
+  return false;
+}
+
 bool IsPartialFenceLine(StrView line, char* outChar, u32* outRun) {
-  StrView s = StripQuotePrefixes(line);
-  u32 indent = LeadingSpaces(s);
-  if (indent >= s.Length) return false;
-  char c = s.Data[indent];
+  StrView s = StripListPrefixesForFence(StripQuotePrefixes(line));
+  u32 byteOffset = 0;
+  LeadingIndent(s, &byteOffset);
+  if (byteOffset >= s.Length) return false;
+  char c = s.Data[byteOffset];
   if (c != '`' && c != '~') return false;
-  u32 run = RunLength(s, indent, c);
-  if (indent + run != s.Length) return false;
+  u32 run = RunLength(s, byteOffset, c);
+  if (byteOffset + run != s.Length) return false;
   *outChar = c;
   *outRun = run;
   return true;
@@ -1971,36 +2025,22 @@ bool IsPartialFenceLine(StrView line, char* outChar, u32* outRun) {
 
 StrView TrimPartialStreamTail(StrView md) {
   if (!md.Length) return md;
-  bool open = false;
+  FenceTrackState state = {};
   bool openedOnLastLine = false;
-  FenceInfo fence = {};
   u32 lastLineStart = 0;
   bool lastLineHasNewline = false;
-  u32 i = 0;
-  while (i <= md.Length) {
-    u32 start = i;
-    while (i < md.Length && md.Data[i] != '\n') i++;
-    bool hasNewline = i < md.Length;
-    u32 end = i;
-    if (end > start && md.Data[end - 1] == '\r') end--;
-    StrView line = Slice(md, start, end);
-    StrView unquoted = StripQuotePrefixes(line);
+  u32 cursor = 0;
+  u32 start = 0;
+  StrView line = {};
+  bool hasNewline = false;
+  while (NextLine(md, &cursor, &start, &line, &hasNewline)) {
+    StrView unquoted = {};
+    u32 quoteDepth = 0;
+    ResetClosedQuoteFence(&state, line, &unquoted, &quoteDepth);
     lastLineStart = start;
     lastLineHasNewline = hasNewline;
-    openedOnLastLine = false;
-
-    if (!open) {
-      FenceInfo info;
-      if (ParseFence(unquoted, &info, 0xffffffffu)) {
-        open = true;
-        fence = info;
-        openedOnLastLine = true;
-      }
-    } else {
-      if (IsFenceClose(unquoted, fence)) open = false;
-    }
+    openedOnLastLine = AdvanceFenceState(&state, unquoted, quoteDepth);
     if (!hasNewline) break;
-    i++;
   }
 
   StrView last = Slice(md, lastLineStart, md.Length);
@@ -2011,9 +2051,9 @@ StrView TrimPartialStreamTail(StrView md) {
   u32 run = 0;
   bool partialFence = IsPartialFenceLine(last, &ch, &run);
   bool dropTail = false;
-  if (open) {
+  if (state.Open) {
     dropTail = (openedOnLastLine && !lastLineHasNewline) ||
-               (partialFence && ch == fence.Char && run < fence.Length);
+               (partialFence && ch == state.Fence.Char && run < state.Fence.Length);
   } else {
     dropTail = !lastLineHasNewline && partialFence && run < 3;
   }
@@ -2040,23 +2080,21 @@ StrView NormalizeTabs(Arena* a, StrView md) {
 
 u32 Markdown_FindStableSplit(StrView md, u32 fromOffset) {
   if (fromOffset >= md.Length) return fromOffset;
-  bool open = false;
-  FenceInfo fence = {};
+  FenceTrackState state = {};
   bool sawNonBlank = false;
   bool sawBlankAfterContent = false;
   u32 split = fromOffset;
 
-  u32 i = fromOffset;
-  while (i < md.Length) {
-    u32 lineStart = i;
-    while (i < md.Length && md.Data[i] != '\n') i++;
-    bool hasNewline = i < md.Length;
-    u32 lineEnd = i;
-    if (lineEnd > lineStart && md.Data[lineEnd - 1] == '\r') lineEnd--;
-    StrView line = Slice(md, lineStart, lineEnd);
-    StrView unquoted = StripQuotePrefixes(line);
+  u32 cursor = fromOffset;
+  u32 lineStart = 0;
+  StrView line = {};
+  bool hasNewline = false;
+  while (cursor < md.Length && NextLine(md, &cursor, &lineStart, &line, &hasNewline)) {
+    StrView unquoted = {};
+    u32 quoteDepth = 0;
+    ResetClosedQuoteFence(&state, line, &unquoted, &quoteDepth);
 
-    if (!open) {
+    if (!state.Open) {
       if (IsBlank(line)) {
         if (sawNonBlank) sawBlankAfterContent = true;
       } else {
@@ -2067,14 +2105,13 @@ u32 Markdown_FindStableSplit(StrView md, u32 fromOffset) {
         }
         sawNonBlank = true;
         sawBlankAfterContent = false;
-        if (ParseFence(unquoted, &fence, 0xffffffffu)) open = true;
+        AdvanceFenceState(&state, unquoted, quoteDepth);
       }
     } else {
-      if (IsFenceClose(unquoted, fence)) open = false;
+      AdvanceFenceState(&state, unquoted, quoteDepth);
     }
 
     if (!hasNewline) break;
-    i++;
   }
   return split;
 }
@@ -2099,5 +2136,6 @@ void Markdown_Render(Arena* a, StrView md, Array<SpanLine>* out, MarkdownOpts op
   ctx.Base = TuiTheme_Fg(*activeTheme, activeTheme->Fg);
   ctx.Width = opts.Width ? opts.Width : (u16)80;
   ctx.Color = opts.Color;
-  RenderBlocks(&ctx, NormalizeTabs(a, TrimPartialStreamTail(md)));
+  StrView input = opts.Streaming ? TrimPartialStreamTail(md) : md;
+  RenderBlocks(&ctx, NormalizeTabs(a, input));
 }

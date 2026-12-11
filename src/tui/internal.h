@@ -23,6 +23,11 @@ void PutView(char* buf, u32 cap, u32* len, StrView s);
 u32 PutViewCells(char* buf, u32 cap, u32* len, StrView s, u32 maxCells);
 void PutNum(char* buf, u32 cap, u32* len, u64 v);
 void PutScaled(char* buf, u32 cap, u32* len, u64 v);
+void PutTokenCount(char* buf, u32 cap, u32* len, u64 v);
+
+void ClampListViewport(u32 count, u32 visible, u32* selected, u32* first);
+u16 PaintPanelHeaderHint(UiCanvas* canvas, u16 x0, u16 y, u16 width,
+                         u16 minGap, StrView hint, Style style);
 
 StrView Truncate(StrView s, u32 maxBytes);
 StrView TruncateTail(StrView s, u32 maxBytes);

@@ -549,6 +549,8 @@ void TestEffectiveConcurrency() {
       {SVL("/permissions model fast"), AppCommandConcurrency::IdleOnly},
       {SVL("/dream watch"), AppCommandConcurrency::IdleOnly},
       {SVL("/name"), AppCommandConcurrency::IdleOnly},
+      {SVL("/name clear"), AppCommandConcurrency::QueueAfterTurn},
+      {SVL("/memory bogus"), AppCommandConcurrency::Immediate},
       {SVL("/unknown"), AppCommandConcurrency::IdleOnly},
   };
   bool allMatch = true;
@@ -557,7 +559,15 @@ void TestEffectiveConcurrency() {
     allMatch = (AppCommand_EffectiveConcurrency(&parsed) == cases[i].Expected) &&
                allMatch;
   }
-  CHECK(allMatch);
+  const AppCommandSpec* nameSpec = nullptr;
+  const AppCommandSpec* permSpec = nullptr;
+  for (u32 i = 0; i < AppCommandSpec_Count(); i++) {
+    const AppCommandSpec* s = AppCommandSpec_At(i);
+    if (s->Kind == AppCommandKind::Name) nameSpec = s;
+    if (s->Kind == AppCommandKind::Permissions) permSpec = s;
+  }
+  CHECK_ALL(allMatch, nameSpec && nameSpec->BareIdleOnly && nameSpec->FreeformArguments,
+            permSpec && permSpec->BareIdleOnly && permSpec->SubcommandCount == 5);
 }
 
 }

@@ -557,14 +557,7 @@ static AppCommandHandlerResult HandlePermissionsCommand(
                                    AppCommand_Usage(AppCommandKind::Permissions)};
   }
 
-  rt->PermissionMode = mode;
-  rt->PersistedPermissionMode = mode;
-  rt->PermissionModeOverridden = false;
-  if (rt->TuiView)
-    Tui_SetPermissionMode(rt->TuiView,
-                          TuiBridge_ToTuiPermissionMode(mode),
-                          rt->YoloAcknowledged);
-  if (!RuntimePersistSettings(rt)) {
+  if (!RuntimeCommitPermissionMode(rt, mode)) {
     StrBuf message =
         StrBuf_Make(&rt->CommandMem, rt->SettingsPath.Length + 96);
     StrBuf_AppendCStr(&message,
@@ -979,31 +972,6 @@ static StrView ArgumentHintFor(const AppCommandSpec* command) {
              : StrView{};
 }
 
-#define SUBCMD_LIST(arr) (*count = (u32)(sizeof(arr) / sizeof((arr)[0])), (arr))
-
-static const StrView* SubcommandsFor(AppCommandKind kind, u32* count) {
-  static const StrView kTheme[] = {SVL("auto"), SVL("dark"), SVL("light")};
-  static const StrView kPermissions[] = {SVL("ask"), SVL("auto"), SVL("yolo"),
-                                         SVL("reset"), SVL("model")};
-  static const StrView kMemory[] = {SVL("on"), SVL("off"), SVL("restore")};
-  static const StrView kDream[] = {SVL("watch")};
-  static const StrView kSessions[] = {SVL("all")};
-  static const StrView kDebug[] = {SVL("on"), SVL("off")};
-  static const StrView kName[] = {SVL("--clear")};
-  switch (kind) {
-    case AppCommandKind::Theme: return SUBCMD_LIST(kTheme);
-    case AppCommandKind::Permissions: return SUBCMD_LIST(kPermissions);
-    case AppCommandKind::Memory: return SUBCMD_LIST(kMemory);
-    case AppCommandKind::Dream: return SUBCMD_LIST(kDream);
-    case AppCommandKind::Sessions: return SUBCMD_LIST(kSessions);
-    case AppCommandKind::Debug: return SUBCMD_LIST(kDebug);
-    case AppCommandKind::Name: return SUBCMD_LIST(kName);
-    default: *count = 0; return nullptr;
-  }
-}
-
-#undef SUBCMD_LIST
-
 TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
                                       u32* count) {
   u32 staticCount = AppCommandSpec_Count();
@@ -1015,9 +983,6 @@ TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
   for (u32 i = 0; i < staticCount; i++) {
     const AppCommandSpec* command = AppCommandSpec_At(i);
     if (command->Kind == AppCommandKind::Skill) continue;
-    u32 subCount = 0;
-    const StrView* subs = SubcommandsFor(command->Kind, &subCount);
-    AppCommand bare = {command->Kind, {}, {}, command->Name};
     TuiCommandSpec spec = {command->Name, command->Alias, command->Description,
                            TuiConcurrencyFor(command->Concurrency)};
     spec.PrivateArguments =
@@ -1025,23 +990,20 @@ TuiCommandSpec* RuntimeCommandCatalog(InteractiveRuntime* rt, Arena* arena,
         command->Kind == AppCommandKind::Permissions;
     spec.RequiresArguments =
         command->Arguments == AppCommandArgumentPolicy::Required;
-    spec.RequiresArgumentsWhileBusy =
-        command->Concurrency != AppCommandConcurrency::IdleOnly &&
-        AppCommand_EffectiveConcurrency(&bare) ==
-            AppCommandConcurrency::IdleOnly;
+    spec.RequiresArgumentsWhileBusy = command->BareIdleOnly;
+    spec.FreeformArguments = command->FreeformArguments;
     spec.Source = TuiCommandSource::Builtin;
     spec.ArgumentHint = ArgumentHintFor(command);
-    if (subCount) {
+    if (command->SubcommandCount) {
       TuiSubcommandSpec* subSpecs =
-          ArenaPushArray(arena, TuiSubcommandSpec, subCount);
-      for (u32 j = 0; j < subCount; j++) {
-        AppCommand subCmd = {command->Kind, subs[j], {}, command->Name};
+          ArenaPushArray(arena, TuiSubcommandSpec, command->SubcommandCount);
+      for (u32 j = 0; j < command->SubcommandCount; j++) {
         subSpecs[j] = TuiSubcommandSpec{
-            subs[j],
-            TuiConcurrencyFor(AppCommand_EffectiveConcurrency(&subCmd))};
+            command->Subcommands[j].Name,
+            TuiConcurrencyFor(command->Subcommands[j].Concurrency)};
       }
       spec.Subcommands = subSpecs;
-      spec.SubcommandCount = subCount;
+      spec.SubcommandCount = command->SubcommandCount;
     }
     commands[n++] = spec;
   }

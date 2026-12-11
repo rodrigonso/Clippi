@@ -7,6 +7,7 @@
 #include "app/memory.h"
 #include "app/permission_reviewer.h"
 #include "app/settings.h"
+#include "app/tui_bridge.h"
 #include "base/sysinfo.h"
 #include "base/thread.h"
 #include "tools/fs.h"
@@ -352,6 +353,18 @@ bool RuntimePersistSettings(InteractiveRuntime* rt) {
   bool saved = AppSettings_Save(&scratch, rt->SettingsPath, &settings);
   ArenaRelease(&scratch);
   return saved;
+}
+
+bool RuntimeCommitPermissionMode(InteractiveRuntime* rt,
+                                 AgentPermissionMode mode) {
+  if (!rt) return false;
+  rt->PermissionMode = mode;
+  rt->PersistedPermissionMode = mode;
+  rt->PermissionModeOverridden = false;
+  if (rt->TuiView)
+    Tui_SetPermissionMode(rt->TuiView, TuiBridge_ToTuiPermissionMode(mode),
+                          rt->YoloAcknowledged);
+  return RuntimePersistSettings(rt);
 }
 
 bool RuntimeRefreshPermissionReviewer(InteractiveRuntime* rt) {

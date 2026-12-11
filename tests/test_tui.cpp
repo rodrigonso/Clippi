@@ -1198,6 +1198,9 @@ static void TestCommandPaletteUpgrades() {
       {SVL("reset"), TuiCommandConcurrency::Immediate},
       {SVL("model"), TuiCommandConcurrency::IdleOnly},
   };
+  static const TuiSubcommandSpec kNameSubs[] = {
+      {SVL("clear"), TuiCommandConcurrency::QueueAfterTurn},
+  };
   TuiCommandSpec rich[] = {
       {SVL("clear"), {}, SVL("Start a new session"), TuiCommandConcurrency::CancelThenRun},
       {SVL("session"), {}, SVL("Show current session")},
@@ -1217,12 +1220,15 @@ static void TestCommandPaletteUpgrades() {
       {SVL("permissions"), {}, SVL("Configure permissions"),
        TuiCommandConcurrency::Immediate, true, false, TuiCommandSource::Builtin,
        SVL("[ask|auto|yolo|reset|model]"), kPermSubs, 5, true},
+      {SVL("name"), {}, SVL("Name the session"), TuiCommandConcurrency::QueueAfterTurn,
+       false, false, TuiCommandSource::Builtin, SVL("[<title>|clear]"),
+       kNameSubs, 1, true, true},
   };
   TuiOpts op2;
   op2.ModelName = SVL("m");
   op2.Color = true;
   op2.Commands = rich;
-  op2.CommandCount = 11;
+  op2.CommandCount = 12;
   Tui tp2;
   Tui_InitModel(&tp2, &ap2, op2);
 
@@ -1268,7 +1274,7 @@ static void TestCommandPaletteUpgrades() {
   Feed(&tp2, "/");
   CHECK(tp2.CommandPaletteSelected == 0);
   Feed(&tp2, "\x1b[A");
-  CHECK(tp2.CommandPaletteSelected == 10);
+  CHECK(tp2.CommandPaletteSelected == 11);
   Feed(&tp2, "\x1b[B");
   CHECK(tp2.CommandPaletteSelected == 0);
   Feed(&tp2, "\x0e");
@@ -1281,7 +1287,7 @@ static void TestCommandPaletteUpgrades() {
   CHECK(tp2.CommandPaletteSelected == 0);
 
   Tui_ComposeFrame(&tp2, 80, 24);
-  CHECK_ALL(ScreenContains(&tp2, "1/11"), ScreenContains(&tp2, "<entry-id>"),
+  CHECK_ALL(ScreenContains(&tp2, "1/12"), ScreenContains(&tp2, "<entry-id>"),
             ScreenContains(&tp2, "skill"));
 
   tp2.AgentRunning = true;
@@ -1319,6 +1325,64 @@ static void TestCommandPaletteUpgrades() {
   Feed(&tp2, "/perm\r");
   CHECK(Tui_WaitForSubmit(&tp2, &sub));
   CHECK(StrView_Eq(sub.Text, SVL("/permissions")));
+
+  Feed(&tp2, "/name clean up\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/name clean up")));
+  Feed(&tp2, "/name cl\t");
+  CHECK(StrView_Eq(LineEdit_Text(&tp2.Edit), SVL("/name clear")));
+  Feed(&tp2, "\r");
+  CHECK(Tui_WaitForSubmit(&tp2, &sub));
+  CHECK(StrView_Eq(sub.Text, SVL("/name clear")));
+
+  Tui_ComposeFrame(&tp2, 12, 24);
+
+  {
+    Tui interleaved;
+    InitHeadlessTui(&interleaved, &ap2, false);
+    Tui_ComposeFrame(&interleaved, 80, 30);
+    CHECK_ALL(ScreenContains(&interleaved, "/theme"),
+              !ScreenContains(&interleaved, "/effort"));
+    Tui_AcceptPrompt(&interleaved, SVL("check"));
+    AgentHarnessEvent e = {};
+    e.Kind = AgentHarnessEventKind::TransientStream;
+    e.Stream.Kind = StreamEventKind::ThinkingDelta;
+    e.Stream.Delta = SVL("plan one");
+    TuiBridge_HarnessEvent(&interleaved, &e);
+    e.Stream.Kind = StreamEventKind::TextDelta;
+    e.Stream.Delta = SVL("middle text");
+    TuiBridge_HarnessEvent(&interleaved, &e);
+    e.Stream.Kind = StreamEventKind::ThinkingDelta;
+    e.Stream.Delta = SVL("plan two");
+    TuiBridge_HarnessEvent(&interleaved, &e);
+    e.Stream.Kind = StreamEventKind::TextDelta;
+    e.Stream.Delta = SVL("final text");
+    TuiBridge_HarnessEvent(&interleaved, &e);
+    AgentHarnessEvent end = {};
+    end.Kind = AgentHarnessEventKind::TransientAgentEnd;
+    TuiBridge_HarnessEvent(&interleaved, &end);
+    DrainDisplay(&interleaved, 1000);
+    CHECK_ALL(interleaved.Model.Entries.Count >= 5,
+              interleaved.Model.Entries.Data[1].Kind == EntryKind::Thinking,
+              interleaved.Model.Entries.Data[2].Kind == EntryKind::Assistant,
+              interleaved.Model.Entries.Data[3].Kind == EntryKind::Thinking,
+              interleaved.Model.Entries.Data[4].Kind == EntryKind::Assistant);
+
+    Message msgs[2];
+    msgs[0] = Message_User(&ap2, SVL("check"));
+    msgs[1] = Message_AssistantEmpty(&ap2);
+    Array_Push(&msgs[1].Content, Content_Thinking(SVL("first thought")));
+    Array_Push(&msgs[1].Content, Content_Text(SVL("between text")));
+    Array_Push(&msgs[1].Content, Content_Thinking(SVL("second thought")));
+    Array_Push(&msgs[1].Content, Content_ToolCall(SVL("c1"), SVL("shell"), SVL("{\"command\":\"pwd\"}")));
+    Tui_ReplaceTranscript(&interleaved, msgs, 2);
+    CHECK_ALL(interleaved.Model.Entries.Count >= 5,
+              interleaved.Model.Entries.Data[1].Kind == EntryKind::Thinking,
+              interleaved.Model.Entries.Data[2].Kind == EntryKind::Assistant,
+              interleaved.Model.Entries.Data[3].Kind == EntryKind::Thinking,
+              interleaved.Model.Entries.Data[4].Kind == EntryKind::Tool);
+    Tui_Stop(&interleaved);
+  }
 
   Feed(&tp2, "/qui");
   Tui_ComposeFrame(&tp2, 80, 24);

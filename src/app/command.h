@@ -39,6 +39,11 @@ enum class AppCommandConcurrency : u8 {
   Stop,
 };
 
+struct AppSubcommandSpec {
+  StrView Name;
+  AppCommandConcurrency Concurrency;
+};
+
 struct AppCommandSpec {
   AppCommandKind Kind;
   StrView Name;
@@ -47,6 +52,10 @@ struct AppCommandSpec {
   StrView Usage;
   AppCommandArgumentPolicy Arguments;
   AppCommandConcurrency Concurrency;
+  const AppSubcommandSpec* Subcommands;
+  u32 SubcommandCount;
+  bool BareIdleOnly;
+  bool FreeformArguments;
 };
 
 u32 AppCommandSpec_Count();

@@ -4976,9 +4976,76 @@ static void TestHarnessPromptCacheKey() {
   ArenaRelease(&arena);
 }
 
+static void TestHarnessQueueSteeringIfRunning() {
+  Arena arena = ArenaCreate();
+  MemoryRepository memory = {};
+  MemoryRepository_Init(&memory);
+  SessionRepository repository = MemoryRepository_AsRepository(&memory);
+  SessionLog log = {};
+  CHECK(SessionResult_IsOk(CreateSession(&repository, &arena, &log)));
+
+  ScriptStep steps[2] = {};
+  ScriptToolCall call[1] = {ScriptToolCall{SVL("echo"), SVL("c1"), SVL("{}")}};
+  steps[0].Tools = call;
+  steps[0].ToolCount = 1;
+  steps[1].Text = SVL("steered reply");
+  steps[1].Stop = StopReason::Stop;
+  ScriptProvider script = {steps, 2, 0};
+
+  Tool echo = {};
+  echo.Name = SVL("echo");
+  echo.Description = SVL("echo");
+  echo.ParamsJsonSchema = SVL("{\"type\":\"object\"}");
+  echo.Execute = EchoExec;
+
+  BlockingRewriteState hook = {};
+  AgentHarness harness = {};
+  AgentHarnessConfig config = ScriptConfig(&script, &echo, 1);
+  config.Hooks.User = &hook;
+  config.Hooks.RewriteToolArguments = BlockingRewriteArguments;
+  CHECK(SessionResult_IsOk(AgentHarness_Init(&harness, log, &config)));
+
+  u64 startGen = AgentHarness_RunGeneration(&harness);
+  CHECK(startGen == 0);
+
+  HarnessRunThread run = {};
+  run.Harness = &harness;
+  run.Prompt = SVL("initial");
+  Thread thread = {};
+  CHECK(Thread_Start(&thread, RunHarnessThread, &run));
+  u32 waited = 0;
+  while (!Atomic_LoadI32(&hook.Entered) && waited < 2000) {
+    Sleep_Ms(1);
+    waited++;
+  }
+  CHECK(Atomic_LoadI32(&hook.Entered) != 0);
+
+  CHECK_ALL(AgentHarness_RunGeneration(&harness) == 1,
+            SessionResult_IsOk(
+                AgentHarness_QueueSteeringIfRunning(&harness, SVL("mid-run steer"), startGen)));
+  Atomic_StoreI32(&hook.Release, 1);
+  Thread_Join(&thread);
+  CHECK(SessionResult_IsOk(run.Result));
+
+  SessionReduction snapshot = {};
+  CHECK(SessionResult_IsOk(AgentHarness_Snapshot(&arena, &harness, &snapshot)));
+  Array<Message> context = {};
+  CHECK(SessionResult_IsOk(SessionReducer_Context(&arena, &snapshot, snapshot.HeadId, &context)));
+  CHECK_ALL(context.Count == 5, ContextTextEq(&context, 3, Role::User, "mid-run steer"),
+            ContextTextEq(&context, 4, Role::Assistant, "steered reply"));
+
+  CHECK(AgentHarness_QueueSteeringIfRunning(&harness, SVL("after run"), startGen).Status ==
+        SessionStatus::InvalidState);
+
+  CHECK(SessionResult_IsOk(AgentHarness_Close(&harness)));
+  repository.Close(repository.Ctx);
+  ArenaRelease(&arena);
+}
+
 void TestHarness() {
   TestHookChain();
   TestHarnessPromptCacheKey();
+  TestHarnessQueueSteeringIfRunning();
   TestHarnessReplayAndIncremental();
   TestHarnessLifecycle();
   TestHarnessTranscriptProjection();

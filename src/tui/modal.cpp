@@ -126,13 +126,8 @@ void PaintModalNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
   StrView hint = t->ModalKind == TuiModalKind::Select
                      ? SVL("\xe2\x86\x91\xe2\x86\x93 move \xc2\xb7 \xe2\x86\xb5 select \xc2\xb7 esc")
                      : SVL("\xe2\x86\xb5 confirm \xc2\xb7 esc");
-  u32 hintW = TextWidth(hint);
-  u16 headerMaxX = (u16)(xEnd > 1 ? xEnd - 1 : xEnd);
-  if (data->Width > hintW + 16) {
-    u16 hintX = (u16)(xEnd - hintW - 1);
-    UiCanvas_PutTextClipped(canvas, hintX, (u16)(y0 + 1), hint, faint, xEnd);
-    headerMaxX = (u16)(hintX > 2 ? hintX - 2 : hintX);
-  }
+  u16 headerMaxX =
+      PaintPanelHeaderHint(canvas, x0, (u16)(y0 + 1), data->Width, 16, hint, faint);
 
   u16 titleX = (u16)(x0 + 1);
   if (t->Sess.ModalCategory.Length) {
@@ -167,12 +162,7 @@ void PaintModalNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
       UiCanvas_SetCursor(canvas, node->Id, false, 0, 0);
       return;
     }
-    if (t->ModalSelected >= matchCount) t->ModalSelected = 0;
-    if (t->ModalSelected < t->ModalFirst) t->ModalFirst = t->ModalSelected;
-    if (visible && t->ModalSelected >= t->ModalFirst + visible)
-      t->ModalFirst = t->ModalSelected - visible + 1;
-    u32 maxFirst = matchCount > visible ? matchCount - visible : 0;
-    if (t->ModalFirst > maxFirst) t->ModalFirst = maxFirst;
+    ClampListViewport(matchCount, visible, &t->ModalSelected, &t->ModalFirst);
     for (u32 row = 0; row < visible; row++) {
       u32 matchIndex = t->ModalFirst + row;
       u32 optionIndex = 0;

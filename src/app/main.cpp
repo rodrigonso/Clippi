@@ -301,6 +301,8 @@ struct TuiTurnWorker {
   Arena PromptMem;
   StrView Prompt;
   SessionResult Result;
+  u64 StartGeneration;
+  u64 PumpEndGeneration;
   bool Active;
   volatile i32 Finished;
 };
@@ -344,14 +346,24 @@ static void EmitQueuedCommandNotice(Tui* tui, StrView line) {
   ArenaRelease(&scratch);
 }
 
-static void ReportTuiTurnResult(TuiReplLoop* loop, SessionResult run) {
+static void ResetPendingCommands(TuiReplLoop* loop) {
+  loop->PendingHead = 0;
+  ArenaReset(&loop->PendingMem);
+  ArenaTrim(&loop->PendingMem, 0);
+  loop->Pending = Array_Make<StrView>(&loop->PendingMem, 8);
+}
+
+static void FinalizeTuiTurn(TuiReplLoop* loop, SessionResult run) {
+  if (AgentHarness_RunGeneration(loop->Rt->Harness) > loop->Turn.StartGeneration) {
+    HarnessEventPump_WaitTurnEnd(loop->Rt->EventPump,
+                                 loop->Turn.PumpEndGeneration + 1);
+  } else {
+    Tui_TurnEnded(loop->TuiView, TuiTurnOutcome::Failed, run.Message);
+  }
   u32 idleMinutes = RuntimeCacheIdleMinutes(loop->Rt);
   loop->ColdDeadline =
       idleMinutes ? MonotonicMillis() + (u64)idleMinutes * 60000 : 0;
   loop->ColdGeneration = loop->Rt->SessionGeneration;
-  if (run.Status == SessionStatus::Busy ||
-      run.Status == SessionStatus::InvalidState)
-    Tui_CommandError(loop->TuiView, run.Message);
 }
 
 static void FinishTuiTurn(TuiReplLoop* loop) {
@@ -359,7 +371,7 @@ static void FinishTuiTurn(TuiReplLoop* loop) {
   Thread_Join(&loop->Turn.Worker);
   loop->Turn.Active = false;
   Atomic_StoreI32(&loop->Turn.Finished, 0);
-  ReportTuiTurnResult(loop, loop->Turn.Result);
+  FinalizeTuiTurn(loop, loop->Turn.Result);
 }
 
 static bool StartTuiTurn(TuiReplLoop* loop, StrView prompt) {
@@ -384,14 +396,18 @@ static bool StartTuiTurn(TuiReplLoop* loop, StrView prompt) {
   if (!Tui_AcceptPrompt(loop->TuiView, prompt)) return false;
 
   ArenaReset(&loop->Turn.PromptMem);
+  ArenaTrim(&loop->Turn.PromptMem, 0);
   loop->Turn.Harness = loop->Rt->Harness;
   loop->Turn.TuiView = loop->TuiView;
   loop->Turn.Prompt = StrView_Dup(&loop->Turn.PromptMem, prompt);
   loop->Turn.Result = {};
+  loop->Turn.StartGeneration = AgentHarness_RunGeneration(loop->Rt->Harness);
+  loop->Turn.PumpEndGeneration =
+      HarnessEventPump_CompletedTurns(loop->Rt->EventPump);
   Atomic_StoreI32(&loop->Turn.Finished, 0);
   if (!Thread_Start(&loop->Turn.Worker, RunTuiTurnWorker, &loop->Turn)) {
     SessionResult run = RunHarnessPrompt(loop->Rt->Harness, loop->Turn.Prompt);
-    ReportTuiTurnResult(loop, run);
+    FinalizeTuiTurn(loop, run);
     return false;
   }
   loop->Turn.Active = true;
@@ -417,11 +433,7 @@ static void DrainPendingTuiCommands(TuiReplLoop* loop) {
     StrView line = loop->Pending.Data[loop->PendingHead++];
     ExecuteIdleTuiCommand(loop, line);
   }
-  if (loop->PendingHead >= loop->Pending.Count) {
-    loop->PendingHead = 0;
-    ArenaReset(&loop->PendingMem);
-    loop->Pending = Array_Make<StrView>(&loop->PendingMem, 8);
-  }
+  if (loop->PendingHead >= loop->Pending.Count) ResetPendingCommands(loop);
 }
 
 static void HandleMidTurnCommand(TuiReplLoop* loop, StrView line) {
@@ -435,6 +447,7 @@ static void HandleMidTurnCommand(TuiReplLoop* loop, StrView line) {
       EmitQueuedCommandNotice(loop->TuiView, line);
       break;
     case AppCommandConcurrency::CancelThenRun:
+      ResetPendingCommands(loop);
       AgentHarness_RequestCancel(loop->Rt->Harness);
       Array_Push(&loop->Pending, StrView_Dup(&loop->PendingMem, line));
       break;
@@ -449,31 +462,27 @@ static void HandleMidTurnCommand(TuiReplLoop* loop, StrView line) {
 }
 
 static void HandlePromptSubmission(TuiReplLoop* loop, StrView text) {
-  if (loop->Turn.Active) {
-    SessionResult steered =
-        AgentHarness_QueueSteering(loop->Rt->Harness, text);
+  while (loop->Turn.Active) {
+    if (Atomic_LoadI32(&loop->Turn.Finished)) {
+      FinishTuiTurn(loop);
+      DrainPendingTuiCommands(loop);
+      if (loop->ShouldExit) return;
+      continue;
+    }
+    SessionResult steered = AgentHarness_QueueSteeringIfRunning(
+        loop->Rt->Harness, text, loop->Turn.StartGeneration);
     if (SessionResult_IsOk(steered)) {
       Tui_AcceptSteer(loop->TuiView, text);
       return;
     }
-    if (!Atomic_LoadI32(&loop->Rt->Harness->Running) ||
-        Atomic_LoadI32(&loop->Turn.Finished)) {
+    if (steered.Status == SessionStatus::InvalidState) {
       FinishTuiTurn(loop);
       DrainPendingTuiCommands(loop);
       if (loop->ShouldExit) return;
-      if (loop->Turn.Active) {
-        SessionResult retrySteer =
-            AgentHarness_QueueSteering(loop->Rt->Harness, text);
-        if (SessionResult_IsOk(retrySteer))
-          Tui_AcceptSteer(loop->TuiView, text);
-        else
-          Tui_CommandError(loop->TuiView, retrySteer.Message);
-        return;
-      }
-    } else {
-      Tui_CommandError(loop->TuiView, steered.Message);
-      return;
+      continue;
     }
+    Tui_CommandError(loop->TuiView, steered.Message);
+    return;
   }
   StartTuiTurn(loop, text);
 }
@@ -539,8 +548,8 @@ static void RunTuiRepl(InteractiveRuntime* rt) {
   loop.TuiView = &tui;
   loop.Handlers = RuntimeCommandHandlers(rt);
   loop.Ux = commandUx;
-  loop.Turn.PromptMem = ArenaCreate((usize)1 << 20);
-  loop.PendingMem = ArenaCreate((usize)1 << 20);
+  loop.Turn.PromptMem = ArenaCreate((usize)16 << 20);
+  loop.PendingMem = ArenaCreate((usize)16 << 20);
   loop.Pending = Array_Make<StrView>(&loop.PendingMem, 8);
   while (!loop.ShouldExit) {
     if (!loop.Turn.Active) MaybeCompactTuiSession(rt, &tui);
@@ -563,12 +572,7 @@ static void RunTuiRepl(InteractiveRuntime* rt) {
         break;
       case TuiSubmissionKind::CyclePermission: {
         AgentPermissionMode mode = AgentHarness_CyclePermissionMode(rt->Harness);
-        rt->PermissionMode = mode;
-        rt->PersistedPermissionMode = mode;
-        rt->PermissionModeOverridden = false;
-        Tui_SetPermissionMode(&tui, TuiBridge_ToTuiPermissionMode(mode),
-                              rt->YoloAcknowledged);
-        if (!RuntimePersistSettings(rt))
+        if (!RuntimeCommitPermissionMode(rt, mode))
           EmitCommandError(
               &loop.Ux,
               SVL("Permission mode changed, but settings could not be saved."));

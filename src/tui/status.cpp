@@ -124,10 +124,9 @@ void FormatStatus(Tui* t, char* left, u32 leftCap, u32* ll, char* right,
                 : TuiFg(t, t->Theme.Muted);
 
   *rl = 0;
-  u32 permCells = TextWidth(permission);
+  u32 permCells = TextCellWidth(permission);
   u32 minLeft = permCells + 2;
-  u32 rightLimit = cols > minLeft ? (u32)(cols - minLeft) : (u32)cols;
-  if (rightLimit > rightCap - 1) rightLimit = rightCap - 1;
+  u32 rightLimit = cols > minLeft ? (u32)(cols - minLeft) : 0;
   u32 rightCells = PutViewCells(right, rightCap, rl, t->ModelName, rightLimit);
 
   char effort[32] = {};
@@ -147,12 +146,12 @@ void FormatStatus(Tui* t, char* left, u32 leftCap, u32* ll, char* right,
     PutTokenCount(usage, 64, &usageLength, t->Use.Output);
   }
 
-  u32 effortCells = TextWidth(StrView{effort, effortLength});
-  u32 usageCells = TextWidth(StrView{usage, usageLength});
+  u32 effortCells = TextCellWidth(StrView{effort, effortLength});
+  u32 usageCells = TextCellWidth(StrView{usage, usageLength});
 
   constexpr StrView kContextLabel = SVL(" \xc2\xb7 ctx ");
   u32 window = t->Profile.ContextWindow;
-  u32 contextLabelCells = TextWidth(kContextLabel);
+  u32 contextLabelCells = TextCellWidth(kContextLabel);
   u32 contextCells = window ? contextLabelCells + kContextBarCells : 0;
 
   bool showContext = window && rightCells + contextCells <= rightLimit;
@@ -219,29 +218,32 @@ void FormatStatus(Tui* t, char* left, u32 leftCap, u32* ll, char* right,
     }
   } else {
     u32 sepCells = 3;
+    constexpr u32 kSepBytes = 4;
+    u32 permReserve = kSepBytes + permission.Length;
+    u32 prefixCap = leftCap > permReserve ? leftCap - permReserve : 1;
     if (t->Cwd.Length && leftBudget > permCells + sepCells + 4) {
-      u32 branchCells = t->Branch.Length ? TextWidth(t->Branch) + 3 : 0;
+      u32 branchCells = t->Branch.Length ? TextCellWidth(t->Branch) + 3 : 0;
       u32 cwdMax = leftBudget - permCells - sepCells;
       bool showBranch = branchCells && cwdMax > branchCells + 8;
       if (showBranch) cwdMax -= branchCells;
-      u32 cwdCells = TextWidth(t->Cwd);
+      u32 cwdCells = TextCellWidth(t->Cwd);
       if (cwdCells <= cwdMax) {
-        PutView(left, leftCap, ll, t->Cwd);
+        PutView(left, prefixCap, ll, t->Cwd);
       } else if (cwdMax >= 3) {
-        Put(left, leftCap, ll, "\xe2\x80\xa6");
+        Put(left, prefixCap, ll, "\xe2\x80\xa6");
         u32 keep = cwdMax - 1;
         u32 skipCells = cwdCells - keep;
         u32 at = 0;
         u32 skipped = 0;
         while (at < t->Cwd.Length && skipped < skipCells)
           skipped += CharCellWidth(Utf8Decode(t->Cwd, &at));
-        PutView(left, leftCap, ll,
+        PutView(left, prefixCap, ll,
                 StrView{t->Cwd.Data + at, t->Cwd.Length - at});
       }
       if (showBranch) {
-        Put(left, leftCap, ll, " (");
-        PutView(left, leftCap, ll, t->Branch);
-        Put(left, leftCap, ll, ")");
+        Put(left, prefixCap, ll, " (");
+        PutView(left, prefixCap, ll, t->Branch);
+        Put(left, prefixCap, ll, ")");
       }
       Put(left, leftCap, ll, " \xc2\xb7 ");
     }
@@ -253,15 +255,17 @@ void FormatStatus(Tui* t, char* left, u32 leftCap, u32* ll, char* right,
 }
 
 void BuildStatusComponents(Tui* t, u16 statusY, u16 cols) {
-  char* left = (char*)Ui_FrameAlloc(&t->Ui, 256, alignof(char));
-  char* right = (char*)Ui_FrameAlloc(&t->Ui, 256, alignof(char));
+  u32 bufCap = (u32)cols * 4 + 64;
+  if (bufCap < 256) bufCap = 256;
+  char* left = (char*)Ui_FrameAlloc(&t->Ui, bufCap, alignof(char));
+  char* right = (char*)Ui_FrameAlloc(&t->Ui, bufCap, alignof(char));
   u32 leftLength = 0;
   u32 rightLength = 0;
   constexpr u16 kStatusInset = 1;
   u16 contentCols = cols > 2 * kStatusInset ? (u16)(cols - 2 * kStatusInset) : 0;
   TuiStatusBar bar = {};
-  FormatStatus(t, left, 256, &leftLength, right, 256, &rightLength, contentCols,
-               &bar);
+  FormatStatus(t, left, bufCap, &leftLength, right, bufCap, &rightLength,
+               contentCols, &bar);
 
   UiLayoutStyle row = Positioned(0, statusY, cols, 1);
   row.Padding.Left = kStatusInset;

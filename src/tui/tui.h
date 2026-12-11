@@ -127,6 +127,7 @@ struct TuiCommandSpec {
   const TuiSubcommandSpec* Subcommands = nullptr;
   u32 SubcommandCount = 0;
   bool RequiresArgumentsWhileBusy = false;
+  bool FreeformArguments = false;
 };
 
 struct TuiSessionStrings {
