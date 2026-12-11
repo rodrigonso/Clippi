@@ -7,6 +7,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const policy = require('./package.cjs');
 const prepareDraft = require('./draft.cjs');
+const fetchCurl = require('./fetch-curl.cjs');
 
 const originalRoot = process.cwd();
 const fixtureNotice = 'Test fixture notice; not a license grant.\n';
@@ -257,6 +258,21 @@ test('published-during-run release stops further writes', fixture(async () => {
   const mock = mockGithub({ id: 42, tag_name: `v${version}`, draft: true }, { publishAt: 2 });
   await assert.rejects(prepareDraft(draftOptions(mock)), /already published/);
   assert.equal(mock.writes.length, 0);
+}));
+
+test('fetch-curl parses pinned spec from cmake/curl.cmake with LF or CRLF', fixture(async () => {
+  const real = fetchCurl.parseCurlSpec(originalRoot);
+  assert.match(real.version, /^\d+\.\d+\.\d+$/);
+  assert.match(real.hash, /^[0-9a-f]{64}$/);
+  assert.equal(real.url, `https://curl.se/download/curl-${real.version}.tar.xz`);
+
+  const payload = Buffer.from('cached-curl-payload');
+  const digest = crypto.createHash('sha256').update(payload).digest('hex');
+  write('source/cmake/curl.cmake', `set(curl_version 9.8.7)\r\nset(curl_hash ${digest})\r\n`);
+  write('out/curl.tar.xz', payload);
+  const spec = await fetchCurl.ensureCurlArchive('source', 'out/curl.tar.xz');
+  assert.equal(spec.version, '9.8.7');
+  assert.equal(spec.hash, digest);
 }));
 
 test('drafts with unexpected manual assets are left alone', fixture(async () => {
