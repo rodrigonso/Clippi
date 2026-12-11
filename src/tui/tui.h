@@ -8,6 +8,7 @@
 #include "term/screen.h"
 #include "tui/perf.h"
 #include "tui/stream_reveal.h"
+#include "tui/theme.h"
 #include "term/term.h"
 #include "ui/widgets.h"
 
@@ -48,6 +49,7 @@ struct TuiSubmission {
 
 enum class TuiDisplayEventKind : u8 {
   Text,
+  ThinkingText,
   MessageEnd,
   ToolStart,
   ToolUpdate,
@@ -129,12 +131,13 @@ struct TuiHydratedRun {
 
 struct TuiOpts {
   StrView ModelName = {};
+  StrView Version = {};
   ModelRequestProfile Profile = {};
   TuiPermissionMode Permission = TuiPermissionMode::Auto;
   bool YoloAcknowledged = false;
   bool Color = true;
-  bool Rounded = true;
-  u8 Accent = 0;
+  bool TrueColor = true;
+  TuiThemeMode Theme = TuiThemeMode::Auto;
   const TuiCommandSpec* Commands = nullptr;
   u32 CommandCount = 0;
   const ToolLabel* ToolLabels = nullptr;
@@ -153,7 +156,8 @@ struct Tui {
   TuiAgentHooks Agent;
   ToolLabel* ToolLabels;
   u32 ToolLabelCount;
-  Term Trm;  Screen Scr;
+  Term Trm;
+  Screen Scr;
   UiContext Ui;
   UiTextInputState InputUi;
   LineModel Model;
@@ -175,8 +179,10 @@ struct Tui {
   bool ToolUpdateUp;
   bool ScreenUp;
   bool UiUp;
-  bool Color;
-  u8 Accent;
+  bool TrueColor;
+  TuiThemeMode ThemeMode;
+  TuiTheme Theme;
+  StrView Version;
 
   TuiSubmission Queue[64];
   u32 QHead, QTail, QCount;
@@ -315,7 +321,7 @@ void Tui_CommandNotice(Tui* t, StrView text);
 void Tui_CommandError(Tui* t, StrView text);
 enum class TuiToggleAction : u8 { Disable, Enable, Toggle };
 bool Tui_UpdateDebugOverlay(Tui* t, TuiToggleAction action);
-bool Tui_UpdateRounded(Tui* t, TuiToggleAction action);
+TuiThemeKind Tui_SetTheme(Tui* t, TuiThemeMode mode);
 void Tui_SetCommands(Tui* t, const TuiCommandSpec* commands, u32 count);
 void Tui_SetModelProfile(Tui* t, StrView modelName,
                          ModelRequestProfile profile);
@@ -346,6 +352,7 @@ TuiModalResult Tui_ReadText(Tui* t, Arena* arena, StrView title, StrView prompt,
 void Tui_OpenCommandPalette(Tui* t);
 
 void Tui_TurnStarted(Tui* t);
+void Tui_AppendThinkingText(Tui* t, StrView text);
 void Tui_AppendAssistantText(Tui* t, StrView text);
 void Tui_AssistantMessageEnded(Tui* t, StopReason stop, Usage use,
                                StrView errorMessage);

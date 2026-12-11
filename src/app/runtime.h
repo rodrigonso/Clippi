@@ -64,7 +64,7 @@ struct InteractiveRuntime {
   Array<ProviderModelChoice> PermissionReviewerModels;
   bool YoloAcknowledged = false;
   bool PermissionModeOverridden = false;
-  bool Rounded = true;
+  TuiThemeMode Theme = TuiThemeMode::Auto;
   PromptContext* Prompt;
   PromptContextOptions PromptOptions;
   StrView PendingPrompt;

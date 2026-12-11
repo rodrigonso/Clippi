@@ -339,7 +339,7 @@ bool RuntimePersistSettings(InteractiveRuntime* rt) {
                                 : rt->PermissionMode;
   settings.PermissionReviewerModels = rt->PermissionReviewerModels;
   settings.YoloAcknowledged = rt->YoloAcknowledged;
-  settings.Rounded = rt->Rounded;
+  settings.Theme = rt->Theme;
   settings.Memory = rt->MemoryEnabled;
   settings.DreamModel = rt->DreamModel;
   settings.HasCacheIdleMinutes = rt->HasCacheIdleMinutes;

@@ -53,9 +53,9 @@ const AppCommandSpec kCommands[] = {
     {AppCommandKind::Debug, SVL("debug"), {},
      SVL("Toggle the performance overlay"), SVL("Usage: /debug [on|off]"),
      AppCommandArgumentPolicy::Optional},
-    {AppCommandKind::Rounded, SVL("rounded"), {},
-     SVL("Toggle rounded TUI corners and bullets"),
-     SVL("Usage: /rounded [on|off]"), AppCommandArgumentPolicy::Optional},
+    {AppCommandKind::Theme, SVL("theme"), {},
+     SVL("Switch TUI color theme (auto, dark, light)"),
+     SVL("Usage: /theme [auto|dark|light]"), AppCommandArgumentPolicy::Optional},
     {AppCommandKind::Skill, SVL("skill"), {},
      SVL("Run a loaded skill by name"),
      SVL("Usage: /skill:<name> [instructions]"),
@@ -239,7 +239,7 @@ AppCommandDispatchResult AppCommand_Dispatch(StrView input, const AppCommandHand
         case AppCommandKind::Memory: fn = handlers->Memory; break;
         case AppCommandKind::Dream: fn = handlers->Dream; break;
         case AppCommandKind::Debug: fn = handlers->Debug; break;
-        case AppCommandKind::Rounded: fn = handlers->Rounded; break;
+        case AppCommandKind::Theme: fn = handlers->Theme; break;
         default: break;
       }
     }

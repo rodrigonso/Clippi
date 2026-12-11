@@ -69,6 +69,8 @@ void TuiBridge_HarnessEvent(void* user, const AgentHarnessEvent* ev) {
     case AgentHarnessEventKind::TransientStream:
       if (ev->Stream.Kind == StreamEventKind::TextDelta)
         Tui_AppendAssistantText(t, ev->Stream.Delta);
+      else if (ev->Stream.Kind == StreamEventKind::ThinkingDelta)
+        Tui_AppendThinkingText(t, ev->Stream.Delta);
       break;
     case AgentHarnessEventKind::DurableRecord: {
       if (ev->Record->Kind != SessionRecordKind::Message) break;

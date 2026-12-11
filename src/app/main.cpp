@@ -297,14 +297,13 @@ static void RunColdCacheWork(InteractiveRuntime* rt, const AppCommandUx* ux) {
 static void RunTuiRepl(InteractiveRuntime* rt) {
   TuiOpts opts;
   opts.ModelName = rt->CurrentModel.Id;
+  opts.Version = SVL(CLIPPI_VERSION);
   opts.Profile = rt->Harness->Config.Stream.Profile;
   opts.Permission = TuiBridge_ToTuiPermissionMode(rt->PermissionMode);
   opts.YoloAcknowledged = rt->YoloAcknowledged;
   opts.Color = (getenv("NO_COLOR") == nullptr);
-  opts.Rounded = rt->Rounded;
-  u8 accentR = 0, accentG = 0, accentB = 0;
-  if (opts.Color && Term_SystemAccent(&accentR, &accentG, &accentB))
-    opts.Accent = Color_NearestXterm256(accentR, accentG, accentB);
+  opts.TrueColor = opts.Color && Term_SupportsTrueColor();
+  opts.Theme = rt->Theme;
   u32 catalogCount = 0;
   opts.Commands = RuntimeCommandCatalog(rt, rt->Mem, &catalogCount);
   opts.CommandCount = catalogCount;
@@ -849,7 +848,7 @@ int main(int argc, char** argv) {
       cli.TrustOverride != ProjectTrustOverride::Unspecified;
   runtime.TrustOverride = cli.TrustOverride;
   runtime.DefaultTrust = selected.Settings.DefaultTrust;
-  runtime.Rounded = selected.Settings.Rounded;
+  runtime.Theme = selected.Settings.Theme;
   runtime.Prompt = &promptContext;
   RuntimeSetPromptOptions(&runtime, &promptOptions);
   runtime.Auth = &appAuth;

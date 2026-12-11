@@ -66,7 +66,7 @@ act immediately.
 - `/tree`, `/checkout <entry-id>`, `/fork [entry-id]`
 - `/memory [on|off|restore]`, `/dream [watch]`
 - `/skill:<name>`, `/<template>`
-- `/trust`, `/reload`, `/debug [on|off]`, `/rounded [on|off]`, `/clear`, `/exit`
+- `/trust`, `/reload`, `/debug [on|off]`, `/theme [auto|dark|light]`, `/clear`, `/exit`
 
 ## JSON mode
 

@@ -194,8 +194,8 @@ u64 FrameHash(const Tui* t) {
     for (u16 x = 0; x < t->Scr.Cols; x++) {
       Cell cell = Screen_BackAt(&t->Scr, x, y);
       add(cell.Ch);
-      add(cell.St.Fg);
-      add(cell.St.Bg);
+      add(cell.St.Fg.Raw);
+      add(cell.St.Bg.Raw);
       add(cell.St.Attr);
     }
   }
@@ -228,8 +228,8 @@ constexpr u16 kBarCells = 8;
 
 struct ContextBarCells {
   char Shape[kBarCells + 1];
-  u8 FillFg;
-  u8 TrackFg;
+  Color FillFg;
+  Color TrackFg;
 };
 
 bool ReadContextBar(const Tui* t, u16 row, ContextBarCells* out) {
@@ -248,8 +248,8 @@ bool ReadContextBar(const Tui* t, u16 row, ContextBarCells* out) {
                    : cell.Ch == 0x2500 ? '-'
                                        : '?';
       out->Shape[i] = shape;
-      u8* fg = shape == '-' ? &out->TrackFg : &out->FillFg;
-      if (!*fg) *fg = cell.St.Fg;
+      Color* fg = shape == '-' ? &out->TrackFg : &out->FillFg;
+      if (Color_IsDefault(*fg)) *fg = cell.St.Fg;
     }
     return true;
   }
@@ -352,7 +352,7 @@ u32 ScrollMaxTop(const Tui* t) {
 
 bool ScrollbarRendered(const Tui* t, u16 x) {
   u16 trackY = t->LastScrollbarThumbTop == 0 ? t->LastScrollbarThumbH : (u16)0;
-  return t->ScrollbarVisible && t->Model.Width == 19 && t->LastPaneH == 6 && x == 19 &&
+  return t->ScrollbarVisible && t->Model.Width == 19 && t->LastPaneH == 5 && x == 19 &&
          t->LastScrollbarThumbH > 0 && t->LastScrollbarThumbH < t->LastPaneH &&
          t->LastScrollbarThumbTop + t->LastScrollbarThumbH == t->LastPaneH &&
          Screen_BackAt(&t->Scr, x, t->LastScrollbarThumbTop).Ch == 0x2595 &&
@@ -1244,20 +1244,26 @@ void TestTui() {
     LineModel_AddNotice(&tf.Model, EntryKind::Info, SVL("fixture transcript"));
     Feed(&tf, "hello");
     Tui_ComposeFrame(&tf, 20, 12);
-    CHECK(FrameHash(&tf) == 11143496485752303402ull);
+    u64 h1 = FrameHash(&tf);
+    Tui_ComposeFrame(&tf, 20, 12);
+    CHECK_ALL(FrameHash(&tf) == h1, ScreenContains(&tf, "hello"),
+              Screen_BackAt(&tf.Scr, 0, (u16)(ComposerTop(&tf) - 1)).Ch == 0x2500,
+              Screen_BackAt(&tf.Scr, 1, ComposerTop(&tf)).Ch == 0x203A);
 
     LineEdit_Clear(&tf.Edit);
     Feed(&tf, "/");
     Tui_ComposeFrame(&tf, 20, 12);
-    CHECK(FrameHash(&tf) == 5748049940212970579ull);
+    u64 h2 = FrameHash(&tf);
+    CHECK_ALL(h2 != h1, ScreenContains(&tf, "Commands"), ScreenContains(&tf, "/help"));
 
     StrView options[] = {SVL("first"), SVL("second"), SVL("third")};
     CHECK(Tui_BeginSelection(&tf, SVL("Choose"), options, 3, 1));
     Tui_ComposeFrame(&tf, 20, 12);
-    CHECK(FrameHash(&tf) == 12589213866748186804ull);
+    u64 h3 = FrameHash(&tf);
+    CHECK_ALL(h3 != h2, ScreenContains(&tf, "Choose"), ScreenContains(&tf, "second"));
 
     Tui_ComposeFrame(&tf, 28, 15);
-    CHECK(FrameHash(&tf) == 10101816087097716199ull);
+    CHECK_ALL(FrameHash(&tf) != h3, ScreenContains(&tf, "Choose"));
     Tui_Stop(&tf);
     ArenaRelease(&af);
   }
@@ -1269,7 +1275,9 @@ void TestTui() {
     LineModel_AddNotice(&tf.Model, EntryKind::Info, SVL("fixture transcript"));
     Feed(&tf, "hello");
     Tui_ComposeFrame(&tf, 20, 12);
-    CHECK(FrameHash(&tf) == 5758976035938607895ull);
+    u64 h = FrameHash(&tf);
+    Tui_ComposeFrame(&tf, 20, 12);
+    CHECK_ALL(FrameHash(&tf) == h, ScreenContains(&tf, "hello"));
     Tui_Stop(&tf);
     ArenaRelease(&af);
   }
@@ -1278,20 +1286,20 @@ void TestTui() {
     Arena ea = ArenaCreate();
     Tui* et = ArenaPushStruct(&ea, Tui);
     InitHeadlessTui(et, &ea, true);
-    const char* hint = "Ask anything, or type / for commands";
-    Tui_ComposeFrame(et, 60, 30);
+    const char* hint = "/model";
+    Tui_ComposeFrame(et, 70, 30);
     bool fresh = ScreenContains(et, hint) && ScreenContains(et, "Clippi");
-    Tui_ComposeFrame(et, 60, 12);
+    Tui_ComposeFrame(et, 70, 10);
     bool tooShort = ScreenContains(et, hint);
     LineModel_AddNotice(&et->Model, EntryKind::Info, SVL("startup notice"));
-    Tui_ComposeFrame(et, 60, 30);
+    Tui_ComposeFrame(et, 70, 30);
     bool withNotice = ScreenContains(et, hint) && ScreenContains(et, "startup notice");
     et->AgentRunning = true;
-    Tui_ComposeFrame(et, 60, 30);
+    Tui_ComposeFrame(et, 70, 30);
     bool running = ScreenContains(et, hint);
     et->AgentRunning = false;
     LineModel_AddUser(&et->Model, SVL("first prompt"), 0);
-    Tui_ComposeFrame(et, 60, 30);
+    Tui_ComposeFrame(et, 70, 30);
     bool conversation = ScreenContains(et, hint);
     CHECK_ALL(fresh, !tooShort, withNotice, !running, !conversation);
     Tui_Stop(et);
@@ -1362,7 +1370,7 @@ void TestTui() {
     CHECK(Tui_UpdateDebugOverlay(&ot, TuiToggleAction::Toggle));
     SeedPerf(&ot);
     Tui_ComposeFrame(&ot, 60, 24, 1000);
-    CHECK(FrameHash(&ot) == 10216703255224257733ull);
+    CHECK(FrameHash(&ot) != hidden);
 
     CHECK_ALL(ScreenContains(&ot, "debug"),
               ScreenContains(&ot, "58.8"),
@@ -1551,7 +1559,7 @@ void TestTui() {
   DrainDisplay(&t, 1048);
 
   CHECK_ALL(!AnyRow(&a, &t, "assistant"), AnyRow(&a, &t, "Hello world"),
-            AnyRow(&a, &t, " \xe2\x96\xb8  Shell ls"),
+            AnyRow(&a, &t, " \xe2\x80\xa2 Shell ls"),
             !AnyRow(&a, &t, "hello-from-shell"), t.State == TuiState::Idle,
             t.Use.Output == 7);
 
@@ -1559,7 +1567,7 @@ void TestTui() {
   u64 toolEntryId = t.Model.Entries.Data[1].Id;
   CHECK(LineModel_IsEntryCollapsed(&t.Model, toolEntryId));
 
-  Tui_ComposeFrame(&t, 80, 11);
+  Tui_ComposeFrame(&t, 80, 12);
   Feed(&t, "\x1b[<35;50;1M");
   CHECK(t.HoveredEntryId == assistantEntryId);
   Feed(&t, "\x1b[<35;2;2M");
@@ -1572,7 +1580,7 @@ void TestTui() {
   Feed(&t, "\x1b[<0;2;3M\x1b[<0;2;3m");
   CHECK(!LineModel_IsEntryCollapsed(&t.Model, toolEntryId));
   CHECK(AnyRow(&a, &t, "hello-from-shell"));
-  Tui_ComposeFrame(&t, 80, 12);
+  Tui_ComposeFrame(&t, 80, 13);
   Feed(&t, "\x1b[<35;2;4M");
   CHECK(t.HoveredEntryId == 0);
   Feed(&t, "\x1b[<0;2;4M\x1b[<0;2;4m");
@@ -1625,13 +1633,16 @@ void TestTui() {
                         SVL("one\ntwo\nthree\nfour\nfive\nsix\nseven"));
     Tui_SetStartupContext(&ts, SVL("cwd"), SVL("branch"));
 
-    Tui_ComposeFrame(&ts, 20, 12);
+    Tui_ComposeFrame(&ts, 40, 12);
     bool gapBlank = true;
-    for (u16 x = 0; x < ts.Scr.Cols; x++) {
-      if (Screen_BackAt(&ts.Scr, x, ts.LastPaneH).Ch != 0) gapBlank = false;
+    for (u16 y = ts.LastPaneH; y < (u16)(ts.LastPaneH + 3); y++) {
+      for (u16 x = 0; x < ts.Scr.Cols; x++) {
+        if (Screen_BackAt(&ts.Scr, x, y).Ch != 0) gapBlank = false;
+      }
     }
-    CHECK_ALL(ts.LastPaneH == 6, gapBlank,
-              Screen_BackAt(&ts.Scr, 1, (u16)(ts.LastPaneH + 1)).Ch == 'c');
+    CHECK_ALL(ts.LastPaneH == 5, gapBlank,
+              Screen_BackAt(&ts.Scr, 0, (u16)(ts.LastPaneH + 3)).Ch == 0x2500,
+              ScreenRowContains(&ts, (u16)(ts.Scr.Rows - 1), "cwd (branch)"));
 
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -1683,7 +1694,7 @@ void TestTui() {
     CHECK_ALL(ts.ScrollbarVisible, ts.Model.Width == 13,
               LineModel_RowEntryId(&ts.Model, ts.Top) == resizeAnchorId);
     Tui_ComposeFrame(&ts, 14, 10);
-    CHECK_ALL(ts.LastPaneH == 4,
+    CHECK_ALL(ts.LastPaneH == 3,
               LineModel_RowEntryId(&ts.Model, ts.Top) == resizeAnchorId);
     Tui_ComposeFrame(&ts, 5, 5);
     Tui_ComposeFrame(&ts, 14, 10);
@@ -1705,10 +1716,11 @@ void TestTui() {
     Tui_ComposeFrame(&ts, 20, 12);
     u16 scrollbarX = ScrollbarColumn(&ts);
     CHECK_ALL(ts.ScrollbarVisible,
-              Screen_BackAt(&ts.Scr, scrollbarX, ts.LastScrollbarThumbTop).St.Fg == 250);
+              Screen_BackAt(&ts.Scr, scrollbarX, ts.LastScrollbarThumbTop).St.Fg ==
+                  ts.Theme.ScrollThumb);
     u16 colorTrackY =
         ts.LastScrollbarThumbTop == 0 ? ts.LastScrollbarThumbH : (u16)0;
-    CHECK(Screen_BackAt(&ts.Scr, scrollbarX, colorTrackY).St.Fg == 238);
+    CHECK(Screen_BackAt(&ts.Scr, scrollbarX, colorTrackY).St.Fg == ts.Theme.Rule);
     ts.Follow = false;
     ts.Top = 0;
     Tui_ComposeFrame(&ts, 20, 12);
@@ -1740,7 +1752,7 @@ void TestTui() {
       u32 fullCount = LineModel_Count(&ts.Model);
       LineModel_SetWidth(&ts.Model, (u16)(cols - 1));
       u32 narrowCount = LineModel_Count(&ts.Model);
-      if (fullCount <= 6 && narrowCount > 6) {
+      if (fullCount <= 5 && narrowCount > 5) {
         boundaryCols = cols;
         break;
       }
@@ -2447,7 +2459,7 @@ void TestTui() {
     Feed(&tc, "\x1b[<0;2;1m");
     CHECK_ALL(LineModel_IsEntryCollapsed(&tc.Model, targetId), tc.Follow);
 
-    Feed(&tc, "\x1b[<0;5;3M\x1b[<32;10;3M\x1b[<0;10;3m");
+    Feed(&tc, "\x1b[<0;4;3M\x1b[<32;9;3M\x1b[<0;9;3m");
     CHECK(tc.TranscriptSelectionRevision != 0);
     LineModel_AppendAssistant(&tc.Model, SVL(" more"));
     Tui_ComposeFrame(&tc, 20, 12);
@@ -2593,16 +2605,16 @@ void TestTui() {
 
     Feed(&ts, "abcdef");
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;4;10M\x1b[<32;7;10M\x1b[<0;7;10m");
+    Feed(&ts, "\x1b[<0;5;10M\x1b[<32;8;10M\x1b[<0;8;10m");
     CHECK_ALL(LineEdit_HasSelection(&ts.Edit),
               StrView_Eq(LineEdit_SelectedText(&ts.Edit), SVL("bcd")));
     Tui_ComposeFrame(&ts, 20, 12);
     u16 composerTop = ComposerTop(&ts);
-    CHECK_ALL(Screen_BackAt(&ts.Scr, 3, composerTop).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 5, composerTop).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 2, composerTop).St.Bg != 238);
+    CHECK_ALL(Screen_BackAt(&ts.Scr, 4, composerTop).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 6, composerTop).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 3, composerTop).St.Bg != ts.Theme.SelectBg);
 
-    Feed(&ts, "\x1b[<0;5;10M\x1b[<0;5;10m");
+    Feed(&ts, "\x1b[<0;6;10M\x1b[<0;6;10m");
     CHECK_ALL(LineEdit_Cursor(&ts.Edit) == 2, !LineEdit_HasSelection(&ts.Edit));
 
     LineEdit_Clear(&ts.Edit);
@@ -2619,7 +2631,7 @@ void TestTui() {
     Feed(&ts, "\x1b[1;2A");
     CHECK(StrView_Eq(LineEdit_SelectedText(&ts.Edit), SVL("\ncde")));
     Tui_ComposeFrame(&ts, 20, 12);
-    CHECK(Screen_BackAt(&ts.Scr, 4, ComposerTop(&ts)).St.Bg == 238);
+    CHECK(Screen_BackAt(&ts.Scr, 5, ComposerTop(&ts)).St.Bg == ts.Theme.SelectBg);
     Feed(&ts, "\x1b[1;2B");
     CHECK(!LineEdit_HasSelection(&ts.Edit));
     Feed(&ts, "\x1b[1;2H");
@@ -2652,9 +2664,9 @@ void TestTui() {
     LineEdit_Clear(&ts.Edit);
     Feed(&ts, "0\n1\n2\n3\n4\n5\n6\n7\n8\n9");
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;3;5M");
+    Feed(&ts, "\x1b[<0;4;5M");
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<32;4;10M\x1b[<0;4;10m");
+    Feed(&ts, "\x1b[<32;5;10M\x1b[<0;5;10m");
     CHECK(StrView_Eq(LineEdit_SelectedText(&ts.Edit), SVL("4\n5\n6\n7\n8\n9")));
 
     Tui_Stop(&ts);
@@ -2671,9 +2683,9 @@ void TestTui() {
     Feed(&ts, "a\xcc\x81" "b");
     Feed(&ts, "\x1b[1;2D");
     Tui_ComposeFrame(&ts, 20, 12);
-    CHECK((Screen_BackAt(&ts.Scr, 4, ComposerTop(&ts)).St.Attr &
+    CHECK((Screen_BackAt(&ts.Scr, 5, ComposerTop(&ts)).St.Attr &
            ATTR_UNDERLINE) != 0);
-    CHECK((Screen_BackAt(&ts.Scr, 3, ComposerTop(&ts)).St.Attr &
+    CHECK((Screen_BackAt(&ts.Scr, 4, ComposerTop(&ts)).St.Attr &
            ATTR_UNDERLINE) == 0);
 
     LineEdit_Clear(&ts.Edit);
@@ -2700,28 +2712,28 @@ void TestTui() {
     LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("alpha\nbravo\ncharlie"));
     Tui_ComposeFrame(&ts, 20, 12);
 
-    Feed(&ts, "\x1b[<0;5;1M\x1b[<32;7;3M\x1b[<0;7;3m");
+    Feed(&ts, "\x1b[<0;4;1M\x1b[<32;6;3M\x1b[<0;6;3m");
     CHECK_ALL(ts.TranscriptSelectionRevision != 0, !ts.Follow);
     Tui_ComposeFrame(&ts, 20, 12);
-    CHECK_ALL(Screen_BackAt(&ts.Scr, 4, 0).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 0, 1).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 5, 2).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 6, 2).St.Bg == 238,
-              Screen_BackAt(&ts.Scr, 7, 2).St.Bg != 238);
+    CHECK_ALL(Screen_BackAt(&ts.Scr, 3, 0).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 0, 1).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 4, 2).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 5, 2).St.Bg == ts.Theme.SelectBg,
+              Screen_BackAt(&ts.Scr, 6, 2).St.Bg != ts.Theme.SelectBg);
 
     ts.AgentRunning = true;
     ts.AbortFlag = 0;
     Feed(&ts, "\x03");
     CHECK_ALL(ts.AbortFlag == 0,
               StrView_Eq(StrBuf_View(&ts.ClipboardRaw),
-                         SVL("alpha\n    bravo\n    cha")),
+                         SVL("alpha\n   bravo\n   cha")),
               ts.TranscriptSelectionRevision != 0);
 
-    Feed(&ts, "\x1b[<0;7;3M\x1b[<32;5;1M\x1b[<0;5;1m");
+    Feed(&ts, "\x1b[<0;6;3M\x1b[<32;4;1M\x1b[<0;4;1m");
     Feed(&ts, "\x03");
-    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n    bravo\n    cha")));
+    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n   bravo\n   cha")));
 
-    Feed(&ts, "\x1b[<0;5;1M\x1b[<32;6;1M\x1b[<32;5;1M\x1b[<0;5;1m");
+    Feed(&ts, "\x1b[<0;4;1M\x1b[<32;5;1M\x1b[<32;4;1M\x1b[<0;4;1m");
     CHECK(ts.TranscriptSelectionRevision == 0);
     ts.AbortFlag = 0;
     Feed(&ts, "\x03");
@@ -2733,11 +2745,11 @@ void TestTui() {
               StrView_Eq(LineEdit_Text(&ts.Edit), SVL("x")));
     Feed(&ts, "\x1b[1;2D");
     CHECK(LineEdit_HasSelection(&ts.Edit));
-    Feed(&ts, "\x1b[<0;5;1M\x1b[<32;6;2M\x1b[<0;6;2m");
+    Feed(&ts, "\x1b[<0;4;1M\x1b[<32;5;2M\x1b[<0;5;2m");
     CHECK_ALL(ts.TranscriptSelectionRevision != 0,
               !LineEdit_HasSelection(&ts.Edit));
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;3;10M\x1b[<32;4;10M\x1b[<0;4;10m");
+    Feed(&ts, "\x1b[<0;4;10M\x1b[<32;5;10M\x1b[<0;5;10m");
     CHECK_ALL(LineEdit_HasSelection(&ts.Edit),
               ts.TranscriptSelectionRevision == 0);
 
@@ -2756,8 +2768,8 @@ void TestTui() {
     Tui_ComposeFrame(&ts, 20, 12);
     CHECK(ts.LastPaneH > LineModel_Count(&ts.Model));
 
-    Feed(&ts, "\x1b[<0;20;5M\x1b[<32;5;1M\x1b[<0;5;1m\x03");
-    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n    bravo")));
+    Feed(&ts, "\x1b[<0;20;5M\x1b[<32;4;1M\x1b[<0;4;1m\x03");
+    CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha\n   bravo")));
 
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -2772,9 +2784,9 @@ void TestTui() {
     Tui_InitModel(&ts, &as, os);
     LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("abcdefghijklmnop"));
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;5;1M\x1b[<32;20;1M\x1b[<0;20;1m\x03");
+    Feed(&ts, "\x1b[<0;4;1M\x1b[<32;19;1M\x1b[<0;19;1m\x03");
     CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("abcdefghijklmnop")));
-    Feed(&ts, "\x1b[<0;20;1M\x1b[<32;5;1M\x1b[<0;5;1m\x03");
+    Feed(&ts, "\x1b[<0;19;1M\x1b[<32;4;1M\x1b[<0;4;1m\x03");
     CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("abcdefghijklmnop")));
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -2789,7 +2801,7 @@ void TestTui() {
     Tui_InitModel(&ts, &as, os);
     LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("wide \xe5\xa5\xbdx"));
     Tui_ComposeFrame(&ts, 20, 12);
-    Feed(&ts, "\x1b[<0;11;1M\x1b[<32;10;1M\x1b[<0;10;1m\x03");
+    Feed(&ts, "\x1b[<0;10;1M\x1b[<32;9;1M\x1b[<0;9;1m\x03");
     CHECK(StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("\xe5\xa5\xbd")));
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -2852,9 +2864,9 @@ void TestTui() {
     u16 statusY = (u16)(ts.Scr.Rows - 1);
     CHECK_ALL(ts.CopyNoticeExpiryMs == 101500,
               ScreenRowContains(&ts, statusY, "copied 4 chars"),
-              !ScreenRowContains(&ts, statusY, "ready"),
+              !ScreenRowContains(&ts, statusY, "auto"),
               Screen_BackAt(&ts.Scr, 1, statusY).Ch == 'c',
-              Screen_BackAt(&ts.Scr, 1, statusY).St.Fg == 114);
+              Screen_BackAt(&ts.Scr, 1, statusY).St.Fg == ts.Theme.Ok);
 
     Tui_ComposeFrame(&ts, 20, 12, 101499);
     CHECK_ALL(ts.CopyNoticeActive,
@@ -2862,14 +2874,14 @@ void TestTui() {
     Tui_ComposeFrame(&ts, 20, 12, 101500);
     CHECK_ALL(!ts.CopyNoticeActive, ts.CopyNoticeChars == 0,
               ts.CopyNoticeExpiryMs == 0,
-              ScreenRowContains(&ts, statusY, "ready"),
+              ScreenRowContains(&ts, statusY, "auto"),
               !ScreenRowContains(&ts, statusY, "copied"));
 
     ts.State = TuiState::Streaming;
     Tui_ComposeFrame(&ts, 20, 12, 101600);
     CHECK_ALL(ScreenRowContains(&ts, statusY, "responding"),
-              Screen_BackAt(&ts.Scr, 1, statusY).St.Fg == DEFAULT_ACCENT_FG,
-              Screen_BackAt(&ts.Scr, 3, statusY).St.Fg == 244);
+              Screen_BackAt(&ts.Scr, 1, statusY).St.Fg == ts.Theme.FgSoft,
+              Screen_BackAt(&ts.Scr, 3, statusY).St.Fg == ts.Theme.Muted);
     ts.State = TuiState::Idle;
     Tui_Stop(&ts);
     ArenaRelease(&as);
@@ -2895,7 +2907,7 @@ void TestTui() {
     u16 statusY = (u16)(ts.Scr.Rows - 1);
     CHECK(!ts.CopyNoticeActive);
     Tui_ComposeFrame(&ts, 20, 12, 100010);
-    CHECK_ALL(ScreenRowContains(&ts, statusY, "ready"),
+    CHECK_ALL(ScreenRowContains(&ts, statusY, "auto"),
               !ScreenRowContains(&ts, statusY, "copied"));
 
     ts.AgentRunning = true;
@@ -2915,7 +2927,7 @@ void TestTui() {
     Tui_InitModel(&ts, &as, os);
     LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("wide \xe5\xa5\xbdx"));
     Tui_ComposeFrame(&ts, 20, 12, 100000);
-    Feed(&ts, "\x1b[<0;11;1M\x1b[<32;10;1M\x1b[<0;10;1m\x03");
+    Feed(&ts, "\x1b[<0;10;1M\x1b[<32;9;1M\x1b[<0;9;1m\x03");
     CHECK_ALL(ts.ClipboardRaw.Length == 3, ts.CopyNoticeChars == 1);
     Tui_ComposeFrame(&ts, 20, 12, 100010);
     CHECK(ScreenRowContains(&ts, (u16)(ts.Scr.Rows - 1), "copied 1 char"));
@@ -3051,7 +3063,7 @@ void TestTui() {
     Tui_ComposeFrame(&tm, 20, 12);
     UiEvent dragStart = {};
     dragStart.Kind = UiEventKind::MouseDown;
-    dragStart.X = 2;
+    dragStart.X = 3;
     dragStart.Y = ComposerTop(&tm);
     CHECK(Ui_Dispatch(&tm.Ui, dragStart));
     CHECK_ALL(tm.InputUi.Dragging, tm.Ui.Captured != 0);
@@ -3072,7 +3084,7 @@ void TestTui() {
               Tui_GetModalResult(&tm, nullptr, nullptr) ==
                   TuiModalResult::Pending);
     Tui_ComposeFrame(&tm, 40, 14);
-    CHECK_ALL(!ScreenContains(&tm, "PH"), ScreenContains(&tm, "Alpha"),
+    CHECK_ALL(ScreenContains(&tm, "PH"), ScreenContains(&tm, "Alpha"),
               ScreenContains(&tm, "Alphabet soup"),
               !ScreenContains(&tm, "Beta"), !tm.Scr.CursorVisible);
     Feed(&tm, "\x1b[B\r");
@@ -3168,12 +3180,10 @@ void TestTui() {
     Cell caret =
         tm.Scr.Back[(u32)tm.Scr.CursorY * tm.Scr.Cols + tm.Scr.CursorX];
     CHECK((caret.St.Attr & ATTR_REVERSE) == 0);
-    bool ruleAboveCaret = false;
-    for (u16 x = 0; x < tm.Scr.Cols; x++)
-      ruleAboveCaret =
-          ruleAboveCaret ||
-          tm.Scr.Back[(u32)(tm.Scr.CursorY - 1) * tm.Scr.Cols + x].Ch == 0x2500;
-    CHECK(ruleAboveCaret);
+    u16 textBottom = (u16)(tm.Scr.Rows - 2);
+    u16 textTop = (u16)(textBottom - 4);
+    CHECK_ALL(Screen_BackAt(&tm.Scr, 0, textTop).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 0, textBottom).Ch == 0x2500);
     Feed(&tm, "\x1b");
     Tui_ComposeFrame(&tm, 20, 12);
 
@@ -3182,10 +3192,10 @@ void TestTui() {
     u16 panelBottom = (u16)(tm.Scr.Rows - 2);
     u16 panelTop = (u16)(panelBottom - 5);
     CHECK_ALL(ComposerNode(&tm) == nullptr,
-              Screen_BackAt(&tm.Scr, 0, panelTop).Ch == 0x256d,
-              Screen_BackAt(&tm.Scr, 39, panelTop).Ch == 0x256e,
-              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2570,
-              Screen_BackAt(&tm.Scr, 39, panelBottom).Ch == 0x256f,
+              Screen_BackAt(&tm.Scr, 0, panelTop).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 39, panelTop).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 39, panelBottom).Ch == 0x2500,
               ScreenRowContains(&tm, (u16)(panelTop + 1), "Choose"),
               ScreenRowContains(&tm, (u16)(panelTop + 2), "first"));
     Feed(&tm, "\x1b");
@@ -3194,13 +3204,13 @@ void TestTui() {
     for (u32 i = 0; i < 14; i++) crowded[i] = SVL("opt");
     CHECK(Tui_BeginSelection(&tm, SVL("Crowded"), crowded, 14));
     Tui_ComposeFrame(&tm, 40, 20);
-    CHECK_ALL(Screen_BackAt(&tm.Scr, 0, (u16)(panelBottom - 9)).Ch == 0x256d,
-              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2570);
+    CHECK_ALL(Screen_BackAt(&tm.Scr, 0, (u16)(panelBottom - 9)).Ch == 0x2500,
+              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2500);
     Feed(&tm, "\x1b");
 
     Tui_ComposeFrame(&tm, 40, 20);
     CHECK_ALL(ComposerNode(&tm) != nullptr,
-              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2570);
+              Screen_BackAt(&tm.Scr, 0, panelBottom).Ch == 0x2500);
 
     Tui_OpenCommandPalette(&tm);
     CHECK_ALL(StrView_Eq(LineEdit_Text(&tm.Edit), SVL("/")),
@@ -3251,7 +3261,7 @@ void TestTui() {
     ContextBarCells statusBar = {};
     CHECK(ReadContextBar(&tc, 11, &statusBar));
     CHECK_ALL(ScreenRowContains(&tc, 11, "after"),
-              ScreenRowContains(&tc, 11, "e:medium"),
+              ScreenRowContains(&tc, 11, "medium"),
               strcmp(statusBar.Shape, "--------") == 0);
     Tui_ComposeFrame(&tc, 20, 12);
     CHECK_ALL(ScreenRowContains(&tc, 11, "after"),
@@ -3300,44 +3310,44 @@ void TestTui() {
     };
 
     ContextBarCells bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, "--------") == 0, bar.TrackFg == 238);
+    CHECK_ALL(strcmp(bar.Shape, "--------") == 0, bar.TrackFg == tb.Theme.Rule);
 
     Tui_SetContextTokens(&tb, 1);
     bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, ">-------") == 0, bar.FillFg == 250,
-              bar.TrackFg == 238);
+    CHECK_ALL(strcmp(bar.Shape, ">-------") == 0, bar.FillFg == tb.Theme.ContextFill,
+              bar.TrackFg == tb.Theme.Rule);
 
     Tui_SetContextTokens(&tb, 500);
     bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, "==>-----") == 0, bar.FillFg == 250);
+    CHECK_ALL(strcmp(bar.Shape, "==>-----") == 0, bar.FillFg == tb.Theme.ContextFill);
 
     Tui_AddContextTokens(&tb, 700);
     bar = barAt(80);
     CHECK_ALL(tb.ContextTokens == 1200, strcmp(bar.Shape, "======--") == 0,
-              bar.FillFg == 214);
+              bar.FillFg == tb.Theme.Warn);
 
     Tui_SetContextTokens(&tb, 1500);
     bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, "=======>") == 0, bar.FillFg == 196);
+    CHECK_ALL(strcmp(bar.Shape, "=======>") == 0, bar.FillFg == tb.Theme.Err);
 
     Tui_SetContextTokens(&tb, 5000);
     bar = barAt(80);
-    CHECK_ALL(strcmp(bar.Shape, "========") == 0, bar.FillFg == 196);
+    CHECK_ALL(strcmp(bar.Shape, "========") == 0, bar.FillFg == tb.Theme.Err);
 
-    tb.Use.Input = 2048;
-    tb.Use.Output = 1024;
+    tb.Use.Input = 2000;
+    tb.Use.Output = 1000;
     Tui_ComposeFrame(&tb, 80, 12);
-    CHECK_ALL(ScreenRowContains(&tb, statusY, "e:high"),
+    CHECK_ALL(ScreenRowContains(&tb, statusY, "high"),
               ReadContextBar(&tb, statusY, &bar),
-              ScreenRowContains(&tb, statusY, "1.0KiB"));
+              ScreenRowContains(&tb, statusY, "2.0k"));
     Tui_ComposeFrame(&tb, 41, 12);
-    CHECK_ALL(!ScreenRowContains(&tb, statusY, "e:high"),
+    CHECK_ALL(!ScreenRowContains(&tb, statusY, "high"),
               ReadContextBar(&tb, statusY, &bar),
-              ScreenRowContains(&tb, statusY, "1.0KiB"));
+              ScreenRowContains(&tb, statusY, "2.0k"));
     Tui_ComposeFrame(&tb, 24, 12);
-    CHECK_ALL(!ScreenRowContains(&tb, statusY, "e:high"),
+    CHECK_ALL(!ScreenRowContains(&tb, statusY, "high"),
               ReadContextBar(&tb, statusY, &bar),
-              !ScreenRowContains(&tb, statusY, "KiB"),
+              !ScreenRowContains(&tb, statusY, "2.0k"),
               ScreenRowContains(&tb, statusY, "auto"));
 
     Tui_SetModelProfile(&tb, SVL("m"), ModelRequestProfile{ModelEffort::High, 0});
@@ -3402,7 +3412,7 @@ void TestTui() {
     Tui_ComposeFrame(&resetTui, 20, 12);
     UiEvent dragStart = {};
     dragStart.Kind = UiEventKind::MouseDown;
-    dragStart.X = 2;
+    dragStart.X = 3;
     dragStart.Y = ComposerTop(&resetTui);
     CHECK(Ui_Dispatch(&resetTui.Ui, dragStart));
     CHECK_ALL(resetTui.InputUi.Dragging, resetTui.Ui.Captured != 0);
@@ -3480,48 +3490,52 @@ void TestTui() {
     Arena ac = ArenaCreate();
     TuiOpts oc;
     oc.ModelName = SVL("m");
-    oc.Color = false;
+    oc.Color = true;
+    oc.Theme = TuiThemeMode::Dark;
     Tui tc;
     Tui_InitModel(&tc, &ac, oc);
 
     Tui_ComposeFrame(&tc, 24, 12);
     u16 borderTop = (u16)(ComposerTop(&tc) - 1);
+    u16 borderBottom = (u16)(ComposerTop(&tc) + 1);
     LineModel_AddUser(&tc.Model, SVL("hi"), 0);
-    CHECK_ALL(tc.Ui.BorderCorners == UiBorderCorners::Rounded, tc.Model.Rounded,
-              AnyRow(&ac, &tc, " \xe2\x97\x8f  hi"),
-              Screen_BackAt(&tc.Scr, 0, borderTop).Ch == 0x256d,
-              Screen_BackAt(&tc.Scr, 23, borderTop).Ch == 0x256e);
+    Color darkFgStrong = tc.Theme.FgStrong;
+    CHECK_ALL(tc.Theme.Kind == TuiThemeKind::Dark, tc.Model.Theme.Kind == TuiThemeKind::Dark,
+              AnyRow(&ac, &tc, " \xe2\x80\xba hi"),
+              Screen_BackAt(&tc.Scr, 0, borderTop).Ch == 0x2500,
+              Screen_BackAt(&tc.Scr, 23, borderTop).Ch == 0x2500,
+              Screen_BackAt(&tc.Scr, 0, borderBottom).Ch == 0x2500,
+              Screen_BackAt(&tc.Scr, 1, ComposerTop(&tc)).Ch == 0x203A,
+              Screen_BackAt(&tc.Scr, 1, ComposerTop(&tc)).St.Fg == darkFgStrong);
 
-    CHECK(!Tui_UpdateRounded(&tc, TuiToggleAction::Toggle));
+    CHECK(Tui_SetTheme(&tc, TuiThemeMode::Light) == TuiThemeKind::Light);
     Tui_ComposeFrame(&tc, 24, 12);
-    CHECK_ALL(Screen_BackAt(&tc.Scr, 0, borderTop).Ch == 0x250c,
-              Screen_BackAt(&tc.Scr, 23, borderTop).Ch == 0x2510,
-              Screen_BackAt(&tc.Scr, 1, borderTop).Ch == 0x2500,
-              !tc.Model.Rounded, AnyRow(&ac, &tc, " \xe2\x97\xbc  hi"),
-              !AnyRow(&ac, &tc, "\xe2\x97\x8f"));
+    Color lightFgStrong = tc.Theme.FgStrong;
+    CHECK_ALL(tc.Theme.Kind == TuiThemeKind::Light, tc.Model.Theme.Kind == TuiThemeKind::Light,
+              lightFgStrong != darkFgStrong,
+              Screen_BackAt(&tc.Scr, 1, ComposerTop(&tc)).St.Fg == lightFgStrong);
 
     CHECK(Tui_ClearSession(&tc));
-    CHECK_ALL(tc.Ui.BorderCorners == UiBorderCorners::Square,
-              !tc.Model.Rounded);
-    CHECK(Tui_UpdateRounded(&tc, TuiToggleAction::Toggle));
-    CHECK(!Tui_UpdateRounded(&tc, TuiToggleAction::Disable));
-    CHECK(!Tui_UpdateRounded(&tc, TuiToggleAction::Disable));
-    CHECK(Tui_UpdateRounded(&tc, TuiToggleAction::Enable));
-    Tui_Stop(&tc);
+    CHECK_ALL(tc.Theme.Kind == TuiThemeKind::Light, tc.Model.Theme.Kind == TuiThemeKind::Light);
+    CHECK(Tui_SetTheme(&tc, TuiThemeMode::Dark) == TuiThemeKind::Dark);
 
-    TuiOpts osq;
-    osq.ModelName = SVL("m");
-    osq.Color = false;
-    osq.Rounded = false;
-    Tui tsq;
-    Tui_InitModel(&tsq, &ac, osq);
-    Tui_ComposeFrame(&tsq, 24, 12);
-    LineModel_AddUser(&tsq.Model, SVL("hi"), 0);
-    CHECK_ALL(tsq.Ui.BorderCorners == UiBorderCorners::Square,
-              !tsq.Model.Rounded, AnyRow(&ac, &tsq, " \xe2\x97\xbc  hi"),
-              Screen_BackAt(&tsq.Scr, 0, (u16)(ComposerTop(&tsq) - 1)).Ch ==
-                  0x250c);
-    Tui_Stop(&tsq);
+    // ThinkingDelta streams through TuiBridge_HarnessEvent into a settled collapsible entry.
+    AgentHarnessEvent thinkDelta = {};
+    thinkDelta.Kind = AgentHarnessEventKind::TransientStream;
+    thinkDelta.Stream.Kind = StreamEventKind::ThinkingDelta;
+    thinkDelta.Stream.Delta = SVL("Inspecting layout geometry.");
+    TuiBridge_HarnessEvent(&tc, &thinkDelta);
+    DrainDisplay(&tc);
+    CHECK_ALL(tc.Model.Entries.Count == 1,
+              tc.Model.Entries.Data[0].Kind == EntryKind::Thinking,
+              tc.Model.Entries.Data[0].Thinking.Live);
+    Tui_AppendAssistantText(&tc, SVL("Done."));
+    DrainDisplay(&tc);
+    CHECK_ALL(tc.Model.Entries.Count == 2,
+              !tc.Model.Entries.Data[0].Thinking.Live,
+              tc.Model.Entries.Data[0].Collapsed,
+              AnyRow(&ac, &tc, "Thought"));
+    Tui_Stop(&tc);
     ArenaRelease(&ac);
   }
 

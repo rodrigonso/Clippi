@@ -72,6 +72,12 @@ void UiCanvas_Fill(UiCanvas* canvas, UiRect rect, Style style) {
               (u16)(clipped.Y + clipped.Height - 1), style);
 }
 
+void UiCanvas_DrawHLine(UiCanvas* canvas, i32 x, i32 y, u16 width, Style style,
+                        u32 cp) {
+  if (!canvas || !width) return;
+  for (u16 i = 0; i < width; i++) UiCanvas_PutChar(canvas, x + i, y, cp, style);
+}
+
 void UiCanvas_DrawBorder(UiCanvas* canvas, UiRect rect, Style style) {
   if (!canvas || rect.Width < 2 || rect.Height < 2) return;
   bool square =

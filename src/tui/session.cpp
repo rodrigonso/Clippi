@@ -64,7 +64,13 @@ static void HydrateMessages(Tui* t, const Message* messages, u32 count) {
       if (message->Timestamp > run->LastMs) run->LastMs = message->Timestamp;
       run->Responses++;
       run->Stats.InputTokens += message->Use.Input;
+      run->Stats.CacheReadTokens += message->Use.CacheRead;
       run->Stats.OutputTokens += message->Use.Output;
+      for (u32 c = 0; c < message->Content.Count; c++) {
+        const Content* content = &message->Content.Data[c];
+        if (content->Kind == ContentKind::Thinking && content->Text.Length)
+          LineModel_AddThinking(&t->Model, content->Text);
+      }
       bool hasText = false;
       for (u32 c = 0; c < message->Content.Count; c++)
         if (message->Content.Data[c].Kind == ContentKind::Text &&
@@ -123,7 +129,6 @@ void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
                                     bool allowSwap) {
   u16 width = t->Model.Width;
   u32 cap = t->Model.Cap;
-  bool rounded = t->Model.Rounded;
   bool swap = allowSwap && SessionArenaSwapSafeLocked(t);
 
   Arena next = {};
@@ -147,7 +152,7 @@ void RebuildTranscriptLocked(Tui* t, const Message* messages, u32 count,
     ArenaRelease(&old);
     ClearSessionScopedStringsLocked(t);
   }
-  LineModel_Init(&t->Model, &t->SessionMem, width, cap, t->Color, rounded, t->Accent);
+  LineModel_Init(&t->Model, &t->SessionMem, width, cap, t->Theme.Color, t->Theme.Kind);
   if (swap) {
     t->InputUi.Edit = &t->Edit;
     memset(t->Queue, 0, sizeof(t->Queue));

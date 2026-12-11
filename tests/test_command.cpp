@@ -14,7 +14,7 @@ struct FakeCommandContext {
   int PermissionsCalls;
   int ReloadCalls;
   int DebugCalls;
-  int RoundedCalls;
+  int ThemeCalls;
   int SkillCalls;
   int TemplateCalls;
   int Notices;
@@ -135,13 +135,13 @@ AppCommandHandlerResult Debug(void* user, const AppCommandUx* ux,
   return {AppCommandHandlerStatus::Success, SVL("overlay toggled")};
 }
 
-AppCommandHandlerResult Rounded(void* user, const AppCommandUx* ux,
-                                StrView arguments) {
+AppCommandHandlerResult Theme(void* user, const AppCommandUx* ux,
+                              StrView arguments) {
   (void)ux;
   FakeCommandContext* ctx = (FakeCommandContext*)user;
-  ctx->RoundedCalls++;
+  ctx->ThemeCalls++;
   ctx->LastArguments = arguments;
-  return {AppCommandHandlerStatus::Success, SVL("rounded corners and bullets off")};
+  return {AppCommandHandlerStatus::Success, SVL("theme: light")};
 }
 
 AppCommandHandlerResult Skill(void* user, const AppCommandUx* ux, StrView name,
@@ -184,8 +184,8 @@ void TestParse() {
             AppCommandSpec_At(15)->Kind == AppCommandKind::Debug,
             AppCommandSpec_At(15)->Arguments ==
                 AppCommandArgumentPolicy::Optional,
-            AppCommandSpec_At(16)->Kind == AppCommandKind::Rounded,
-            StrView_EqCStr(AppCommandSpec_At(16)->Name, "rounded"),
+            AppCommandSpec_At(16)->Kind == AppCommandKind::Theme,
+            StrView_EqCStr(AppCommandSpec_At(16)->Name, "theme"),
             AppCommandSpec_At(16)->Arguments ==
                 AppCommandArgumentPolicy::Optional,
             AppCommandSpec_At(17)->Kind == AppCommandKind::Skill,
@@ -202,8 +202,8 @@ void TestParse() {
             StrView_EqCStr(
                 AppCommand_Usage(AppCommandKind::Permissions),
                 "Usage: /permissions [ask|auto|yolo|reset|model [<model id>|default]]"),
-            StrView_EqCStr(AppCommand_Usage(AppCommandKind::Rounded),
-                           "Usage: /rounded [on|off]"),
+            StrView_EqCStr(AppCommand_Usage(AppCommandKind::Theme),
+                           "Usage: /theme [auto|dark|light]"),
             StrView_EqCStr(AppCommand_Usage(AppCommandKind::Skill),
                            "Usage: /skill:<name> [instructions]"),
             StrView_EqCStr(AppCommand_Usage(AppCommandKind::Memory),
@@ -261,9 +261,10 @@ void TestParse() {
       {SVL("/permissions model default"), AppCommandKind::Permissions},
       {SVL("/reload"), AppCommandKind::Reload},
       {SVL("/debug"), AppCommandKind::Debug},
-      {SVL("/rounded"), AppCommandKind::Rounded},
-      {SVL("/rounded on"), AppCommandKind::Rounded},
-      {SVL("/rounded off"), AppCommandKind::Rounded},
+      {SVL("/theme"), AppCommandKind::Theme},
+      {SVL("/theme dark"), AppCommandKind::Theme},
+      {SVL("/theme light"), AppCommandKind::Theme},
+      {SVL("/theme auto"), AppCommandKind::Theme},
       {SVL("/exit"), AppCommandKind::Exit},     {SVL("/quit"), AppCommandKind::Exit},
       {SVL("/skill"), AppCommandKind::Skill},
       {SVL("/skill:"), AppCommandKind::Skill},
@@ -316,7 +317,7 @@ void TestDispatch() {
   handlers.Permissions = Permissions;
   handlers.Reload = Reload;
   handlers.Debug = Debug;
-  handlers.Rounded = Rounded;
+  handlers.Theme = Theme;
   handlers.Skill = Skill;
 
   AppCommandDispatchResult plain = AppCommand_Dispatch(SVL("ordinary prompt"), &handlers, &ux);
@@ -378,11 +379,11 @@ void TestDispatch() {
   CHECK_ALL(ctx.DebugCalls == 1, StrView_EqCStr(ctx.LastArguments, "on"),
             StrView_EqCStr(ctx.LastNotice, "overlay toggled"));
 
-  AppCommand_Dispatch(SVL("/rounded off"), &handlers, &ux);
-  CHECK_ALL(ctx.RoundedCalls == 1, StrView_EqCStr(ctx.LastArguments, "off"),
-            StrView_EqCStr(ctx.LastNotice, "rounded corners and bullets off"));
-  AppCommand_Dispatch(SVL("/rounded"), &handlers, &ux);
-  CHECK_ALL(ctx.RoundedCalls == 2, ctx.LastArguments.Length == 0);
+  AppCommand_Dispatch(SVL("/theme light"), &handlers, &ux);
+  CHECK_ALL(ctx.ThemeCalls == 1, StrView_EqCStr(ctx.LastArguments, "light"),
+            StrView_EqCStr(ctx.LastNotice, "theme: light"));
+  AppCommand_Dispatch(SVL("/theme"), &handlers, &ux);
+  CHECK_ALL(ctx.ThemeCalls == 2, ctx.LastArguments.Length == 0);
 
   int calls = ctx.AuthCalls + ctx.ModelCalls;
   AppCommandDispatchResult args = AppCommand_Dispatch(SVL("/auth anthropic"), &handlers, &ux);

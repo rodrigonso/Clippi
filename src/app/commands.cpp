@@ -666,7 +666,7 @@ static AppCommandHandlerResult HandleReloadCommand(
   AgentPermissionMode permissionMode = AgentPermissionMode::Auto;
   Array<ProviderModelChoice> permissionReviewerModels = rt->PermissionReviewerModels;
   bool yoloAcknowledged = false;
-  bool rounded = rt->Rounded;
+  TuiThemeMode theme = rt->Theme;
   bool memory = rt->MemoryEnabled;
   StrView dreamModel = rt->DreamModel;
   bool hasCacheIdleMinutes = rt->HasCacheIdleMinutes;
@@ -681,7 +681,7 @@ static AppCommandHandlerResult HandleReloadCommand(
     permissionMode = settings.PermissionMode;
     permissionReviewerModels = settings.PermissionReviewerModels;
     yoloAcknowledged = settings.YoloAcknowledged;
-    rounded = settings.Rounded;
+    theme = settings.Theme;
     memory = settings.Memory;
     dreamModel = settings.DreamModel;
     hasCacheIdleMinutes = settings.HasCacheIdleMinutes;
@@ -757,7 +757,7 @@ static AppCommandHandlerResult HandleReloadCommand(
   rt->DefaultTrust = defaultTrust;
   rt->ProjectTrusted = trust.Trusted;
   rt->HasProjectResources = hasProjectResources;
-  rt->Rounded = rounded;
+  rt->Theme = theme;
   rt->MemoryEnabled = memory;
   rt->DreamModel = dreamModel.Length ? StrView_Dup(rt->Mem, dreamModel) : StrView{};
   rt->HasCacheIdleMinutes = hasCacheIdleMinutes;
@@ -767,8 +767,7 @@ static AppCommandHandlerResult HandleReloadCommand(
     Tui_SetPermissionMode(rt->TuiView,
                           TuiBridge_ToTuiPermissionMode(permissionMode),
                           yoloAcknowledged);
-    Tui_UpdateRounded(rt->TuiView, rounded ? TuiToggleAction::Enable
-                                           : TuiToggleAction::Disable);
+    Tui_SetTheme(rt->TuiView, theme);
     u32 catalogCount = 0;
     TuiCommandSpec* catalog =
         RuntimeCommandCatalog(rt, &scratch, &catalogCount);
@@ -814,19 +813,31 @@ static AppCommandHandlerResult HandleDebugCommand(
              : SVL("performance overlay off")};
 }
 
-static AppCommandHandlerResult HandleRoundedCommand(
+static AppCommandHandlerResult HandleThemeCommand(
     void* user, const AppCommandUx*, StrView arguments) {
   InteractiveRuntime* rt = (InteractiveRuntime*)user;
-  TuiToggleAction action;
-  if (!ParseToggleAction(arguments, &action)) {
+  StrView trimmed = StrView_Trim(arguments);
+  TuiThemeMode mode = rt->Theme;
+  if (!trimmed.Length) {
+    TuiThemeKind current = rt->TuiView ? rt->TuiView->Theme.Kind
+                                       : TuiTheme_Resolve(rt->Theme);
+    mode = current == TuiThemeKind::Dark ? TuiThemeMode::Light
+                                         : TuiThemeMode::Dark;
+  } else if (!TuiThemeMode_Parse(trimmed, &mode)) {
     return AppCommandHandlerResult{
         AppCommandHandlerStatus::Failed,
-        AppCommand_Usage(AppCommandKind::Rounded)};
+        AppCommand_Usage(AppCommandKind::Theme)};
   }
 
-  rt->Rounded = Tui_UpdateRounded(rt->TuiView, action);
-  StrView applied = rt->Rounded ? SVL("rounded corners and bullets on")
-                                : SVL("rounded corners and bullets off");
+  TuiThemeKind resolved = Tui_SetTheme(rt->TuiView, mode);
+  rt->Theme = mode;
+  StrView applied = {};
+  if (mode == TuiThemeMode::Auto)
+    applied = resolved == TuiThemeKind::Light ? SVL("theme: auto (light)")
+                                              : SVL("theme: auto (dark)");
+  else
+    applied = mode == TuiThemeMode::Light ? SVL("theme: light")
+                                          : SVL("theme: dark");
   if (!RuntimePersistSettings(rt)) {
     StrBuf message =
         StrBuf_Make(&rt->CommandMem, applied.Length + rt->SettingsPath.Length + 64);
@@ -996,7 +1007,7 @@ AppCommandHandlers RuntimeCommandHandlers(InteractiveRuntime* rt) {
   handlers.Memory = HandleMemoryCommand;
   handlers.Dream = HandleDreamCommand;
   if (rt->TuiView) handlers.Debug = HandleDebugCommand;
-  if (rt->TuiView) handlers.Rounded = HandleRoundedCommand;
+  if (rt->TuiView) handlers.Theme = HandleThemeCommand;
   bool selectorsAvailable = rt->TuiView || Term_IsInteractive();
   if (selectorsAvailable) handlers.Trust = HandleTrustCommand;
   if (selectorsAvailable) {

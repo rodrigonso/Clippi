@@ -276,7 +276,7 @@ void TestRuntimePersistSettings() {
 
   InteractiveRuntime rt = {};
   InteractiveRuntime_Init(&rt, &arena);
-  CHECK(rt.Rounded);
+  CHECK(rt.Theme == TuiThemeMode::Auto);
 
   Catalog catalog = MakeTestCatalog(&arena);
   rt.ModelCatalog = &catalog;
@@ -289,35 +289,35 @@ void TestRuntimePersistSettings() {
   rt.PermissionMode = AgentPermissionMode::Yolo;
   rt.PermissionReviewerModels = ProviderModelChoice_Set(&arena, nullptr, rt.ProviderInfo->Id, SVL("openai/gpt-5-nano"));
   rt.YoloAcknowledged = true;
-  rt.Rounded = false;
+  rt.Theme = TuiThemeMode::Light;
   CHECK(RuntimePersistSettings(&rt));
 
   AppSettings loaded = {};
   CHECK(AppSettings_Load(&arena, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
-  CHECK_ALL(!loaded.Rounded, loaded.PermissionMode == AgentPermissionMode::Yolo,
+  CHECK_ALL(loaded.Theme == TuiThemeMode::Light, loaded.PermissionMode == AgentPermissionMode::Yolo,
             StrView_EqCStr(ProviderModelChoice_Find(&loaded.PermissionReviewerModels, rt.ProviderInfo->Id), "openai/gpt-5-nano"),
             loaded.YoloAcknowledged);
 
   rt.PermissionMode = AgentPermissionMode::Ask;
   rt.PersistedPermissionMode = AgentPermissionMode::Yolo;
   rt.PermissionModeOverridden = true;
-  rt.Rounded = true;
+  rt.Theme = TuiThemeMode::Dark;
   CHECK(RuntimePersistSettings(&rt));
   CHECK(AppSettings_Load(&arena, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
   CHECK_ALL(loaded.PermissionMode == AgentPermissionMode::Yolo,
-            loaded.Rounded);
+            loaded.Theme == TuiThemeMode::Dark);
 
   rt.PermissionMode = AgentPermissionMode::Yolo;
   rt.PersistedPermissionMode = AgentPermissionMode::Ask;
   rt.PermissionModeOverridden = true;
-  rt.Rounded = false;
+  rt.Theme = TuiThemeMode::Auto;
   CHECK(RuntimePersistSettings(&rt));
   CHECK(AppSettings_Load(&arena, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
   CHECK_ALL(loaded.PermissionMode == AgentPermissionMode::Ask,
-            !loaded.Rounded);
+            loaded.Theme == TuiThemeMode::Auto);
 
   InteractiveRuntime_Release(&rt);
   remove(path);
@@ -540,13 +540,13 @@ void TestRuntimePermissionCommandEdges() {
             rt.PermissionMode == AgentPermissionMode::Ask,
             rt.PersistedPermissionMode == AgentPermissionMode::Ask,
             !rt.PermissionModeOverridden);
-  rt.Rounded = false;
+  rt.Theme = TuiThemeMode::Light;
   CHECK(RuntimePersistSettings(&rt));
   AppSettings loaded = {};
   CHECK(AppSettings_Load(&arena, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
   CHECK_ALL(loaded.PermissionMode == AgentPermissionMode::Ask,
-            !loaded.Rounded);
+            loaded.Theme == TuiThemeMode::Light);
 
   RuntimeDispatchCommand(&rt, SVL("/permissions auto"), &handlers, &ux);
   CHECK_ALL(AgentHarness_GetPermissionMode(&harness) ==

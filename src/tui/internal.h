@@ -11,15 +11,10 @@ constexpr u64 kDoubleEscapeMs = 500;
 constexpr u64 kSpinnerFrameMs = 60;
 constexpr u64 kCopyNoticeMs = 1500;
 
-const u8 SELECTION_BG = 238;
-const u8 COPY_NOTICE_FG = 114;
-const u8 CONTEXT_FILL_FG = 250;
-const u8 CONTEXT_WARN_FG = 214;
-const u8 CONTEXT_FULL_FG = 196;
-const u8 CONTEXT_TRACK_FG = 238;
 constexpr u32 kContextBarCells = 8;
 
-Style TuiSt(const Tui* t, u8 fg, u8 attr);
+Style TuiFg(const Tui* t, Color fg, u8 attr = ATTR_NONE);
+Style TuiSt(const Tui* t, Color fg, Color bg, u8 attr = ATTR_NONE);
 void Wake(Tui* t);
 void WakeInput(Tui* t);
 
@@ -37,14 +32,17 @@ struct TuiStatusBar {
   u32 Start;
   u32 FillEnd;
   u32 End;
-  u8 FillFg;
+  Color FillFg;
   u32 SpinnerEnd;
+  u32 PermStart;
+  u32 PermEnd;
+  Style PermStyle;
+  Style LeftBaseStyle;
 };
 
 void FormatStatus(Tui* t, char* left, u32 leftCap, u32* ll, char* right,
                   u32 rightCap, u32* rl, u16 cols, TuiStatusBar* bar);
 void BuildStatusComponents(Tui* t, u16 statusY, u16 cols);
-void BuildCwdComponent(Tui* t, u16 cwdY, u16 cols);
 UiLayoutStyle Positioned(u16 x, u16 y, u16 width, u16 height);
 
 void BuildDebugOverlayComponent(Tui* t, u16 cols, u16 rows, u64 nowMs);

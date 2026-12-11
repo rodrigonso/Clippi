@@ -19,7 +19,7 @@ enum class AppCommandKind : u8 {
   Memory,
   Dream,
   Debug,
-  Rounded,
+  Theme,
   Skill,
   Exit,
   Unknown,
@@ -103,7 +103,7 @@ struct AppCommandHandlers {
   AppCommandArgHandlerFn Memory;
   AppCommandArgHandlerFn Dream;
   AppCommandArgHandlerFn Debug;
-  AppCommandArgHandlerFn Rounded;
+  AppCommandArgHandlerFn Theme;
   AppCommandSkillHandlerFn Skill;
   AppCommandTemplateHandlerFn PromptTemplate;
 };

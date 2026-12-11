@@ -464,11 +464,18 @@ void ResetRunStats(Tui* t, u64 startMs) {
 
 void ApplyDisplayEvent(Tui* t, const TuiDisplayEvent& ev) {
   switch (ev.Kind) {
+    case TuiDisplayEventKind::ThinkingText:
+      if (!t->Model.HasAssistant) {
+        if (!t->ThinkingSinceMs) t->ThinkingSinceMs = MonotonicMillis();
+        LineModel_AppendThinking(&t->Model, DisplayPayload(ev));
+      }
+      break;
     case TuiDisplayEventKind::MessageEnd:
       if (t->Model.HasAssistant) LineModel_EndAssistant(&t->Model);
       t->Use = ev.Use;
       t->RunResponses++;
       t->RunStats.InputTokens += ev.Use.Input;
+      t->RunStats.CacheReadTokens += ev.Use.CacheRead;
       t->RunStats.OutputTokens += ev.Use.Output;
       if (ev.Stop == StopReason::Error)
         LineModel_AddNotice(&t->Model, EntryKind::Error, DisplayPayload(ev));
@@ -601,31 +608,37 @@ void PaintCommandPaletteNode(UiContext*, const UiNode* node,
   CommandPaletteComponentData* data =
       (CommandPaletteComponentData*)node->User;
   Tui* t = data->Controller;
-  if (data->Height < 4 || data->TopBorderY < data->Height) return;
+  if (data->Height < 3 || data->TopBorderY < data->Height) return;
   u16 y0 = (u16)(data->TopBorderY - data->Height);
-  u16 y1 = (u16)(data->TopBorderY - 1);
-  u16 panelW = data->Cols > 76 ? 72 : (u16)(data->Cols - 2);
-  u16 x0 = 1;
-  u16 x1 = (u16)(x0 + panelW - 1);
-  Style panel = TuiSt(t, 252, ATTR_NONE);
-  UiRect panelRect{x0, y0, (u16)(x1 - x0 + 1),
-                   (u16)(y1 - y0 + 1)};
-  UiCanvas_Fill(canvas, panelRect, panel);
-  UiCanvas_DrawBorder(canvas, panelRect, panel);
+  u16 xEnd = data->Cols;
 
-  Style title = panel;
-  title.Attr |= ATTR_BOLD;
-  UiCanvas_PutTextClipped(canvas, (u16)(x0 + 2), (u16)(y0 + 1),
-                          SVL("Commands"), title, x1);
+  Style base = TuiFg(t, t->Theme.Fg);
+  Style rule = TuiFg(t, t->Theme.Rule);
+  Style strong = TuiFg(t, t->Theme.FgStrong, ATTR_BOLD);
+  Style muted = TuiFg(t, t->Theme.Muted);
+  Style faint = TuiFg(t, t->Theme.Faint);
 
-  u32 visible = data->Height - 3;
+  UiCanvas_Fill(canvas, UiRect{0, y0, data->Cols, data->Height}, base);
+  UiCanvas_DrawHLine(canvas, 0, y0, data->Cols, rule);
+
+  StrView hint = SVL("\xe2\x86\x91\xe2\x86\x93 move \xc2\xb7 tab complete \xc2\xb7 \xe2\x86\xb5 run \xc2\xb7 esc");
+  u32 hintW = TextWidth(hint);
+  u16 headerMaxX = (u16)(xEnd > 1 ? xEnd - 1 : xEnd);
+  if (data->Cols > hintW + 14) {
+    u16 hintX = (u16)(xEnd - hintW - 1);
+    UiCanvas_PutTextClipped(canvas, hintX, (u16)(y0 + 1), hint, faint, xEnd);
+    headerMaxX = (u16)(hintX > 2 ? hintX - 2 : hintX);
+  }
+  UiCanvas_PutTextClipped(canvas, 1, (u16)(y0 + 1), SVL("Commands"), strong,
+                          headerMaxX);
+
+  u32 visible = data->Height - 2;
   if (data->MatchCount == 0) {
     t->CommandPaletteSelected = 0;
     t->CommandPaletteFirst = 0;
-    Style empty = panel;
-    empty.Attr |= ATTR_DIM;
-    UiCanvas_PutTextClipped(canvas, (u16)(x0 + 2), (u16)(y0 + 2),
-                            SVL("No matching commands"), empty, x1);
+    UiCanvas_PutTextClipped(canvas, 3, (u16)(y0 + 2),
+                            SVL("No matching commands"), muted,
+                            (u16)(xEnd > 1 ? xEnd - 1 : xEnd));
     return;
   }
 
@@ -646,26 +659,29 @@ void PaintCommandPaletteNode(UiContext*, const UiNode* node,
     if (!command) break;
     u16 y = (u16)(y0 + 2 + row);
     bool selected = matchIndex == t->CommandPaletteSelected;
-    Style option = panel;
-    if (selected) {
-      option.Attr |= ATTR_REVERSE;
-      UiCanvas_Fill(canvas,
-                    UiRect{(u16)(x0 + 1), y, (u16)(x1 - x0 - 1), 1},
-                    option);
-    }
+    u8 selAttr = selected && !t->Theme.Color ? ATTR_REVERSE : ATTR_NONE;
+    Style bgFill = selected
+                       ? TuiSt(t, t->Theme.FgStrong, t->Theme.SelectBg, selAttr)
+                       : base;
+    Style markSt = selected
+                       ? TuiSt(t, t->Theme.Accent, t->Theme.SelectBg, (u8)(ATTR_BOLD | selAttr))
+                       : muted;
+    Style nameSt = selected
+                       ? TuiSt(t, t->Theme.FgStrong, t->Theme.SelectBg, (u8)(ATTR_BOLD | selAttr))
+                       : TuiFg(t, t->Theme.FgStrong);
+    Style descSt = selected
+                       ? TuiSt(t, t->Theme.FgSoft, t->Theme.SelectBg, selAttr)
+                       : muted;
+    if (selected) UiCanvas_Fill(canvas, UiRect{0, y, data->Cols, 1}, bgFill);
+    u16 limitX = (u16)(xEnd > 1 ? xEnd - 1 : xEnd);
     u16 x = UiCanvas_PutTextClipped(
-        canvas, (u16)(x0 + 2), y,
-        selected ? SVL("\xe2\x80\xba ") : SVL("  "), option, x1);
-    Style name = option;
-    name.Attr |= ATTR_BOLD;
-    x = UiCanvas_PutTextClipped(canvas, x, y, SVL("/"), name, x1);
-    x = UiCanvas_PutTextClipped(canvas, x, y, command->Name, name, x1);
-    u16 descriptionX = (u16)(x0 + 18);
+        canvas, 1, y, selected ? SVL("\xe2\x80\xba ") : SVL("  "), markSt, limitX);
+    x = UiCanvas_PutTextClipped(canvas, x, y, SVL("/"), nameSt, limitX);
+    x = UiCanvas_PutTextClipped(canvas, x, y, command->Name, nameSt, limitX);
+    u16 descriptionX = 18;
     if (descriptionX < x + 2) descriptionX = (u16)(x + 2);
-    Style description = option;
-    description.Attr |= ATTR_DIM;
-    UiCanvas_PutTextClipped(canvas, descriptionX, y,
-                            command->Description, description, x1);
+    UiCanvas_PutTextClipped(canvas, descriptionX, y, command->Description,
+                            descSt, limitX);
   }
 }
 
@@ -790,12 +806,27 @@ u8 MascotFrameAt(u32 phaseMs, u32* untilChangeMs) {
 }
 
 void PaintEmptyState(const Tui* t, UiCanvas* canvas, u16 top, u16 rows, u16 cols, u8 frame) {
-  StrView title = SVL("Clippi");
-  StrView hint = SVL("Ask anything, or type / for commands");
-  u16 height = (u16)(kMascotRows + 3);
-  if (rows < height || cols < hint.Length + 2) return;
+  StrView name = SVL("Clippi");
+  StrView hints = SVL("/model \xc2\xb7 /effort \xc2\xb7 /sessions \xc2\xb7 /dream \xc2\xb7 shift+tab permissions");
+  char subBuf[160] = {};
+  u32 subLen = 0;
+  if (t->ModelName.Length) {
+    PutView(subBuf, sizeof(subBuf), &subLen, t->ModelName);
+    if (t->Profile.Effort != ModelEffort::None) {
+      Put(subBuf, sizeof(subBuf), &subLen, " \xc2\xb7 effort: ");
+      PutView(subBuf, sizeof(subBuf), &subLen, ModelEffort_Name(t->Profile.Effort));
+    }
+  }
+  StrView sub{subBuf, subLen};
+
+  bool showHints = cols >= TextWidth(hints) + 2;
+  u16 textRows = (u16)(1 + (sub.Length ? 1 : 0) + (showHints ? 2 : 0));
+  u16 height = (u16)(kMascotRows + 1 + textRows);
+  if (rows < height || cols < kMascotCols + 2) return;
+
   u16 y = (u16)(top + (rows - height) / 2);
   u16 x = (u16)((cols - kMascotCols) / 2);
+  Style mascotStyle = TuiFg(t, t->Theme.FgSoft);
   const u16* pixels = kMascotFrames[frame];
   for (u16 r = 0; r < kMascotRows; r++) {
     u16 upper = pixels[2 * r];
@@ -806,14 +837,36 @@ void PaintEmptyState(const Tui* t, UiCanvas* canvas, u16 top, u16 rows, u16 cols
       bool b = (lower & bit) != 0;
       if (!a && !b) continue;
       UiCanvas_PutChar(canvas, x + c, y + r, a && b ? 0x2588u : a ? 0x2580u : 0x2584u,
-                       StyleDefault());
+                       mascotStyle);
     }
   }
   y = (u16)(y + kMascotRows + 1);
-  UiCanvas_PutText(canvas, (cols - (u16)title.Length) / 2, y, title,
-                   StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_BOLD));
-  UiCanvas_PutText(canvas, (cols - (u16)hint.Length) / 2, y + 1, hint,
-                   TuiSt(t, 244, ATTR_NONE));
+
+  u32 titleCells = name.Length + (t->Version.Length ? 2 + t->Version.Length : 0);
+  if (cols > titleCells) {
+    u16 tx = (u16)((cols - titleCells) / 2);
+    tx = UiCanvas_PutTextClipped(canvas, tx, y, name,
+                                 TuiFg(t, t->Theme.FgStrong, ATTR_BOLD), cols);
+    if (t->Version.Length) {
+      tx = UiCanvas_PutTextClipped(canvas, tx, y, SVL(" v"),
+                                   TuiFg(t, t->Theme.Muted), cols);
+      UiCanvas_PutTextClipped(canvas, tx, y, t->Version,
+                              TuiFg(t, t->Theme.Muted), cols);
+    }
+  }
+  y++;
+  if (sub.Length) {
+    u32 subCells = TextWidth(sub);
+    u16 sx = cols > subCells ? (u16)((cols - subCells) / 2) : 0;
+    UiCanvas_PutTextClipped(canvas, sx, y, sub, TuiFg(t, t->Theme.Muted), cols);
+    y++;
+  }
+  if (showHints) {
+    y++;
+    u32 hintCells = TextWidth(hints);
+    u16 hx = (u16)((cols - hintCells) / 2);
+    UiCanvas_PutTextClipped(canvas, hx, y, hints, TuiFg(t, t->Theme.Faint), cols);
+  }
 }
 
 bool EventTranscriptNode(UiContext* ui, UiNode* node, const UiEvent& event);
@@ -830,8 +883,8 @@ void CancelTranscriptCapture(void* persistent) {
 
 Style SelectionTransform(Style style, void* user) {
   Tui* t = (Tui*)user;
-  if (t->Color)
-    style.Bg = SELECTION_BG;
+  if (t->Theme.Color)
+    style.Bg = t->Theme.SelectBg;
   else if (style.Attr & ATTR_UNDERLINE)
     style.Attr |= ATTR_REVERSE;
   else
@@ -840,8 +893,8 @@ Style SelectionTransform(Style style, void* user) {
 }
 
 Style TranscriptHoverStyle(const Tui* t, Style style) {
-  if (t->Color)
-    style.Bg = 235;
+  if (t->Theme.Color)
+    style.Bg = t->Theme.HoverBg;
   else
     style.Attr |= ATTR_DIM;
   return style;
@@ -899,12 +952,10 @@ void PaintTranscriptNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
   t->LastScrollbarThumbTop = geometry.ThumbTop;
   t->LastScrollbarThumbH = geometry.ThumbH;
   u16 x = (u16)(t->Scr.Cols - 1);
-  Style track =
-      t->Color ? StyleMake(238, COL_DEFAULT, ATTR_NONE)
-               : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_DIM);
-  Style thumb =
-      t->Color ? StyleMake(250, COL_DEFAULT, ATTR_NONE)
-               : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_BOLD);
+  Style track = t->Theme.Color ? TuiFg(t, t->Theme.Rule)
+                               : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_DIM);
+  Style thumb = t->Theme.Color ? TuiFg(t, t->Theme.ScrollThumb)
+                               : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_BOLD);
   for (u16 y = 0; y < data->Height; y++)
     UiCanvas_PutChar(canvas, x, y, 0x2595, track);
   for (u16 y = 0; y < geometry.ThumbH; y++)
@@ -930,8 +981,11 @@ void UpdateThinkingRow(Tui* t, u64 nowMs) {
   ViewportAnchor anchor = CaptureViewportAnchor(t);
   bool changed = false;
   if (!due) {
+    u64 elapsed = t->ThinkingSinceMs && nowMs > t->ThinkingSinceMs
+                      ? nowMs - t->ThinkingSinceMs
+                      : 0;
     t->ThinkingSinceMs = 0;
-    changed = LineModel_EndThinking(&t->Model);
+    changed = LineModel_EndThinking(&t->Model, elapsed);
   } else {
     if (!t->ThinkingSinceMs || nowMs < t->ThinkingSinceMs) t->ThinkingSinceMs = nowMs;
     if (nowMs - t->ThinkingSinceMs >= kThinkingDelayMs)
@@ -940,6 +994,24 @@ void UpdateThinkingRow(Tui* t, u64 nowMs) {
   if (!changed) return;
   LineModel_Layout(&t->Model);
   RestoreViewportAnchor(t, anchor);
+}
+
+struct ComposerChromeData {
+  Tui* Controller;
+  u16 TopY;
+  u16 InputY;
+  u16 BottomY;
+  u16 Cols;
+};
+
+void PaintComposerChromeNode(UiContext*, const UiNode* node, UiCanvas* canvas) {
+  ComposerChromeData* data = (ComposerChromeData*)node->User;
+  Tui* t = data->Controller;
+  Style rule = TuiFg(t, t->Theme.Rule);
+  UiCanvas_DrawHLine(canvas, 0, data->TopY, data->Cols, rule);
+  UiCanvas_DrawHLine(canvas, 0, data->BottomY, data->Cols, rule);
+  UiCanvas_PutTextClipped(canvas, 1, data->InputY, SVL("\xe2\x80\xba"),
+                          TuiFg(t, t->Theme.FgStrong, ATTR_BOLD), data->Cols);
 }
 
 void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
@@ -1015,7 +1087,7 @@ void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
   if (inputH < 1) inputH = 1;
 
   u16 statusY = (u16)(rows - 1);
-  u16 maxInput = (u16)(rows - 5);
+  u16 maxInput = (u16)(rows - 4);
   if (inputH > maxInput) inputH = maxInput;
   if (inputH < 1) inputH = 1;
   u16 bottomBorderY = (u16)(statusY - 1);
@@ -1031,12 +1103,13 @@ void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
   if (commandPalette) {
     u32 visible = commandMatches ? commandMatches : 1;
     if (visible > 6) visible = 6;
-    u16 desired = (u16)(visible + 3);
-    if (topBorderY >= 4) paletteH = desired < topBorderY ? desired : topBorderY;
+    u16 desired = (u16)(visible + 2);
+    if (topBorderY >= 3) paletteH = desired < topBorderY ? desired : topBorderY;
   }
   u16 blockTopY = modalH ? (u16)(statusY - modalH) : topBorderY;
-  u16 cwdY = (u16)(blockTopY - 1);
-  u16 paneH = cwdY > 1 ? (u16)(cwdY - 1) : cwdY;
+  u16 composerGap = blockTopY >= 6 ? (u16)3
+                    : (blockTopY >= 4 ? (u16)2 : (blockTopY >= 2 ? (u16)1 : (u16)0));
+  u16 paneH = (u16)(blockTopY - composerGap);
   TranscriptLayout transcript =
       LayoutTranscript(t, cols, paneH, sizeChanged || paneH != t->LastPaneH);
 
@@ -1094,29 +1167,35 @@ void ComposeAtSize(Tui* t, u16 cols, u16 rows, u64 nowMs) {
   transcriptNode.Layout = Positioned(0, 0, cols, paneH);
   Ui_Leaf(&t->Ui, transcriptNode);
 
-  BuildCwdComponent(t, cwdY, cols);
-
   if (!modalH) {
-    UiBorderProps inputBorder = {};
-    inputBorder.Layout =
-        Positioned(0, topBorderY, cols, (u16)(inputH + 2));
-    inputBorder.StyleValue = TuiSt(t, 250, ATTR_NONE);
-    Ui_BeginBorder(&t->Ui, Ui_Key(SVL("composer-border")), inputBorder);
-    Ui_EndContainer(&t->Ui);
+    ComposerChromeData* chromeData =
+        (ComposerChromeData*)Ui_FrameAlloc(&t->Ui, sizeof(ComposerChromeData),
+                                           alignof(ComposerChromeData));
+    *chromeData = ComposerChromeData{t, topBorderY, inputTop, bottomBorderY, cols};
+    UiNodeDesc chromeNode = {};
+    chromeNode.Kind = UiNodeKind::Custom;
+    chromeNode.Key = Ui_Key(SVL("composer-chrome"));
+    chromeNode.Ops.Paint = PaintComposerChromeNode;
+    chromeNode.User = chromeData;
+    chromeNode.Layout.Width = Ui_Fill();
+    chromeNode.Layout.Height = Ui_Fill();
+    Ui_Leaf(&t->Ui, chromeNode);
 
     t->InputUi.Edit = &t->Edit;
     t->InputUi.FirstRow = firstRow;
     UiTextInputProps inputProps = {};
-    inputProps.Layout =
-        Positioned(1, inputTop, (u16)(cols - 2), inputH);
+    inputProps.Layout = Positioned(3, inputTop, textW, inputH);
     inputProps.State = &t->InputUi;
-    inputProps.TextStyle = StyleDefault();
+    inputProps.TextStyle = TuiFg(t, t->Theme.FgStrong);
     inputProps.SelectionStyle =
-        t->Color ? StyleMake(COL_DEFAULT, SELECTION_BG, ATTR_NONE)
-                 : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_UNDERLINE);
+        t->Theme.Color ? TuiSt(t, t->Theme.FgStrong, t->Theme.SelectBg)
+                       : StyleMake(COL_DEFAULT, COL_DEFAULT, ATTR_UNDERLINE);
+    inputProps.Placeholder =
+        SVL("Ask anything, steer mid-turn, or type / for commands\xe2\x80\xa6");
+    inputProps.PlaceholderStyle = TuiFg(t, t->Theme.Faint);
     inputProps.WrapWidth = textW;
-    inputProps.InsetLeft = 1;
-    inputProps.InsetRight = 1;
+    inputProps.InsetLeft = 0;
+    inputProps.InsetRight = 0;
     inputProps.OnSubmit = ComposerSubmit;
     inputProps.OnChange = ComposerChanged;
     inputProps.OnInteract = ComposerInteract;
@@ -2065,9 +2144,11 @@ void Tui_SetCommands(Tui* t, const TuiCommandSpec* commands, u32 count) {
 void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts) {
   memset(t, 0, sizeof(*t));
   t->Mem = mem;
-  t->Color = opts.Color;
-  t->Accent = opts.Accent ? opts.Accent : DEFAULT_ACCENT_FG;
+  t->TrueColor = opts.TrueColor;
+  t->ThemeMode = opts.Theme;
+  t->Theme = TuiTheme_Make(TuiTheme_Resolve(opts.Theme), opts.Color);
   t->ModelName = StrView_Dup(mem, opts.ModelName);
+  t->Version = StrView_Dup(mem, opts.Version);
   t->Profile = opts.Profile;
   SetPermissionMode(t, opts.Permission, opts.YoloAcknowledged);
   t->CommandMem = ArenaCreate((usize)64 << 20);
@@ -2085,16 +2166,14 @@ void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts) {
   }
   t->ScreenMem = ArenaCreate();
   t->ScreenUp = true;
-  Screen_Init(&t->Scr, &t->ScreenMem, nullptr, nullptr);
+  Screen_Init(&t->Scr, &t->ScreenMem, nullptr, nullptr, opts.TrueColor);
   Ui_Init(&t->Ui);
-  t->Ui.BorderCorners =
-      opts.Rounded ? UiBorderCorners::Rounded : UiBorderCorners::Square;
   t->UiUp = true;
   t->SessionMem = ArenaCreate();
   t->ToolUpdateMem = ArenaCreate();
   t->ToolUpdateUp = true;
   t->RevealMem = ArenaCreate();
-  LineModel_Init(&t->Model, &t->SessionMem, 80, 5000, opts.Color, opts.Rounded, t->Accent);
+  LineModel_Init(&t->Model, &t->SessionMem, 80, 5000, t->Theme.Color, t->Theme.Kind);
   LineEdit_Init(&t->Edit, &t->SessionMem);
   t->InputUi.Edit = &t->Edit;
   ResetModalInput(t);
@@ -2124,7 +2203,6 @@ bool Tui_ClearSession(Tui* t) {
   t->Ui.Active = 0;
   u16 width = t->Model.Width;
   u32 cap = t->Model.Cap;
-  bool rounded = t->Model.Rounded;
   Arena nextSession = ArenaCreate();
   TuiSubmission preserved[64] = {};
   u32 preservedCount = t->QCount;
@@ -2137,7 +2215,7 @@ bool Tui_ClearSession(Tui* t) {
   LineModel_Release(&t->Model);
   ArenaRelease(&t->SessionMem);
   t->SessionMem = nextSession;
-  LineModel_Init(&t->Model, &t->SessionMem, width, cap, t->Color, rounded, t->Accent);
+  LineModel_Init(&t->Model, &t->SessionMem, width, cap, t->Theme.Color, t->Theme.Kind);
   LineEdit_Init(&t->Edit, &t->SessionMem);
   t->InputUi = UiTextInputState{&t->Edit, 0, false};
   ResetModalInput(t);
@@ -2360,17 +2438,15 @@ bool Tui_UpdateDebugOverlay(Tui* t, TuiToggleAction action) {
   return visible;
 }
 
-bool Tui_UpdateRounded(Tui* t, TuiToggleAction action) {
+TuiThemeKind Tui_SetTheme(Tui* t, TuiThemeMode mode) {
   Mutex_Lock(&t->Lock);
-  bool rounded = action == TuiToggleAction::Toggle
-                     ? !t->Model.Rounded
-                     : action == TuiToggleAction::Enable;
-  t->Ui.BorderCorners =
-      rounded ? UiBorderCorners::Rounded : UiBorderCorners::Square;
-  LineModel_SetRounded(&t->Model, rounded);
+  t->ThemeMode = mode;
+  TuiThemeKind kind = TuiTheme_Resolve(mode);
+  t->Theme = TuiTheme_Make(kind, t->Theme.Color);
+  LineModel_SetTheme(&t->Model, t->Theme);
   Wake(t);
   Mutex_Unlock(&t->Lock);
-  return rounded;
+  return kind;
 }
 
 void Tui_SetModelProfile(Tui* t, StrView modelName,
@@ -2476,6 +2552,23 @@ void Tui_TurnStarted(Tui* t) {
   t->Spinner = 0;
   t->SpinnerStartMs = 0;
   TuiPerf_TurnStarted(&t->Perf, MonotonicMicros());
+  Wake(t);
+  Mutex_Unlock(&t->Lock);
+}
+
+void Tui_AppendThinkingText(Tui* t, StrView text) {
+  if (!text.Length) return;
+  Mutex_Lock(&t->Lock);
+  TuiDisplayEvent* last =
+      HasQueuedDisplayEvents(t)
+          ? &t->DisplayLast->Events[t->DisplayLast->Count - 1]
+          : nullptr;
+  if (last && last->Kind == TuiDisplayEventKind::ThinkingText) {
+    StrBuf_Append(&last->Payload, text);
+  } else {
+    TuiDisplayEvent* ev = QueueDisplayEvent(t, TuiDisplayEventKind::ThinkingText);
+    SetDisplayPayload(ev, text);
+  }
   Wake(t);
   Mutex_Unlock(&t->Lock);
 }

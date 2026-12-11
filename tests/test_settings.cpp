@@ -81,7 +81,7 @@ void TestSettings() {
         AppSettingsLoadResult::Success);
   CHECK_ALL(loaded.DefaultTrust == DefaultProjectTrust::Ask,
             loaded.Profile.Effort == ModelEffort::None,
-            loaded.Profile.ContextWindow == 0, loaded.Rounded,
+            loaded.Profile.ContextWindow == 0, loaded.Theme == TuiThemeMode::Auto,
             loaded.PermissionMode == AgentPermissionMode::Auto,
             !loaded.PermissionReviewerModels.Count,
             !loaded.YoloAcknowledged);
@@ -129,7 +129,7 @@ void TestSettings() {
           "\"openai-codex\":\"gpt-6-luna\"},"
           "\"permissionMode\":\"ask\",\"yoloAcknowledged\":true,"
           "\"defaultProjectTrust\":\"never\",\"effort\":\"high\","
-          "\"contextWindow\":1000000,\"rounded\":false,"
+          "\"contextWindow\":1000000,\"theme\":\"light\","
           "\"memory\":false,\"dreamModel\":\"cheap-model\",\"cacheIdleMinutes\":0,"
           "\"retry\":{\"enabled\":false,"
           "\"maxRetries\":5,\"baseDelayMs\":250,\"maxDelayMs\":3000},"
@@ -150,7 +150,7 @@ void TestSettings() {
             StrView_EqCStr(loaded.Provider, "openrouter"),
             StrView_EqCStr(loaded.Model, "chat"),
             loaded.PermissionMode == AgentPermissionMode::Ask,
-            loaded.YoloAcknowledged, !loaded.Rounded, !loaded.Memory,
+            loaded.YoloAcknowledged, loaded.Theme == TuiThemeMode::Light, !loaded.Memory,
             StrView_EqCStr(loaded.DreamModel, "cheap-model"),
             loaded.HasCacheIdleMinutes, loaded.CacheIdleMinutes == 0,
             loaded.DefaultTrust == DefaultProjectTrust::Never,
@@ -297,7 +297,14 @@ void TestSettings() {
   CHECK(ConfigFile_WriteAtomic(
       &a, SV(path),
       SVL("{\"provider\":\"anthropic\",\"model\":\"bad\","
-          "\"rounded\":\"yes\"}")));
+          "\"theme\":\"neon\"}")));
+  CHECK(AppSettings_Load(&a, SV(path), &loaded) ==
+        AppSettingsLoadResult::Malformed);
+
+  CHECK(ConfigFile_WriteAtomic(
+      &a, SV(path),
+      SVL("{\"provider\":\"anthropic\",\"model\":\"bad\","
+          "\"theme\":false}")));
   CHECK(AppSettings_Load(&a, SV(path), &loaded) ==
         AppSettingsLoadResult::Malformed);
 
@@ -329,10 +336,10 @@ void TestSettings() {
   CHECK(ConfigFile_WriteAtomic(
       &a, SV(path),
       SVL("{\"provider\":\"anthropic\",\"model\":\"legacy\","
-          "\"rounded\":false}")));
+          "\"theme\":\"dark\"}")));
   CHECK(AppSettings_Load(&a, SV(path), &loaded) ==
         AppSettingsLoadResult::Success);
-  CHECK(!loaded.Rounded);
+  CHECK(loaded.Theme == TuiThemeMode::Dark);
 
   AppSettings saved = {};
   saved.Provider = SVL("anthropic");
@@ -356,7 +363,8 @@ void TestSettings() {
             StrView_Eq(loaded.Model, saved.Model),
             loaded.DefaultTrust == DefaultProjectTrust::Always,
             loaded.Profile.Effort == ModelEffort::High,
-            loaded.Profile.ContextWindow == 1000000, loaded.Rounded);
+            loaded.Profile.ContextWindow == 1000000,
+            loaded.Theme == TuiThemeMode::Auto);
   CHECK_ALL(loaded.Retry.Enabled, loaded.Retry.MaxRetries == 5,
             loaded.Retry.BaseDelayMs == 250, loaded.Retry.MaxDelayMs == 3000);
   CHECK_ALL(loaded.TurnLimit.Enabled, loaded.TurnLimit.MaxTurns == 42);
@@ -366,11 +374,11 @@ void TestSettings() {
                            "openai/gpt-6-luna"),
             loaded.YoloAcknowledged);
 
-  saved.Rounded = false;
+  saved.Theme = TuiThemeMode::Light;
   CHECK(AppSettings_Save(&a, SV(path), &saved));
   CHECK(AppSettings_Load(&a, SV(path), &loaded) == AppSettingsLoadResult::Success);
-  CHECK(!loaded.Rounded);
-  saved.Rounded = true;
+  CHECK(loaded.Theme == TuiThemeMode::Light);
+  saved.Theme = TuiThemeMode::Auto;
 
   AppSettings zeroed = saved;
   zeroed.Retry = AgentRetryPolicy{};

@@ -297,8 +297,8 @@ void BuildDebugOverlayComponent(Tui* t, u16 cols, u16 rows, u64 nowMs) {
           &t->Ui, sizeof(DebugOverlayComponentData),
           alignof(DebugOverlayComponentData));
   data->Panel = UiRect{(i32)(cols - panelW - 1), 0, panelW, panelH};
-  data->PanelStyle = TuiSt(t, 250, ATTR_NONE);
-  data->ValueStyle = TuiSt(t, 252, ATTR_NONE);
+  data->PanelStyle = TuiSt(t, t->Theme.Rule, t->Theme.SurfaceBg);
+  data->ValueStyle = TuiSt(t, t->Theme.FgSoft, t->Theme.SurfaceBg);
   data->LineCount = 0;
   OverlayBuilder builder = {data, 0};
   BuildLines(&t->Perf, &builder);
