@@ -297,6 +297,7 @@ struct Tui {
   u64 NextSelectionScrollMs;
 
   StrBuf ClipboardRaw;
+  StrBuf ClipboardSend;
   StrBuf ClipboardOsc;
 
   u32 CopyNoticeChars;

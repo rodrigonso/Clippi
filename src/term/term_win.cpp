@@ -84,3 +84,8 @@ void Term_WakeInput(const Term* t) {
   DWORD written = 0;
   WriteConsoleInputW((HANDLE)t->HIn, &record, 1, &written);
 }
+
+bool Term_CopySystemClipboard(StrView data) {
+  (void)data;
+  return false;
+}

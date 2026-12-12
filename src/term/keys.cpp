@@ -33,6 +33,7 @@ static void Clear(Key* out) {
   out->Ctrl = false;
   out->Alt = false;
   out->Shift = false;
+  out->Super = false;
   out->MouseX = 0;
   out->MouseY = 0;
 }
@@ -42,6 +43,7 @@ static void ApplyMods(u32 mods, Key* out) {
   out->Shift = (m & 1) != 0;
   out->Alt = (m & 2) != 0;
   out->Ctrl = (m & 4) != 0;
+  out->Super = (m & 8) != 0;
 }
 
 static bool MapControlByte(u32 b, Key* out) {
@@ -72,6 +74,12 @@ const u32 kKeypadEnter = 57414;
 static void MapEnhancedKey(u32 code, u32 mods, Key* out) {
   Clear(out);
   ApplyMods(mods, out);
+
+  if (out->Super) {
+    if (!out->Ctrl && !out->Alt && (code == 'c' || code == 'C'))
+      out->Kind = KeyKind::Copy;
+    return;
+  }
 
   switch (code) {
     case 0x0d:

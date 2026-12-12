@@ -187,8 +187,10 @@ bool QueueTranscriptClipboard(Tui* t) {
 
 bool PrepareClipboardOutput(Tui* t) {
   if (t->ClipboardRaw.Length == 0) return false;
+  StrBuf_Clear(&t->ClipboardSend);
+  StrBuf_Append(&t->ClipboardSend, StrBuf_View(&t->ClipboardRaw));
   StrBuf_Clear(&t->ClipboardOsc);
-  Term_AppendOSC52(&t->ClipboardOsc, StrBuf_View(&t->ClipboardRaw));
+  Term_AppendOSC52(&t->ClipboardOsc, StrBuf_View(&t->ClipboardSend));
   StrBuf_Clear(&t->ClipboardRaw);
   return true;
 }
@@ -203,8 +205,12 @@ bool DrainShutdownOutput(Tui* t, ScreenWriter write, void* user) {
   }
   bool writeClipboard = PrepareClipboardOutput(t);
   StrView clipboard = StrBuf_View(&t->ClipboardOsc);
+  StrView clipboardText = StrBuf_View(&t->ClipboardSend);
   Mutex_Unlock(&t->Lock);
-  if (writeClipboard && write) write(user, clipboard.Data, clipboard.Length);
+  if (writeClipboard && write) {
+    write(user, clipboard.Data, clipboard.Length);
+    if (write == WriteTermOutput) Term_CopySystemClipboard(clipboardText);
+  }
   return true;
 }
 

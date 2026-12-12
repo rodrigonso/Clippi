@@ -2076,6 +2076,11 @@ bool EventTranscriptNode(UiContext* ui, UiNode* node,
              (!t->MouseDragMoved || !TranscriptPointsDiffer(t))) {
     ClearTranscriptSelection(t);
   }
+#if defined(__APPLE__)
+  else if (transcriptDragging && QueueTranscriptClipboard(t)) {
+    ArmCopyNotice(t, StrBuf_View(&t->ClipboardRaw));
+  }
+#endif
   Ui_ReleasePointer(ui, node->Id);
   return true;
 }
@@ -2124,8 +2129,18 @@ bool DispatchPointerKey(Tui* t, const Key& key) {
 
   UpdateMousePosition(t, key);
   if (key.Kind == KeyKind::MouseLeftUp) {
-    if (hasFrame)
+    if (hasFrame) {
+#if defined(__APPLE__)
+      bool composerDragging = t->InputUi.Dragging;
+#endif
       Ui_Dispatch(&t->Ui, Ui_EventFromKey(key));
+#if defined(__APPLE__)
+      if (composerDragging && LineEdit_HasSelection(&t->Edit)) {
+        QueueClipboard(t, LineEdit_SelectedText(&t->Edit));
+        ArmCopyNotice(t, StrBuf_View(&t->ClipboardRaw));
+      }
+#endif
+    }
     return true;
   }
   if (hasFrame && Ui_Dispatch(&t->Ui, Ui_EventFromKey(key))) return true;
@@ -2141,6 +2156,18 @@ bool DispatchPointerKey(Tui* t, const Key& key) {
   return true;
 }
 
+bool CopyCurrentSelection(Tui* t) {
+  bool copied = false;
+  if (LineEdit_HasSelection(&t->Edit)) {
+    QueueClipboard(t, LineEdit_SelectedText(&t->Edit));
+    copied = true;
+  } else {
+    copied = QueueTranscriptClipboard(t);
+  }
+  if (copied) ArmCopyNotice(t, StrBuf_View(&t->ClipboardRaw));
+  return copied;
+}
+
 void HandleKey(Tui* t, const Key& k) {
   ValidateTranscriptSelection(t);
   if (k.Kind != KeyKind::None && k.Kind != KeyKind::MouseMove)
@@ -2150,7 +2177,8 @@ void HandleKey(Tui* t, const Key& k) {
     bool paletteOpen = ResolvePaletteQuery(t, &escPalette);
     bool canArm =
         t->ModalResult != TuiModalResult::Pending &&
-        ((t->AgentRunning && !Atomic_LoadI32(&t->AbortFlag)) ||
+        ((t->OperationActive && !Atomic_LoadI32(&t->OperationAbortFlag)) ||
+         (t->AgentRunning && !Atomic_LoadI32(&t->AbortFlag)) ||
          (!t->AgentRunning && !t->OperationActive && !paletteOpen));
     if (canArm) {
       u64 now = MonotonicMillis();
@@ -2159,7 +2187,9 @@ void HandleKey(Tui* t, const Key& k) {
       t->LastEscapeMs = now;
       t->EscapeArmed = !doubleEscape;
       if (doubleEscape) {
-        if (t->AgentRunning) {
+        if (t->OperationActive) {
+          Atomic_StoreI32(&t->OperationAbortFlag, 1);
+        } else if (t->AgentRunning) {
           RequestCancelLocked(t);
         } else {
           FocusComposer(t);
@@ -2171,7 +2201,7 @@ void HandleKey(Tui* t, const Key& k) {
       t->EscapeArmed = false;
       t->LastEscapeMs = 0;
     }
-  } else if (k.Kind != KeyKind::None) {
+  } else if (k.Kind != KeyKind::None && k.Kind != KeyKind::MouseMove) {
     t->EscapeArmed = false;
     t->LastEscapeMs = 0;
   }
@@ -2362,18 +2392,11 @@ void HandleKey(Tui* t, const Key& k) {
       }
       break;
     }
+    case KeyKind::Copy:
+      CopyCurrentSelection(t);
+      break;
     case KeyKind::CtrlC: {
-      bool copied = false;
-      if (LineEdit_HasSelection(&t->Edit)) {
-        QueueClipboard(t, LineEdit_SelectedText(&t->Edit));
-        copied = true;
-      } else {
-        copied = QueueTranscriptClipboard(t);
-      }
-      if (copied) {
-        ArmCopyNotice(t, StrBuf_View(&t->ClipboardRaw));
-        break;
-      }
+      if (CopyCurrentSelection(t)) break;
       if (t->OperationActive)
         Atomic_StoreI32(&t->OperationAbortFlag, 1);
       else if (t->AgentRunning) {
@@ -2446,7 +2469,10 @@ void RenderLoop(void* arg) {
     Mutex_Unlock(&t->Lock);
     Screen_Flush(&t->Scr);
     u64 frameEndUs = MonotonicMicros();
-    if (writeClipboard) Term_Write(t->ClipboardOsc.Data, t->ClipboardOsc.Length);
+    if (writeClipboard) {
+      Term_Write(t->ClipboardOsc.Data, t->ClipboardOsc.Length);
+      Term_CopySystemClipboard(StrBuf_View(&t->ClipboardSend));
+    }
     u64 lastFrame = MonotonicMillis();
 
     Mutex_Lock(&t->Lock);
@@ -2637,6 +2663,7 @@ void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts) {
   KeyDecoder_Init(&t->Dec);
   ResetDisplay(t);
   t->ClipboardRaw = StrBuf_Make(mem, 256);
+  t->ClipboardSend = StrBuf_Make(mem, 256);
   t->ClipboardOsc = StrBuf_Make(mem, 384);
   Mutex_Init(&t->Lock);
   Cond_Init(&t->SubmitCv);
@@ -2939,6 +2966,8 @@ void Tui_BeginOperation(Tui* t, StrView label, bool yieldsToInput) {
   }
   t->OperationActive = true;
   t->OperationYields = yieldsToInput;
+  t->LastEscapeMs = 0;
+  t->EscapeArmed = false;
   SetTransientText(&t->OperationLabel, label);
   SetTransientText(&t->OperationStatus, {});
   Atomic_StoreI32(&t->OperationAbortFlag, 0);
@@ -2960,6 +2989,8 @@ bool Tui_EndOperation(Tui* t) {
   bool cancelled = Atomic_LoadI32(&t->OperationAbortFlag) != 0 || t->Stop || t->Quit;
   t->OperationActive = false;
   t->OperationYields = false;
+  t->LastEscapeMs = 0;
+  t->EscapeArmed = false;
   SetTransientText(&t->OperationLabel, {});
   SetTransientText(&t->OperationStatus, {});
   Wake(t);

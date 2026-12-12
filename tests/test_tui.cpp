@@ -2214,9 +2214,18 @@ void TestTui() {
     *Tui_Abort(&te) = 0;
     te.AgentRunning = false;
     Tui_BeginOperation(&te, SVL("preflight"));
+    Feed(&te, "\x1b");
+    CHECK_ALL(*Tui_OperationAbort(&te) == 0, te.EscapeArmed);
+    Feed(&te, "\x1b[<35;6;6M");
+    CHECK(te.EscapeArmed);
+    Feed(&te, "\x1b");
+    CHECK_ALL(*Tui_OperationAbort(&te) == 1, !te.EscapeArmed);
+    CHECK(Tui_EndOperation(&te));
+
+    Tui_BeginOperation(&te, SVL("preflight-double"));
     Feed(&te, "\x1b\x1b");
-    CHECK(*Tui_OperationAbort(&te) == 0);
-    CHECK(!Tui_EndOperation(&te));
+    CHECK(*Tui_OperationAbort(&te) == 1);
+    CHECK(Tui_EndOperation(&te));
 
     auto countNotices = [&](EntryKind kind, StrView text) {
       u32 count = 0;
@@ -3355,6 +3364,54 @@ void TestTui() {
               ts.ClipboardRaw.Length == 0);
     CHECK(Tui_TestDrainShutdown(&ts, captureWrite, &capture));
     CHECK(capture.Writes == 1);
+
+    Tui_Stop(&ts);
+    ArenaRelease(&as);
+  }
+
+  {
+    Arena as = ArenaCreate();
+    TuiOpts os;
+    os.ModelName = SVL("m");
+    os.Color = false;
+    Tui ts;
+    Tui_InitModel(&ts, &as, os);
+    LineModel_AddNotice(&ts.Model, EntryKind::Info, SVL("alpha\nbravo"));
+    Tui_ComposeFrame(&ts, 20, 12);
+
+    ts.AgentRunning = true;
+    ts.AbortFlag = 0;
+    Feed(&ts, "draft");
+    Feed(&ts, "\x1b[99;9u");
+    CHECK_ALL(ts.AbortFlag == 0, !ts.Stop, ts.ClipboardRaw.Length == 0,
+              !ts.CopyNoticeActive, StrView_Eq(LineEdit_Text(&ts.Edit), SVL("draft")));
+
+    Feed(&ts, "\x1b[1;6D");
+    Feed(&ts, "\x1b[99;9u");
+    CHECK_ALL(ts.AbortFlag == 0, ts.CopyNoticeActive, ts.CopyNoticeChars == 5,
+              StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("draft")),
+              StrView_Eq(LineEdit_Text(&ts.Edit), SVL("draft")));
+
+    StrBuf_Clear(&ts.ClipboardRaw);
+    Feed(&ts, "\x1b[<0;4;1M\x1b[<32;8;1M\x1b[<0;8;1m");
+#if defined(__APPLE__)
+    CHECK_ALL(ts.CopyNoticeActive, ts.CopyNoticeChars == 5,
+              StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha")));
+    StrBuf_Clear(&ts.ClipboardRaw);
+#endif
+    Feed(&ts, "\x1b[99;9u");
+    CHECK_ALL(ts.AbortFlag == 0, ts.CopyNoticeActive,
+              StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("alpha")));
+
+#if defined(__APPLE__)
+    StrBuf_Clear(&ts.ClipboardRaw);
+    Feed(&ts, "\x1b[<0;4;10M\x1b[<32;7;10M\x1b[<0;7;10m");
+    CHECK_ALL(ts.CopyNoticeActive,
+              StrView_Eq(StrBuf_View(&ts.ClipboardRaw), SVL("dra")));
+    StrBuf_Clear(&ts.ClipboardRaw);
+    Feed(&ts, "\x1b[<0;4;10M\x1b[<0;4;10m");
+    CHECK_ALL(!ts.CopyNoticeActive, ts.ClipboardRaw.Length == 0);
+#endif
 
     Tui_Stop(&ts);
     ArenaRelease(&as);

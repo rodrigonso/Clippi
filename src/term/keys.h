@@ -33,6 +33,7 @@ enum class KeyKind : u8 {
   CtrlU,
   CtrlK,
   CtrlW,
+  Copy,
   Escape,
   PasteStart,
   PasteEnd,
@@ -44,6 +45,7 @@ struct Key {
   bool Ctrl;
   bool Alt;
   bool Shift;
+  bool Super;
   u16 MouseX;
   u16 MouseY;
 };
