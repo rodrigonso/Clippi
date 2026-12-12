@@ -8,7 +8,8 @@
 #include <wincred.h>
 #include "base/win32_utf8.h"
 #else
-#include <stdio.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -326,6 +327,28 @@ wchar_t* KeychainTargetWide(Arena* arena, StrView name) {
 #endif
 
 #if defined(__APPLE__) || defined(__linux__)
+void SilenceChildStdio(int keepFd) {
+  int nul = open("/dev/null", O_RDWR);
+  const int fds[] = {STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO};
+  for (int fd : fds) {
+    if (fd == keepFd) continue;
+    if (nul >= 0)
+      dup2(nul, fd);
+    else
+      close(fd);
+  }
+  if (nul > STDERR_FILENO) close(nul);
+}
+
+bool WaitForChild(pid_t pid, int* outStatus) {
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return false;
+  }
+  *outStatus = status;
+  return true;
+}
+
 bool ReadKeychainCommand(Arena* arena, const char* const* argv,
                          StrView* outSecret) {
   int pipefd[2];
@@ -333,8 +356,11 @@ bool ReadKeychainCommand(Arena* arena, const char* const* argv,
   pid_t pid = fork();
   if (pid == 0) {
     close(pipefd[0]);
-    dup2(pipefd[1], STDOUT_FILENO);
-    close(pipefd[1]);
+    if (pipefd[1] != STDOUT_FILENO) {
+      dup2(pipefd[1], STDOUT_FILENO);
+      close(pipefd[1]);
+    }
+    SilenceChildStdio(STDOUT_FILENO);
     execvp(argv[0], (char* const*)argv);
     _exit(127);
   }
@@ -345,13 +371,21 @@ bool ReadKeychainCommand(Arena* arena, const char* const* argv,
   }
   StrBuf buf = StrBuf_Make(arena, 256);
   char tmp[256];
-  ssize_t n;
-  while ((n = read(pipefd[0], tmp, sizeof(tmp))) > 0)
-    StrBuf_Append(&buf, StrView{tmp, (u32)n});
+  for (;;) {
+    ssize_t n = read(pipefd[0], tmp, sizeof(tmp));
+    if (n > 0) {
+      StrBuf_Append(&buf, StrView{tmp, (u32)n});
+    } else if (n == 0) {
+      break;
+    } else if (errno != EINTR) {
+      break;
+    }
+  }
+  Memory_Zero(tmp, sizeof(tmp));
   close(pipefd[0]);
   int status = 0;
-  waitpid(pid, &status, 0);
-  if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+  if (WaitForChild(pid, &status) && WIFEXITED(status) &&
+      WEXITSTATUS(status) == 0) {
     StrView trimmed = StrView_Trim(StrBuf_View(&buf));
     if (trimmed.Length) {
       *outSecret = trimmed;
@@ -364,13 +398,14 @@ bool ReadKeychainCommand(Arena* arena, const char* const* argv,
 bool RunKeychainCommand(const char* const* argv) {
   pid_t pid = fork();
   if (pid == 0) {
+    SilenceChildStdio(-1);
     execvp(argv[0], (char* const*)argv);
     _exit(127);
   }
   if (pid < 0) return false;
   int status = 0;
-  waitpid(pid, &status, 0);
-  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  return WaitForChild(pid, &status) && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0;
 }
 #endif
 
@@ -461,26 +496,40 @@ bool AuthStore_WriteKeychain(Arena* arena, StrView fallbackAuthPath, StrView nam
                         "clippi", "-a", acct, "-w", val, nullptr};
   if (RunKeychainCommand(argv)) return true;
 #elif defined(__linux__)
+  const char* acct = StrView_DupCStr(arena, name);
   int pipefd[2];
   if (pipe(pipefd) == 0) {
     pid_t pid = fork();
     if (pid == 0) {
       close(pipefd[1]);
-      dup2(pipefd[0], STDIN_FILENO);
-      close(pipefd[0]);
-      const char* acct = StrView_DupCStr(arena, name);
+      if (pipefd[0] != STDIN_FILENO) {
+        dup2(pipefd[0], STDIN_FILENO);
+        close(pipefd[0]);
+      }
+      SilenceChildStdio(STDIN_FILENO);
       execlp("secret-tool", "secret-tool", "store", "--label", "clippi",
              "service", "clippi", "account", acct, (char*)nullptr);
       _exit(127);
     }
     close(pipefd[0]);
     if (pid > 0) {
-      ssize_t ignored = write(pipefd[1], secret.Data, secret.Length);
-      (void)ignored;
+      u32 written = 0;
+      while (written < secret.Length) {
+        ssize_t n =
+            write(pipefd[1], secret.Data + written, secret.Length - written);
+        if (n > 0) {
+          written += (u32)n;
+        } else if (n < 0 && errno == EINTR) {
+          continue;
+        } else {
+          break;
+        }
+      }
       close(pipefd[1]);
       int status = 0;
-      waitpid(pid, &status, 0);
-      if (WIFEXITED(status) && WEXITSTATUS(status) == 0) return true;
+      if (WaitForChild(pid, &status) && WIFEXITED(status) &&
+          WEXITSTATUS(status) == 0)
+        return true;
     } else {
       close(pipefd[1]);
     }

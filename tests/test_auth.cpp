@@ -2,6 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#include <errno.h>
+#include <unistd.h>
+#endif
+
 #include "auth/openai_codex_oauth.h"
 #include "auth/resolve.h"
 #include "auth/store.h"
@@ -407,6 +412,65 @@ static void TestStoreLock() {
 #endif
 }
 
+#if defined(__APPLE__) || defined(__linux__)
+static void TestKeychainDoesNotLeakStdio() {
+  Arena a = ArenaCreate();
+  const char* prevOverride = getenv("CLIPPI_KEYCHAIN_FILE");
+  StrView savedOverride =
+      prevOverride ? StrView_Dup(&a, SV(prevOverride)) : StrView{};
+  SetTestEnv("CLIPPI_KEYCHAIN_FILE", nullptr);
+
+  fflush(stdout);
+  fflush(stderr);
+  int pipefd[2];
+  bool pipeOk = pipe(pipefd) == 0;
+  CHECK(pipeOk);
+  int savedOut = pipeOk ? dup(STDOUT_FILENO) : -1;
+  int savedErr = pipeOk ? dup(STDERR_FILENO) : -1;
+  CHECK(savedOut >= 0);
+  CHECK(savedErr >= 0);
+
+  if (pipeOk && savedOut >= 0 && savedErr >= 0) {
+    dup2(pipefd[1], STDOUT_FILENO);
+    dup2(pipefd[1], STDERR_FILENO);
+    close(pipefd[1]);
+
+    StrView secret = {};
+    StrView missingName = SVL("clippi-test-missing-keychain-entry-9f8e7d6c");
+    bool readOk = AuthStore_ReadKeychain(&a, StrView{}, missingName, &secret);
+    bool deleteOk = AuthStore_DeleteKeychain(&a, StrView{}, missingName);
+
+    dup2(savedOut, STDOUT_FILENO);
+    dup2(savedErr, STDERR_FILENO);
+    close(savedOut);
+    close(savedErr);
+
+    char buf[256];
+    ssize_t leaked = 0;
+    do {
+      leaked = read(pipefd[0], buf, sizeof(buf));
+    } while (leaked < 0 && errno == EINTR);
+    close(pipefd[0]);
+
+    CHECK(!readOk);
+    CHECK(!deleteOk);
+    CHECK(leaked == 0);
+  } else {
+    if (savedOut >= 0) close(savedOut);
+    if (savedErr >= 0) close(savedErr);
+    if (pipeOk) {
+      close(pipefd[0]);
+      close(pipefd[1]);
+    }
+  }
+
+  if (savedOverride.Length) {
+    SetTestEnv("CLIPPI_KEYCHAIN_FILE", StrView_DupCStr(&a, savedOverride));
+  }
+  ArenaRelease(&a);
+}
+#endif
+
 void TestAuth() {
   TestStore();
   TestOAuthStore();
@@ -415,4 +479,7 @@ void TestAuth() {
   TestResolve();
   TestTokenCache();
   TestCodexOAuth();
+#if defined(__APPLE__) || defined(__linux__)
+  TestKeychainDoesNotLeakStdio();
+#endif
 }
