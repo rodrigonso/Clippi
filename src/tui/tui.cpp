@@ -2471,7 +2471,9 @@ void RenderLoop(void* arg) {
     u64 frameEndUs = MonotonicMicros();
     if (writeClipboard) {
       Term_Write(t->ClipboardOsc.Data, t->ClipboardOsc.Length);
+#if defined(__APPLE__)
       Term_CopySystemClipboard(StrBuf_View(&t->ClipboardSend));
+#endif
     }
     u64 lastFrame = MonotonicMillis();
 
@@ -2663,7 +2665,9 @@ void Tui_InitModel(Tui* t, Arena* mem, TuiOpts opts) {
   KeyDecoder_Init(&t->Dec);
   ResetDisplay(t);
   t->ClipboardRaw = StrBuf_Make(mem, 256);
+#if defined(__APPLE__)
   t->ClipboardSend = StrBuf_Make(mem, 256);
+#endif
   t->ClipboardOsc = StrBuf_Make(mem, 384);
   Mutex_Init(&t->Lock);
   Cond_Init(&t->SubmitCv);
