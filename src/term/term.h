@@ -39,6 +39,8 @@ const char* Term_TeardownSequence();
 
 void Term_AppendOSC52(StrBuf* out, StrView data);
 
+bool Term_CopySystemClipboard(StrView data);
+
 u32 Term_ReadInput(const Term* t, char* buf, u32 cap);
 
 bool Term_WaitInput(const Term* t, u32 timeoutMs);

@@ -207,6 +207,24 @@ void TestKeys() {
         NextKind(&d, KeyKind::None) && NextKind(&d, KeyKind::None));
 
   KeyDecoder_Init(&d);
+  Push(&d, "\x1b[99;9u\x1b[67;10u\x1b[99;10u\x1b[27;9;99~\x1b[99;73u");
+  Key cmdC = Next(&d);
+  Key cmdShiftC = Next(&d);
+  Key cmdShiftLowerC = Next(&d);
+  Key xtermCmdC = Next(&d);
+  Key capsCmdC = Next(&d);
+  CHECK_ALL(cmdC.Kind == KeyKind::Copy, cmdC.Super, !cmdC.Ctrl, !cmdC.Alt,
+            cmdShiftC.Kind == KeyKind::Copy, cmdShiftC.Super, cmdShiftC.Shift,
+            cmdShiftLowerC.Kind == KeyKind::Copy, cmdShiftLowerC.Super,
+            xtermCmdC.Kind == KeyKind::Copy, xtermCmdC.Super,
+            capsCmdC.Kind == KeyKind::Copy, capsCmdC.Super);
+
+  KeyDecoder_Init(&d);
+  Push(&d, "\x1b[97;9u\x1b[99;13u\x1b[99;11u\x1b[27;9;97~");
+  CHECK(NextKind(&d, KeyKind::None) && NextKind(&d, KeyKind::None) &&
+        NextKind(&d, KeyKind::None) && NextKind(&d, KeyKind::None));
+
+  KeyDecoder_Init(&d);
   Push(&d, "\x1b""x\x1b[120;3u");
   Key legacyAltX = Next(&d);
   Key enhancedAltX = Next(&d);

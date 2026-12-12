@@ -1,10 +1,13 @@
 #include "term/term.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -143,4 +146,63 @@ void Term_WakeInput(const Term* t) {
   if (!t->Active || t->WakeWriteFd < 0) return;
   char wake = 1;
   if (write(t->WakeWriteFd, &wake, 1) < 0) {}
+}
+
+bool Term_CopySystemClipboard(StrView data) {
+#if defined(__APPLE__)
+  if (data.Length == 0) return false;
+  if (getenv("SSH_CONNECTION") || getenv("SSH_TTY")) return false;
+  int pipefd[2];
+  if (pipe(pipefd) != 0) return false;
+  fcntl(pipefd[0], F_SETFD, FD_CLOEXEC);
+  fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
+#if defined(F_SETNOSIGPIPE)
+  fcntl(pipefd[1], F_SETNOSIGPIPE, 1);
+#endif
+  pid_t pid = fork();
+  if (pid == 0) {
+    close(pipefd[1]);
+    if (pipefd[0] != STDIN_FILENO) {
+      dup2(pipefd[0], STDIN_FILENO);
+      close(pipefd[0]);
+    }
+    int nul = open("/dev/null", O_RDWR);
+    if (nul >= 0) {
+      dup2(nul, STDOUT_FILENO);
+      dup2(nul, STDERR_FILENO);
+      if (nul > STDERR_FILENO) close(nul);
+    } else {
+      close(STDOUT_FILENO);
+      close(STDERR_FILENO);
+    }
+    execl("/usr/bin/pbcopy", "pbcopy", (char*)nullptr);
+    _exit(127);
+  }
+  close(pipefd[0]);
+  if (pid < 0) {
+    close(pipefd[1]);
+    return false;
+  }
+  u32 written = 0;
+  while (written < data.Length) {
+    ssize_t n = write(pipefd[1], data.Data + written, data.Length - written);
+    if (n > 0) {
+      written += (u32)n;
+    } else if (n < 0 && errno == EINTR) {
+      continue;
+    } else {
+      break;
+    }
+  }
+  close(pipefd[1]);
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) return false;
+  }
+  return written == data.Length && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0;
+#else
+  (void)data;
+  return false;
+#endif
 }

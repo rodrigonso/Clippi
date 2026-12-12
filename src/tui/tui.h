@@ -297,6 +297,9 @@ struct Tui {
   u64 NextSelectionScrollMs;
 
   StrBuf ClipboardRaw;
+#if defined(__APPLE__)
+  StrBuf ClipboardSend;
+#endif
   StrBuf ClipboardOsc;
 
   u32 CopyNoticeChars;
